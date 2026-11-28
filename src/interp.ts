@@ -23,7 +23,7 @@ import { type Alternative, type Binding, clausePlaces, listRole, readPatterns, l
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
-import { canonicalTypeText, ioTypeText, compoundArgument, slotField, mkInt, mkBool, mkStr, mkList, rangeValue, typeToString, valueToString, rawString } from "./types.ts";
+import { canonicalTypeText, ioTypeText, compoundArgument, slotField, mkInt, mkBool, mkStr, mkThunk, mkDeferred, mkCons, mkList, rangeValue, typeToString, valueToString, rawString } from "./types.ts";
 import { argument, functionSource, residualSource } from "./function-source.ts";
 import { KEYWORDS, lex } from "./lexer.ts";
 import { bindingItem, getPreludeUsed, parse, parseDocument, exprToSource, itemComparisonHint, patternSource, patternVariables, isOperatorName, PRIMITIVE_OPERATORS, DEFAULT_FIXITY, type Fixity, fixitiesOf, getLooseSpacing, preludeFixity, regroup, setLooseSpacing } from "./parser.ts";
@@ -234,13 +234,13 @@ export class Interpreter {
             const known = made.get(spine);
             if (known) return link(known);
             if ((spine.kind === "range" || spine.kind === "floatRange" || spine.kind === "rationalRange") && spine.hi === null) {
-                const repeated: Extract<Value, { kind: "cons" }> = { kind: "cons", head: this.callNative("typeOf", [this.cell(spine)!.head]), tail: mkList([]) };
+                const repeated: Extract<Value, { kind: "cons" }> = mkCons(this.callNative("typeOf", [this.cell(spine)!.head]), mkList([]));
                 repeated.tail = repeated;
                 return link(repeated);
             }
             const cell = this.cell(spine);
             if (!cell) return link(mkList([]));
-            const head = cell.head, out: Extract<Value, { kind: "cons" }> = { kind: "cons", head: this.defer(() => this.callNative("typeOf", [head])), tail: mkList([]) };
+            const head = cell.head, out: Extract<Value, { kind: "cons" }> = mkCons(this.defer(() => this.callNative("typeOf", [head])), mkList([]));
             made.set(spine, out);
             link(out);
             last = out;
@@ -843,7 +843,7 @@ export class Interpreter {
         // A rebinding's right side reads the version before it (count = count + 1);
         // a new name's reads itself (ones = 1 :: ones).
         // A type it gives is named, as by any definition (see namedValue).
-        const thunk: Value = { kind: "thunk", body: value, env: this.env, value: undefined, names: name };
+        const thunk: Value = mkThunk(value, this.env, name);
         if (this.env.get(name) === undefined) this.env.root().setLocal(name, thunk);
         else this.bindNames([[name, thunk]]);
         return thunk;
@@ -959,7 +959,7 @@ export class Interpreter {
                     if (a !== b) reject("list length changed");
                     return mkList([]);
                 }
-                return { kind: "cons", head: this.defer(() => this.protectDynamicWrite(a.head, b.head, `${name}[]`)), tail: guard(a.tail, b.tail) };
+                return mkCons(this.defer(() => this.protectDynamicWrite(a.head, b.head, `${name}[]`)), guard(a.tail, b.tail));
             });
             const guarded = guard(old, value);
             return old.kind === "list" && old.schema ? this.conform(old.schema, guarded) : guarded;
@@ -1066,7 +1066,7 @@ export class Interpreter {
             const v = this.force(list);
             if (v.kind === "string" || v.kind === "cons" && v.named) return v;
             const cell = this.cell(v);
-            return cell ? { kind: "cons", head: cell.head, tail: this.lazyString(cell.tail), named: "String" } : mkStr("");
+            return cell ? mkCons(cell.head, this.lazyString(cell.tail), "String") : mkStr("");
         });
     }
     asString(v: Value): Value | undefined {
@@ -1567,7 +1567,7 @@ export class Interpreter {
         if (v.kind === "record") return { kind: "record", v: v.v.map(([k, x]) => [k, this.defer(() => this.inspectType(x))]) };
         if (this.isList(v)) {
             const cell = this.cell(v);
-            return cell ? { kind: "cons", head: this.defer(() => this.inspectType(cell.head)), tail: this.defer(() => this.inspectType(cell.tail)) } : mkList([]);
+            return cell ? mkCons(this.defer(() => this.inspectType(cell.head)), this.defer(() => this.inspectType(cell.tail))) : mkList([]);
         }
         return v;
     }
@@ -1590,7 +1590,7 @@ export class Interpreter {
         }
         if (this.isList(v)) {
             const cell = this.cell(v);
-            return cell ? { kind: "cons", head: this.defer(() => this.defaultField(cell.head, path)), tail: this.defer(() => this.defaultField(cell.tail, path)) } : mkList([]);
+            return cell ? mkCons(this.defer(() => this.defaultField(cell.head, path)), this.defer(() => this.defaultField(cell.tail, path))) : mkList([]);
         }
         return v;
     }
@@ -1728,17 +1728,17 @@ export class Interpreter {
         });
         const key = shapeKey(shape);
         // (Each cell still describes the one it names, for typeOf: see cons.)
-        const items = (list: Value, n: number): Value => ({ kind: "deferred", describes: list, compute: () => {
+        const items = (list: Value, n: number): Value => mkDeferred(() => {
             // (One that is no list, an action whose result the type is, is itself.)
             const given = this.force(list);
             if (!shape.items && this.namedCells.get(given) === key || !this.isList(given)) return given;
             const cell = this.cell(given);
             if (!cell) return mkList([]);
             const item = shape.items?.[n] ?? shape.element;
-            const out: Value = { kind: "cons", head: item ? this.namedBy(cell.head, item, env) : cell.head, tail: items(cell.tail, n + 1) };
+            const out: Value = mkCons(item ? this.namedBy(cell.head, item, env) : cell.head, items(cell.tail, n + 1));
             this.namedCells.set(out, key);
             return out;
-        } });
+        }, list);
         return items(v, 0);
     }
     private namedCells = new WeakMap<Value, string>();
@@ -1818,7 +1818,7 @@ export class Interpreter {
                         if (bound === undefined) throw new APNError("runtime", `unbound variable '${name}'`);
                         const f = this.reference(bound);
                         if (f !== this.preludeBindings.get(name) || this.joins(f)) {
-                            const result = this.apply(f, { kind: "thunk", body: e.e, env: this.env }, false, true, tailLoad);
+                            const result = this.apply(f, mkThunk(e.e, this.env), false, true, tailLoad);
                             if (result instanceof TailCall) next = result; else r = result;
                             break;
                         }
@@ -1841,7 +1841,7 @@ export class Interpreter {
                         const head = this.eval(e.f);
                         // _ given to a type (or a constructor named as its type)
                         // is any, as in a pattern: List _ is every list.
-                        const argument: Value = e.a.t === "placeholder" && this.takesTypes(head) ? { kind: "type", name: "$any" } : { kind: "thunk", body: e.a, env: this.env };
+                        const argument: Value = e.a.t === "placeholder" && this.takesTypes(head) ? { kind: "type", name: "$any" } : mkThunk(e.a, this.env);
                         // e : T: a type applied to a value, as a member of it. A
                         // constructor named as its type is the type there (Point, Box Int).
                         const ascribed = e.ascribed ? this.reference(head) : undefined;
@@ -2036,7 +2036,7 @@ export class Interpreter {
                         }
                         const head = this.eval(e.f);
                         this.writtenApplication = true;
-                        const result = this.apply(head, { kind: "thunk", body: e.x, env: this.env }, false, true, tailLoad);
+                        const result = this.apply(head, mkThunk(e.x, this.env), false, true, tailLoad);
                         if (result instanceof TailCall) next = result; else r = result;
                         break;
                     }
@@ -2181,7 +2181,7 @@ export class Interpreter {
         const r = rThunk.body, held: Expr = { t: "var", name: JOINED };
         const env = new Env(rThunk.env);
         env.setLocal(JOINED, left);
-        return { kind: "thunk", body: { ...r, v: [["_", held], ...r.v], items: [opening(held), ...r.items!] }, env };
+        return mkThunk({ ...r, v: [["_", held], ...r.v], items: [opening(held), ...r.items!] }, env);
     }
 
     // The builtin meaning of an operator, over lazy operands. text: the
@@ -2196,17 +2196,11 @@ export class Interpreter {
             // tail gives its name, as its conversion takes it.)
             const given = this.known(tail) ? this.nameOf(this.dataValue(tail)) : undefined;
             const name = given && given !== "String" ? given : text ? "String" : undefined;
-            const cons: Value = {
-                kind: "cons", head: lThunk,
-                tail: {
-                    kind: "deferred", describes: tail,
-                    compute: () => {
-                        const value = this.dataValue(tail);
-                        if (!this.listy(value) && !this.ofLists(value)) throw new APNError("runtime", `cons tail expected a list, got ${value.kind}`);
-                        return value;
-                    },
-                },
-            };
+            const cons: Value = mkCons(lThunk, mkDeferred(() => {
+                const value = this.dataValue(tail);
+                if (!this.listy(value) && !this.ofLists(value)) throw new APNError("runtime", `cons tail expected a list, got ${value.kind}`);
+                return value;
+            }, tail));
             return name ? this.withName(cons, name) : cons;
         }
         if (op === "++") {
@@ -2334,7 +2328,7 @@ export class Interpreter {
         if (isNumeric(v)) return v.typeName ? this.charOf(castNumeric(v.typeName, negate(v))) : negate(v);
         if (this.isList(v)) return this.defer(() => {
             const cell = this.cell(v);
-            return cell ? { kind: "cons", head: this.defer(() => this.arrayNegate(cell.head)), tail: this.defer(() => this.arrayNegate(cell.tail)) } : mkList([]);
+            return cell ? mkCons(this.defer(() => this.arrayNegate(cell.head)), this.defer(() => this.arrayNegate(cell.tail))) : mkList([]);
         });
         if (v.kind === "record") return { kind: "record", v: v.v.map(([key, field]) => [key, this.defer(() => this.arrayNegate(field))]) };
         throw new APNError("runtime", "negation expects numbers or numeric collections");
@@ -2350,10 +2344,7 @@ export class Interpreter {
                 if (a !== b) throw new APNError("runtime", "array shape mismatch: list lengths differ");
                 return mkList([]);
             }
-            return { kind: "cons",
-                head: this.defer(() => this.arrayArithmetic(op, a.head, b.head, false)),
-                tail: this.defer(() => this.arrayArithmetic(op, a.tail, b.tail, false)),
-            };
+            return mkCons(this.defer(() => this.arrayArithmetic(op, a.head, b.head, false)), this.defer(() => this.arrayArithmetic(op, a.tail, b.tail, false)));
         });
         if (l.kind === "record" && r.kind === "record") {
             const fields = new Map(r.v);
@@ -2367,7 +2358,7 @@ export class Interpreter {
             const apply = (value: Value) => scalarLeft ? this.arrayArithmetic(op, l, value) : this.arrayArithmetic(op, value, r);
             if (this.isList(collection)) return this.defer(() => {
                 const cell = this.cell(collection);
-                return cell ? { kind: "cons", head: this.defer(() => apply(cell.head)), tail: this.defer(() => apply(cell.tail)) } : mkList([]);
+                return cell ? mkCons(this.defer(() => apply(cell.head)), this.defer(() => apply(cell.tail))) : mkList([]);
             });
             if (collection.kind === "record") return { kind: "record", v: collection.v.map(([key, field]) => [key, this.defer(() => apply(field))]) };
         }
@@ -2683,7 +2674,7 @@ export class Interpreter {
         }
         // A literal pattern tried first demands the value at once.
         const first = (ranked ?? alternatives)[0].params[0];
-        const argument: Value = LITERAL_PATTERNS.has(first.p) ? this.matchedValue(value) : { kind: "thunk", body: value, env: this.env };
+        const argument: Value = LITERAL_PATTERNS.has(first.p) ? this.matchedValue(value) : mkThunk(value, this.env);
         // (A Bool among unguarded Bool alternatives, as a selection's are, is
         // the one it equals, which binds nothing: taken at once.)
         if (argument.kind === "bool" && alternatives.every(a => a.params[0].p === "bool" && !a.guard)) {
@@ -2874,11 +2865,11 @@ export class Interpreter {
     }
 
     delay(body: Expr): Value {
-        return { kind: "thunk", body, env: this.env };
+        return mkThunk(body, this.env);
     }
 
     defer(compute: () => Value): Value {
-        return { kind: "deferred", compute };
+        return mkDeferred(compute);
     }
 
     // Weak-head evaluation: cache every thunk in an alias chain, never force
@@ -2896,7 +2887,7 @@ export class Interpreter {
                 if (v.kind === "lazyList") {
                     const env = v.env;
                     if (!v.value) {
-                        v.value = mkList(v.exprs.map((body) => this.writtenAs({ kind: "thunk", body, env }, { expr: body, env })));
+                        v.value = mkList(v.exprs.map((body) => this.writtenAs(mkThunk(body, env), { expr: body, env })));
                         this.literalItems.set(v.value, v.exprs);
                     }
                     v = v.value;
@@ -2955,9 +2946,7 @@ export class Interpreter {
     }
 
     fromArray(values: Value[], i = 0): Value {
-        return this.defer(() => i === values.length ? mkList([]) : {
-            kind: "cons", head: values[i], tail: this.fromArray(values, i + 1),
-        });
+        return this.defer(() => i === values.length ? mkList([]) : mkCons(values[i], this.fromArray(values, i + 1)));
     }
 
     cell(v: Value): { head: Value; tail: Value } | null {
@@ -3104,7 +3093,7 @@ export class Interpreter {
                 let head = expression;
                 while (head.t === "app") head = head.f;
                 const typed = head.t === "var" && /^[A-Z]/.test(head.name) || ["list", "record"].includes(expression.t) || expression.t === "binop" && expression.op === "|";
-                const later: Value = /^[A-Z]/.test(key) && typed ? { kind: "thunk", body: expression, env: this.env, value: undefined, names: key } : this.delay(expression);
+                const later: Value = /^[A-Z]/.test(key) && typed ? mkThunk(expression, this.env, key) : this.delay(expression);
                 this.bindNames([[key, now ? this.eval(expression) : later]]);
                 field(key, !slots.has(key));
             }
@@ -3179,7 +3168,7 @@ export class Interpreter {
             state.scope = this.env;
             const binds = new Map((pattern ? patternVariables(pattern) : [(expr as Extract<Expr, { t: "stmDef" }>).name]).map(name => [name, this.env.get(name)!]));
             for (const [name, bound] of binds) { state.before.set(name, bound); state.changed.add(name); }
-            return this.writtenAs({ kind: "deferred", compute: () => value }, { expr, env: item.env, binds, joined });
+            return this.writtenAs(mkDeferred(() => value), { expr, env: item.env, binds, joined });
         } finally { this.env = old; }
     }
     // A pattern binding's item, matched when a name it binds is first used
@@ -3220,7 +3209,7 @@ export class Interpreter {
             let head = cell.head;
             if (item && mentions(item.expr, next.changed)) head = this.runItem(item, next);
             else this.keepItem(head, next);
-            return { kind: "cons", head, tail: this.rerun(cell.tail, next) };
+            return mkCons(head, this.rerun(cell.tail, next));
         });
     }
     // What code yields, item by item (print, reduce): a binding yields nothing,
@@ -3253,7 +3242,7 @@ export class Interpreter {
                 if (cell === null) return mkList([]);
                 rest = cell.tail;
                 if (this.written(cell.head)?.binds) { bindings = [...bindings, cell.head]; continue; }
-                return { kind: "cons", head: this.yielded(cell.head, bindings), tail: this.yields(rest, bindings) };
+                return mkCons(this.yielded(cell.head, bindings), this.yields(rest, bindings));
             }
         });
     }
@@ -3327,7 +3316,7 @@ export class Interpreter {
                 if (cell) {
                     const binds = this.written(cell.head)?.binds;
                     const tail = this.appended(cell.tail, parts, next, binds ? new Map([...before, ...binds]) : before, text, family);
-                    return text ? { kind: "cons", head: cell.head, tail, named: "String" } : { kind: "cons", head: cell.head, tail };
+                    return text ? mkCons(cell.head, tail, "String") : mkCons(cell.head, tail);
                 }
                 let right = this.code(this.dataValue(parts[next]));
                 if (right.kind === "variant" && right.family?.base) {
@@ -3421,11 +3410,11 @@ export class Interpreter {
                     head = this.runItem(item, state);
                     // A value takes its slot's type, as a field's does; a binding
                     // binds what it binds.
-                    if (!this.written(head)?.binds) head = this.writtenAs({ kind: "deferred", value: this.assignSlot(slot ?? cell.head, this.demand(head)) }, { expr: item.expr, env: item.env });
+                    if (!this.written(head)?.binds) head = this.writtenAs(mkDeferred(undefined, undefined, this.assignSlot(slot ?? cell.head, this.demand(head))), { expr: item.expr, env: item.env });
                 } else head = this.assignSlot(slot ?? cell.head, value);
                 state.scope = undefined;
-                let result: Value = { kind: "cons", head, tail: this.rerun(cell.tail, state) };
-                for (let i = prefix.length - 1; i >= 0; i--) result = { kind: "cons", head: prefix[i], tail: result };
+                let result: Value = mkCons(head, this.rerun(cell.tail, state));
+                for (let i = prefix.length - 1; i >= 0; i--) result = mkCons(prefix[i], result);
                 return result;
             }
             prefix.push(cell.head);
@@ -3471,7 +3460,7 @@ export class Interpreter {
             if (done && this.sameType(done, type)) return v;
             const cell = this.cell(v);
             if (!cell) return mkList([]);
-            const out: Value = { kind: "cons", head: this.defer(() => this.conform(element, cell.head)), tail: converted(cell.tail) };
+            const out: Value = mkCons(this.defer(() => this.conform(element, cell.head)), converted(cell.tail));
             this.declaredTypes.set(out, type);
             return out;
         });
@@ -4016,7 +4005,7 @@ export class Interpreter {
                 if (!this.isList(right)) throw new APNError("runtime", "list append expects a list");
                 return right;
             }
-            return { kind: "cons", head: cell.head, tail: this.append(cell.tail, ys) };
+            return mkCons(cell.head, this.append(cell.tail, ys));
         });
     }
 
@@ -5424,7 +5413,7 @@ export class Interpreter {
         // do-block's statements are (set c (c + 1) run twice adds 2); a value
         // passed in (a name, a parameter) is the one it is.
         if (!perform && ACTIONS.has(name)) {
-            const fresh = (v: Value): Value => v.kind === "thunk" && v.env ? { kind: "thunk", body: v.body, env: v.env } : v;
+            const fresh = (v: Value): Value => v.kind === "thunk" && v.env ? mkThunk(v.body, v.env) : v;
             // A module read inside Dynamic is read unchecked wherever it runs.
             if (name === "intrinsics.import" || name === "intrinsics.runFile" || name === "intrinsics.readFileFrom") {
                 // (A load finds its file from where it is written, wherever it runs.)
@@ -5873,10 +5862,7 @@ export class Interpreter {
             case "enumerate": {
                 const walk = (xs: Value, index: bigint): Value => this.defer(() => {
                     const cell = this.cell(xs);
-                    return cell ? {
-                        kind: "cons", head: mkList([mkInt(index), cell.head]),
-                        tail: walk(cell.tail, index + 1n),
-                    } : mkList([]);
+                    return cell ? mkCons(mkList([mkInt(index), cell.head]), walk(cell.tail, index + 1n)) : mkList([]);
                 });
                 return walk(a, 0n);
             }
@@ -6009,10 +5995,7 @@ export class Interpreter {
     }
 
     iterateList(f: Value, value: Value): Value {
-        return this.defer(() => ({
-            kind: "cons", head: value,
-            tail: this.defer(() => this.iterateList(f, this.defer(() => this.apply(this.demand(f), value)))),
-        }));
+        return this.defer(() => mkCons(value, this.defer(() => this.iterateList(f, this.defer(() => this.apply(this.demand(f), value))))));
     }
 
     // A step of a nested assignment's path (r.a.b = v): a record's field, or
@@ -6062,15 +6045,11 @@ export class Interpreter {
         return this.defer(() => {
             const cell = this.cell(indices);
             if (cell === null) return mkList([]);
-            return {
-                kind: "cons",
-                head: this.defer(() => {
-                    const index = this.listIndex(this.dataValue(cell.head));
-                    if (index === undefined) throw new APNError("runtime", "list selection needs integer indices or enumeration values");
-                    return this.index(values, index);
-                }),
-                tail: this.selectList(values, cell.tail),
-            };
+            return mkCons(this.defer(() => {
+                const index = this.listIndex(this.dataValue(cell.head));
+                if (index === undefined) throw new APNError("runtime", "list selection needs integer indices or enumeration values");
+                return this.index(values, index);
+                }), this.selectList(values, cell.tail));
         });
     }
 
@@ -6159,17 +6138,13 @@ export class Interpreter {
             const template = this.cell(templates), value = this.cell(values);
             if (template === null && value === null) return mkList([]);
             if (template === null || value === null) throw new APNError("runtime", "list template and input must have the same length");
-            return {
-                kind: "cons",
-                head: this.defer(() => {
-                    if (replaceDefaults) return this.applyTemplateSlot(template.head, value.head);
-                    const target = this.force(template.head);
-                    // A type variable no call decided takes any value, as conform's does.
-                    if (target.kind === "type" && target.variable) return this.reference(value.head);
-                    return this.isList(target) ? this.templateList(target, value.head) : this.filled(target, value.head);
-                }),
-                tail: this.applyListTemplate(template.tail, value.tail, replaceDefaults),
-            };
+            return mkCons(this.defer(() => {
+                if (replaceDefaults) return this.applyTemplateSlot(template.head, value.head);
+                const target = this.force(template.head);
+                // A type variable no call decided takes any value, as conform's does.
+                if (target.kind === "type" && target.variable) return this.reference(value.head);
+                return this.isList(target) ? this.templateList(target, value.head) : this.filled(target, value.head);
+            }), this.applyListTemplate(template.tail, value.tail, replaceDefaults));
         });
     }
 
@@ -6177,7 +6152,7 @@ export class Interpreter {
         return this.defer(() => {
             const cell = this.cell(xs);
             if (cell === null) return mkList([]);
-            return { kind: "cons", head: this.defer(() => this.apply(this.demand(f), cell.head)), tail: this.mapList(f, cell.tail) };
+            return mkCons(this.defer(() => this.apply(this.demand(f), cell.head)), this.mapList(f, cell.tail));
         });
     }
 
@@ -6189,7 +6164,7 @@ export class Interpreter {
                 if (cell === null) return mkList([]);
                 const predicate = this.dataValue(this.apply(this.demand(f), cell.head));
                 if (this.truthy(predicate)) {
-                    return { kind: "cons", head: cell.head, tail: this.filterList(f, cell.tail) };
+                    return mkCons(cell.head, this.filterList(f, cell.tail));
                 }
                 xs = cell.tail;
             }
@@ -6202,11 +6177,7 @@ export class Interpreter {
             if (x === null) return mkList([]);
             const y = this.cell(ys);
             if (y === null) return mkList([]);
-            return {
-                kind: "cons",
-                head: this.defer(() => this.apply(this.apply(this.demand(f), x.head), y.head)),
-                tail: this.zipList(f, x.tail, y.tail),
-            };
+            return mkCons(this.defer(() => this.apply(this.apply(this.demand(f), x.head), y.head)), this.zipList(f, x.tail, y.tail));
         });
     }
 
@@ -6215,7 +6186,7 @@ export class Interpreter {
             if (n === 0n) return mkList([]);
             const cell = this.cell(xs);
             if (cell === null) return mkList([]);
-            return { kind: "cons", head: cell.head, tail: this.takeList(n - 1n, cell.tail) };
+            return mkCons(cell.head, this.takeList(n - 1n, cell.tail));
         });
     }
 

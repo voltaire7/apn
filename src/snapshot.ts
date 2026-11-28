@@ -5,7 +5,7 @@
 // What the runtime has itself (its natives, types and prelude) travels by name.
 // A value that cannot travel (an action already made, a value a native is
 // still computing, a C pointer) is left as an error its use raises.
-import { Env, type Value } from "./types.ts";
+import { Env, mkDeferred, type Value } from "./types.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export interface Snapshot { apn: 1; nodes: Json[]; entry: Json; root: Array<[string, Json]>; instances: Array<[string, Json[]]> }
@@ -123,7 +123,7 @@ export function restoreSnapshot(runtime: Runtime & { addInstance(method: string,
         if ("$big" in j) return BigInt(j.$big as string);
         if ("$own" in j) return runtime.initialBindings.get(j.$own as string);
         if ("$root" in j) return runtime.programEnv;
-        if ("$unmovable" in j) return { kind: "deferred", compute: () => { throw new Error(j.$unmovable as string); } };
+        if ("$unmovable" in j) return mkDeferred(() => { throw new Error(j.$unmovable as string); });
         if ("$ref" in j) {
             const id = j.$ref as number, node = snapshot.nodes[id] as { [key: string]: Json };
             if ("$same" in node) return made[id] ??= decode(node.$same);

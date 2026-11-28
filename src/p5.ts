@@ -1,5 +1,5 @@
 import type { Interpreter } from "./interp.ts";
-import { type Value, mkInt, mkList, mkStr } from "./types.ts";
+import { type Value, mkDeferred, mkInt, mkList, mkStr } from "./types.ts";
 import { asFloat } from "./numbers.ts";
 import { APNError } from "./errors.ts";
 
@@ -271,11 +271,11 @@ export class P5Sketch {
         // Properties are read when a callback first uses them (so after its
         // createCanvas); input is the canvas's, sizes the target's own.
         // A typed property p5 has not set yet reads as 0 or "".
-        const read = (property: string): Value => ({ kind: "deferred", compute: () => {
+        const read = (property: string): Value => mkDeferred(() => {
             const value = (property === "width" || property === "height" ? target : this.p)[property];
             if (value === undefined || value === null) return NUMBER_PROPERTIES.includes(property) ? mkInt(0) : STRING_PROPERTIES.includes(property) ? mkStr("") : BOOL_PROPERTIES.includes(property) ? { kind: "bool", v: false } : nothing;
             return this.fromJS(value);
-        } });
+        });
         return { kind: "record", v: [...methods, ...properties.map((property): [string, Value] => [property, read(property)])] };
     }
     private binding(name: string, args: Value[]): Value {

@@ -90,6 +90,20 @@ export function mkInt(v: bigint | number): Value {
 }
 export function mkBool(v: boolean): Value { return { kind: "bool", v }; }
 export function mkStr(v: string): Value { return { kind: "string", v }; }
+// A value computed when first needed (or given at once), made with every
+// field it will hold, so all share one shape; describes is the value it reads.
+export function mkDeferred(compute?: () => Value, describes?: Value, value?: Value): Extract<Value, { kind: "deferred" }> {
+    return { kind: "deferred", compute, value, busy: false, describes };
+}
+// A list cell, made with every field it will hold, so all share one shape;
+// named is "String" for a cell of a String not stored as text.
+export function mkCons(head: Value, tail: Value, named?: string): Extract<Value, { kind: "cons" }> {
+    return { kind: "cons", head, tail, named };
+}
+// A thunk, made with every field it will hold, so all thunks share one shape.
+export function mkThunk(body: Expr, env: Env | undefined, names?: string): Extract<Value, { kind: "thunk" }> {
+    return { kind: "thunk", body, env, value: undefined, busy: false, names };
+}
 export function mkList(v: Value[]): Value { return { kind: "list", v }; }
 
 // printf-style rendering for `format`: strings appear WITHOUT quotes.

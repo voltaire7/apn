@@ -464,6 +464,10 @@ Behavior: `docs/templates-and-types.md`, `docs/zero-initialization.md`.
   `Interpreter.valueFixities` (through aliases and `fallback`s) and the
   checker's `Entry.fixity`, both set where a program defines the operator and
   kept by added clauses. Tests: `tests/operators-test.ts`.
+- Shapes: thunks, deferred values and list cells are made only by `mkThunk`,
+  `mkDeferred` and `mkCons`, with every field they will hold, so each kind has
+  one object shape and the code reading them stays fast; write no literal of
+  one.
 - Lookups: a tree of scopes (the program's, the prelude's, each module's,
   from the scopes `rootOfTree` marks) keeps the value every binding of each
   name in it gave (`Env.known`), so a name bound only to one value, at a
