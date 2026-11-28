@@ -203,17 +203,37 @@ function rangeText(lo: Numeric, next: Numeric, hi: Numeric | null): string {
 // Environment: a chain of hash maps. Shared mutable object per scope. A
 // version continues its parent's scope: a rebinding starts one, so what was
 // written before it keeps the scope as it was (see Interpreter.bindNames).
+// A tree of scopes' names: a name bound anywhere in it only ever to one
+// value, at one of its roots among them, is that value wherever in the tree
+// it is looked up, as a walk finds it, so found without one (values). Each
+// name has the value every binding of it so far gave (seen), null once two
+// differ (a version, a parameter, a local): looked up by walking from then on.
+export type Known = { values: Map<string, Value>; seen: Map<string, Value | null> };
+
 export class Env {
     parent: Env | null;
     map: Map<string, Value>;
     version: boolean;
     // A scope's newest version, for env views, which stay live.
     newest?: Env;
+    // What the tree of scopes this one is in knows of its names (see Known),
+    // shared by the whole tree.
+    known?: Known;
+    // Whether this scope is a root of its tree (see rootOfTree).
+    treeRoot = false;
 
     constructor(parent: Env | null = null, version = false) {
         this.parent = parent;
         this.map = new Map();
         this.version = version;
+        this.known = parent?.known;
+    }
+    // This scope as a root of its tree: what it binds is visible in all of it
+    // (see Known), from what it holds now on.
+    rootOfTree(): void {
+        this.known ??= { values: new Map(), seen: new Map() };
+        this.treeRoot = true;
+        for (const [name, v] of this.map) this.bound(name, v);
     }
 
     // The scope a version continues: where new names are defined.
@@ -234,7 +254,11 @@ export class Env {
     }
 
     get(name: string): Value | undefined {
-        let e: Env | null = this;
+        const own = this.map.get(name);
+        if (own !== undefined) return own;
+        const once = this.known?.values.get(name);
+        if (once !== undefined) return once;
+        let e: Env | null = this.parent;
         while (e) {
             const value = e.map.get(name);
             if (value !== undefined) return value;
@@ -245,6 +269,23 @@ export class Env {
 
     setLocal(name: string, v: Value) {
         this.map.set(name, v);
+        this.bound(name, v);
+    }
+    private bound(name: string, v: Value) {
+        const known = this.known;
+        if (!known) return;
+        const before = known.seen.get(name);
+        if (before === null) return;
+        if (before === undefined) known.seen.set(name, v);
+        else if (before !== v) { known.seen.set(name, null); known.values.delete(name); return; }
+        if (this.treeRoot) known.values.set(name, v);
+    }
+    // The scope holding these bindings instead (a session's names restored).
+    restore(names: Map<string, Value>): void {
+        for (const name of new Set([...this.map.keys(), ...names.keys()])) {
+            if (this.map.get(name) !== names.get(name)) { this.known?.values.delete(name); this.known?.seen.set(name, null); }
+        }
+        this.map = new Map(names);
     }
 
     // Set in the scope where the variable already exists, else local scope.
@@ -252,10 +293,10 @@ export class Env {
         // For simplicity (JS-like), assignment operates on the current scope.
         let e: Env | null = this;
         while (e) {
-            if (e.map.has(name)) { e.map.set(name, v); return; }
+            if (e.map.has(name)) { e.map.set(name, v); e.bound(name, v); return; }
             e = e.parent;
         }
-        this.map.set(name, v);
+        this.setLocal(name, v);
     }
 }
 

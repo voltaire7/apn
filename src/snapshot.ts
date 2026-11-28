@@ -146,7 +146,7 @@ export function restoreSnapshot(runtime: Runtime & { addInstance(method: string,
             Object.assign(target as object, fields);
         }
     });
-    for (const [name, value] of snapshot.root) runtime.programEnv.map.set(name, decode(value) as Value);
+    for (const [name, value] of snapshot.root) runtime.programEnv.setLocal(name, decode(value) as Value);
     for (const [method, fns] of snapshot.instances) for (const fn of fns) runtime.addInstance(method, decode(fn) as Value);
     return decode(snapshot.entry) as Value;
 }

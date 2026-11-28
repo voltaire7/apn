@@ -405,7 +405,9 @@ export class Interpreter {
         for (const type of TYPE_NAMES) if (!PRELUDE_TYPES.has(type)) builtins.setLocal(type, { kind: "type", name: type });
         bindNatives(builtins, [...NATIVES, ...STANDARD_NATIVES]);
         for (const [name, value] of this.preludeBindings) builtins.setLocal(name, value);
+        builtins.rootOfTree();
         const scope = new Env(builtins);
+        scope.rootOfTree();
         try {
             const program = parse(file.source, file.label);
             this.env = scope;
@@ -444,6 +446,7 @@ export class Interpreter {
         bindNatives(this.env, NATIVES);
         const outer = this.env;
         this.env = new Env(outer);
+        this.env.rootOfTree();
         this.env.setLocal("fail", { kind: "native", name: "fail", arity: 1, applied: [] });
         // Without the prelude (apn --no-prelude) a program has only the intrinsics.
         if (getPreludeUsed()) {
@@ -472,6 +475,8 @@ export class Interpreter {
         this.loadingPrelude = false;
         this.env = this.programEnv = outer;
         for (const [name, value] of this.preludeBindings) outer.setLocal(name, value);
+        // (The prelude's own scope, made already, is a tree of its own.)
+        outer.rootOfTree();
         this.initialBindings = new Map(outer.map);
         this.initialInstances = new Map([...this.instances].map(([method, fns]) => [method, fns.length]));
     }
@@ -590,8 +595,7 @@ export class Interpreter {
             this.runningFixities = fixities;
             if (!succeeded && saved) {
                 this.env = savedEnv;
-                root.map.clear();
-                for (const [name, value] of saved) root.map.set(name, value);
+                root.restore(saved);
             }
             if ((candidate || inferred) && succeeded) {
                 const visible = new Set<string>();
@@ -621,8 +625,7 @@ export class Interpreter {
             this.running = running; this.env = caller;
             leave?.();
             for (const { root, names, newest } of saved) {
-                root.map.clear();
-                for (const [name, value] of names) root.map.set(name, value);
+                root.restore(names);
                 root.newest = newest;
             }
         }
@@ -3495,7 +3498,8 @@ export class Interpreter {
     private staticTypes = new WeakMap<Value, unknown>();
     private recordedTypes = new WeakMap<Expr, unknown>();
     private recordedType(e: Expr, types: Map<string, unknown>): unknown {
-        if (this.recordedTypes.has(e)) return this.recordedTypes.get(e);
+        const recorded = this.recordedTypes.get(e);
+        if (recorded !== undefined) return recorded;
         // (The prelude's places are typed once, for every session.)
         const at = sourceLocations.get(e), key = at && `${at.file}:${at.start}:${at.end}`;
         const type = key ? (at!.file === PRELUDE_FILE ? PRELUDE_PLACES.valueTypes : types).get(key) ?? null : null;

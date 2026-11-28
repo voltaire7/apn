@@ -848,6 +848,23 @@ for (const [source, expected] of [
     if (actual !== expected) throw new Error(actual);
 });
 
+// A prelude name is found without a walk only while no scope binds it to
+// anything else: a version, a parameter, a local and a module each shadow it,
+// and code written before a version keeps the prelude's.
+for (const [source, expected] of [
+    ["f y = not y\nnot x = 7\n[f True, not True]", "[False, 7]"],
+    ["g not = not 1\ng (x -> x + 1)", "2"],
+    ["h x = { head = 5; head + x }\n[h 1, head [3]]", "[6,3]"],
+    ["k = (null -> null) 4\n[k, null []]", "[4, True]"],
+] as const) Deno.test(`a prelude name shadowed: ${source}`, () => {
+    for (const checked of [false, true]) {
+        const i = new Interpreter();
+        if (checked) i.enableChecking();
+        const actual = i.renderString(i.run(parse(source)));
+        if (actual !== expected) throw new Error(`${actual} (checked=${checked})`);
+    }
+});
+
 // A record names a type it gives, as a block does: G = String is a named
 // subtype there too, its clauses for + travelling with its values.
 for (const [source, expected] of [

@@ -464,6 +464,13 @@ Behavior: `docs/templates-and-types.md`, `docs/zero-initialization.md`.
   `Interpreter.valueFixities` (through aliases and `fallback`s) and the
   checker's `Entry.fixity`, both set where a program defines the operator and
   kept by added clauses. Tests: `tests/operators-test.ts`.
+- Lookups: a tree of scopes (the program's, the prelude's, each module's,
+  from the scopes `rootOfTree` marks) keeps the value every binding of each
+  name in it gave (`Env.known`), so a name bound only to one value, at a
+  root among them, is that value without a walk; a binding to another value
+  anywhere in the tree drops it for good. Every write to a scope goes through
+  `Env` (`setLocal`, `set`, `restore`), or a lookup would miss it. Tests:
+  `tests/semantics-test.ts` (a prelude name shadowed).
 - Versions: `Interpreter.bindNames` defines a name new to the scope in its
   root (`Env.root`) and gives a rebound one a version (`new Env(env, True)`),
   which the statement loops (top level, blocks, do-blocks) go on in;
