@@ -48,7 +48,11 @@ takes one function per constructor; docs/lambda.md"), all checks green.
   `Lambda [p] [e]` builds `p -> e` (`intrinsics.lambda`,
   `intrinsics.clause`; `clauseOf`, `lambdaOf` in `src/interp.ts`). Several
   patterns are parameters (`Lambda [x,y] [e]` is `x, y -> e`); taken apart,
-  a function gives its first pattern and a lambda of the rest; a definition
+  a function gives all its parameters, through the lambdas written in its
+  body (`x -> y -> e` gives `[x,y]` and `[e]`), so a list pattern counts them
+  and no rule of the interpreter's own is needed; `Lambda [x] [Lambda [y] [x]]`
+  acts as `x -> y -> x` but its body calls `Lambda`, so it is not `==` to
+  it (as `x -> f x` is not `f`); a definition
   given some arguments is what remains. `Takes`, `Gives` and `intrinsics.inputOf` are
   gone (each gave back the whole value, so took nothing apart). Along the way:
   functions compare by clauses whatever their storage (a definition against a
@@ -128,6 +132,24 @@ it on `PATH` before `./apn` or `deno test`.
 ### Lambda: what it does not take apart yet
 
 Each needs a decision; the user leaned as noted.
+
+- **Code compared as code.** In `Lambda [x] [x]` the two `x` are one name, so
+  they must be equal, and today that compares the two pieces of code by value,
+  which fails (`a` in `a -> a` has no value: "unbound variable"). The user
+  wants a repeated name in a pattern over code to mean the same code, written
+  alike, and a literal pattern (`Lambda _ [0]`) the literal written. Do it
+  only as a rule for all code (how two pieces of code compare everywhere),
+  never as a branch for `Lambda`: the user rejected that special case.
+- **A checker quirk.** `[Lambda [x] [x] == x -> x]` is rejected ("unbound
+  variable x") although `Lambda [x] [x] == x -> x` alone and
+  `k = Lambda [x] [x]` then `[k == x -> x]` are fine: the names `Lambda`
+  reads as code leak out of an `==` inside a list item. Find where, and fix it
+  for every call that reads code.
+- **`READS_CODE` is a list of names** (`src/natives.ts`: `debug`, `toAST`,
+  `Lambda`, ...) whose arguments the checker reads as code: a set of names
+  treated apart, which AGENTS.md rule 6 forbids. The general rule: a call
+  reads an argument as code when the function's parameter takes code, a fact
+  of the function's type, not of its name.
 
 - **Guards.** The user wants `p | g -> e` to be sugar over a function
   (`p -> guard g e`, a failed guard giving the value a non-matching clause

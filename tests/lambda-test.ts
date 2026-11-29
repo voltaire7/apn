@@ -16,7 +16,13 @@ for (const [form, lambdas, expected] of [
     // Lambda's patterns are parameters, as between , and ->.
     ["(x, y -> x - y) 5 2", "Lambda [x,y] [x - y] 5 2", "3"],
     ["[x,y] -> x", "Lambda [[x,y]] [x]", "[x,y] -> x"],
-    ["Lambda [x,y] [x] == x -> y -> x", "Lambda [x,y] [x] == Lambda [x] [Lambda [y] [x]]", "True"],
+    ["Lambda [x,y] [x] == x -> y -> x", "Lambda [x,y] [x] == x, y -> x", "True"],
+    // Taken apart, a function gives all its parameters, through the lambdas
+    // written in its body: a list pattern counts them.
+    ["(x -> y -> x) ~ [Lambda [_,_] _ -> 2, _ -> 0]", "(x, y -> x) ~ [Lambda [_,_] _ -> 2, _ -> 0]", "2"],
+    ["g n = n\n(x -> g x) ~ [Lambda [_,_] _ -> 2, Lambda [_] _ -> 1, _ -> 0]", "(x -> x) ~ [Lambda [_,_] _ -> 2, Lambda [_] _ -> 1, _ -> 0]", "1"],
+    ["nested = Lambda [x] [Lambda [y] [x]]\nnested 1 2", "(x -> y -> x) 1 2", "1"],
+    ["nested = Lambda [x] [Lambda [y] [x]]\nflat = x -> y -> x\nnested == flat", "g x = x\n(x -> g x) == g", "False"],
     ['f 0 = "zero"\nf n = "many"\n[f 0, f 3]', 'f = (0 -> "zero") | (n -> "many")\n[f 0, f 3]', '["zero","many"]'],
     ['f 0 = "zero"\nf n = "many"\nf == ((0 -> "zero") | (n -> "many"))', "True", "True"],
     ['3 ~ [0 -> "zero", n -> "many"]', '((0 -> "zero") | (n -> "many")) 3', '"many"'],

@@ -161,7 +161,8 @@ print (f 3)
 `, "Bad's matcher gives no list of fields");
 
 example("Lambda takes a function apart into its code, and builds one from it", `
-arity (f : Dynamic) = f ~ [Lambda _ _ -> 1 + arity (f 0), _ -> 0]
+arity (Lambda ps _) = length ps
+arity _ = 0
 add x y = x + y
 print [arity add, arity (add 1), arity 7]
 rebuild g = g ~ [Lambda p b -> Lambda p b, v -> v]

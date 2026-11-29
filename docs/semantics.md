@@ -1584,29 +1584,33 @@ S (S Z)                          # 2, a UInt
 ```
 
 A function is taken apart into its code by `Lambda`, the prelude's
-[view](#patterns-variants-and-scope): `Lambda p b` matches a function of one
-clause, binding `p` to its pattern and `b` to its body, each [code](#code) of
-one item written in the function's scope; built, `Lambda [p] [e]` is `p -> e`,
-written where `e` was. Its patterns are parameters, as between `,` and `->`
-(`Lambda [x,y] [e]` is `x, y -> e`, so `x -> y -> e`; `[x,y] -> e` is
-`Lambda [[x,y]] [e]`), so a function taken apart gives its first pattern and
-a lambda of the rest (`x, y -> e` gives `[x]` and `[y -> e]`), and a function given some of its arguments is what
-remains (`add 1` for `add x y = x + y` is `Lambda [y] [x + y]`, `x` being 1).
-A function of several clauses, one guarded after its last pattern, and a
-builtin match nothing yet ([plan](lambda-plan.md)). Building what `Lambda`
-took apart gives the function back, and functions that are the same take
-apart alike. What a function takes, the checker leaves to the run, so a
-parameter applied to ever more arguments is `Dynamic`:
+[view](#patterns-variants-and-scope): `Lambda ps b` matches a function of one
+clause, binding `ps` to its patterns and `b` to its body, as [code](#code)
+written in the function's scope; built, `Lambda ps [e]` is the lambda of those
+patterns, written where `e` was. The patterns are all its parameters, as
+between `,` and `->`, through the lambdas written in its body: `Lambda [x,y]
+[e]` is `x, y -> e`, which is `x -> y -> e`, and either gives `[x,y]` and
+`[e]` (`[x,y] -> e` is `Lambda [[x,y]] [e]`). So a pattern takes a function of
+so many parameters as a list pattern takes a list of so many items
+(`Lambda [p,q] b`, `Lambda (p :: _) b`), and a body not written as a lambda is
+a body: `x -> f x` is `Lambda [x] [f x]`, and `Lambda [x] [Lambda [y] [x]]`,
+whose body calls `Lambda`, acts as `x -> y -> x` without being it (as `x -> f
+x` is not `f`). A function given some of its arguments is what remains (`add 1`
+for `add x y = x + y` is `Lambda [y] [x + y]`, `x` being 1). A function of
+several clauses, one guarded after its last pattern, and a builtin match
+nothing yet ([plan](lambda-plan.md)). Building what `Lambda` took apart gives
+the function back, and functions that are the same take apart alike:
 
 ```apn
 inc = Lambda [x] [x + 1]
 inc 2                            # 3
 inc == x -> x + 1                # True
-rebuild g = g ~ [Lambda p b -> Lambda p b, v -> v]
+rebuild g = g ~ [Lambda ps b -> Lambda ps b, v -> v]
 rebuild (x, y -> x) == x -> y -> x   # True
-arity (f : Dynamic) = f ~ [Lambda _ _ -> 1 + arity (f 0), _ -> 0]
+arity (Lambda ps _) = length ps
+arity _ = 0
 add x y = x + y
-arity add                        # 2
+[arity add, arity (add 1), arity 7]  # [2,1,0]
 ```
 
 `S k` destructures, it does not unwrap: `k` is the predecessor, itself a `UInt`,

@@ -57,10 +57,11 @@ Lambda = view intrinsics.lambda intrinsics.clause                   # the prelud
 ```
 
 A function is its code, as a [view](semantics.md#patterns-variants-and-scope),
-the way a number is a `UInt`: `Lambda p b` matches a function of one clause,
-`p` its pattern and `b` its body, each [code](semantics.md#code) of one item
-written in the function's scope, and `Lambda [p] [e]` builds `p -> e`, written
-where `e` was (`Lambda [x,y] [e]` is `x, y -> e`). `intrinsics.lambda` and `intrinsics.clause` are the two
+the way a number is a `UInt`: `Lambda ps b` matches a function of one clause,
+`ps` its patterns (all its parameters) and `b` its body, as
+[code](semantics.md#code) written in the function's scope, and `Lambda ps [e]`
+builds the lambda of those patterns, written where `e` was (`Lambda [x,y] [e]`
+is `x, y -> e`). `intrinsics.lambda` and `intrinsics.clause` are the two
 directions, which only the interpreter can read code for.
 
 ## Lists

@@ -26,6 +26,12 @@
 5. **Commit and push after every task**, once the workflow is green, directly
    to `master`: `git add <files>`, a concise repo-style message, `git push`.
    Never force-push or overwrite remote work; report any blocker.
+6. **No special cases.** Never make a rule that singles out one name, value
+   kind, spelling or built-in (`name === "Lambda"`, a set of names treated
+   apart, a branch for one native). Find the general rule the case is an
+   instance of and implement that, deleting what it replaces; if there is none,
+   stop and say so instead of adding the case. Before finishing, read your diff
+   for such checks.
 
 ## Project
 

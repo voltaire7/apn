@@ -2595,8 +2595,6 @@ export class Interpreter {
         if (Array.isArray(a) || Array.isArray(b)) {
             return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => this.sameCode(x, b[i], names, envA, envB));
         }
-        const lx = this.writtenLambda(a as Expr, envA), ly = this.writtenLambda(b as Expr, envB);
-        if (lx || ly) return this.sameCode(lx ?? a, ly ?? b, names, envA, envB);
         const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
         const name = (p: string, q: string): boolean => {
             if (names.has(p)) return names.get(p) === q;
@@ -4797,14 +4795,6 @@ export class Interpreter {
         }
         return { ...written, body };
     }
-    // Lambda [p] [e] written out, with the prelude's Lambda: the lambda it is,
-    // so code compares as what it means (Lambda [y] [x] is y -> x).
-    private writtenLambda(e: Expr, env: Env): Expr | undefined {
-        if (e.t !== "app" || e.a.t !== "list" || e.a.v.length !== 1 || e.f.t !== "app" || e.f.a.t !== "list" || !e.f.a.v.length) return undefined;
-        if (e.f.f.t !== "var" || e.f.f.name !== "Lambda") return undefined;
-        const bound = env.get("Lambda"), prelude = this.preludeBindings.get("Lambda");
-        return bound && prelude && this.reference(bound) === this.reference(prelude) ? this.lambdaExpr(e.f.a.v, e.a.v[0]) : undefined;
-    }
     // A code list's items as written, or its one item.
     private writtenList(code: Value): Written[] | undefined {
         const out: Written[] = [];
@@ -4819,10 +4809,11 @@ export class Interpreter {
         const items = this.writtenList(code);
         return items?.length === 1 ? items[0] : undefined;
     }
-    // A function of one clause as its pattern and body, code as written in its
-    // scope (Lambda's matcher): x, y -> e gives [x] and [y -> e]. Anything else
-    // matches nothing, a clause guarded after its one pattern too (a guard is no
-    // pattern; see docs/lambda-plan.md).
+    // A function of one clause as its patterns and body, code as written in its
+    // scope (Lambda's matcher): all its parameters, through the lambdas written
+    // in its body, so x, y -> e and x -> y -> e both give [x,y] and [e].
+    // Anything else matches nothing, a clause guarded after its last pattern
+    // too (a guard is no pattern; see docs/lambda-plan.md).
     private clauseOf(f: Value): Value {
         const v = this.settled(this.reference(f));
         let params: Pattern[], body: Expr, guard: Expr | undefined, env: Env;
@@ -4841,11 +4832,24 @@ export class Interpreter {
             if (binds.size) { env = new Env(env); for (const [k, x] of binds) env.setLocal(k, x); }
             params = c.params.slice(v.applied.length);
         } else return { kind: "nomatch" };
-        if (guard && params.length === 1) return { kind: "nomatch" };
-        const { params: [first], body: inner } = curried({ params, body, guard });
-        const [list] = this.readSource(`[${wholePatternSource(first)}]`, "<Lambda>");
-        const code = (expr: Expr) => mkList([this.writtenAs(mkThunk(expr, env), { expr, env })]);
-        return mkList([code((list as Extract<Expr, { t: "list" }>).v[0]), code(inner)]);
+        const parts = this.clauseParts(params, body, guard, env);
+        return parts ? mkList(parts) : { kind: "nomatch" };
+    }
+    // A clause's patterns, through the lambdas written in its body, and that
+    // body, each as code in env.
+    private clauseParts(params: Pattern[], body: Expr, guard: Expr | undefined, env: Env): [Value, Value] | undefined {
+        params = [...params];
+        for (let inner = body; !guard; ) {
+            while (inner.t === "block" && inner.stmts.length === 1) inner = inner.stmts[0];
+            if (inner.t === "lambda") params.push(...inner.params.map((name): Pattern => ({ p: "var", name })));
+            else if (inner.t === "patternLambda") { params.push(...inner.params); guard = inner.guard; }
+            else break;
+            body = inner = inner.body;
+        }
+        if (!params.length || guard) return undefined;
+        const [list] = this.readSource(`[${params.map(p => wholePatternSource(p)).join(", ")}]`, "<Lambda>");
+        const items = (list as Extract<Expr, { t: "list" }>).v, code = (exprs: Expr[]) => mkList(exprs.map(expr => this.writtenAs(mkThunk(expr, env), { expr, env })));
+        return [code(items), code([body])];
     }
     // The type a function accepts: its contract's, or the input
     // of the type typeOf describes; any value where that cannot be read.
