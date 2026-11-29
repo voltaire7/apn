@@ -54,7 +54,11 @@ takes one function per constructor; docs/lambda.md"), all checks green.
   code compares and takes apart as that expansion (`asLambda`, `flatLambda`,
   one reader for `==` and the matcher): `Lambda [x] [Lambda [y] [x]] ==
   x -> y -> x`, with `Lambda` what it means where written, as a written list
-  is `::` there (`preludeCons`); a definition
+  is `::` there (`preludeCons`). The nesting is the prelude's
+  (`p :: rest -> intrinsics.lambda [p] [Lambda rest body]`), the native taking
+  one pattern: code is composed from code, a name in code holding code
+  standing for it (`writtenList`, `codeArgument`), and the composed program is
+  built as one lambda, its body in the scope it was written in; a definition
   given some arguments is what remains. `Takes`, `Gives` and `intrinsics.inputOf` are
   gone (each gave back the whole value, so took nothing apart). Along the way:
   functions compare by clauses whatever their storage (a definition against a
@@ -147,6 +151,10 @@ Each needs a decision; the user leaned as noted.
   `k = Lambda [x] [x]` then `[k == x -> x]` are fine: the names `Lambda`
   reads as code leak out of an `==` inside a list item. Find where, and fix it
   for every call that reads code.
+- **Code composed from code everywhere.** "A name in code holding code stands
+  for that code" (`[p]` for `p` holding `x` is `[x]`) is read by `Lambda`
+  (`writtenList`, `codeArgument`) only; `do`, `toAST` and the other code
+  readers should read it the same, as one rule of code as data.
 - **`READS_CODE` is a list of names** (`src/natives.ts`: `debug`, `toAST`,
   `Lambda`, ...) whose arguments the checker reads as code: a set of names
   treated apart, which AGENTS.md rule 6 forbids. The general rule: a call
