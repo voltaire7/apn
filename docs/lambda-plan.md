@@ -43,6 +43,10 @@ takes one function per constructor; docs/lambda.md"), all checks green.
   both ways round (`clausesWithin`, `sameClause`, `sharedClauses` in
   `src/interp.ts`); a builtin's set is itself. A more general clause does
   not cover a specific one yet (`(0 -> 0) <= x -> x` is `False`).
+- Taking a value apart with `Takes`/`Gives` and building it back gives the
+  value (`docs/symmetry.md`): a function ascribed a type it already has is
+  itself when its result type is not tied to its input (`conform` in
+  `src/interp.ts`), so `Takes`'s builder returns `k`.
 - `docs/lambda.md` translates the syntax to lambdas, combinators included, and
   names what the host supplies; `tests/lambda-test.ts` runs each translation
   beside its form.
@@ -111,25 +115,16 @@ Run the whole workflow (AGENTS.md) after each step and commit it on its own.
 Deno may be missing in a fresh container: install Deno 2.8 or newer and put
 it on `PATH` before `./apn` or `deno test`.
 
-### 4. `Takes` and `Gives`: building is taking apart backwards
+### Potential direction: refinements proved by a solver
 
-The user's rule: anything you can take apart, you can build. So `Takes` keeps
-its builder, and building what a match took apart gives the same value back.
-Today it does not:
-
-```apn
-f = (x : Int) -> x + 1
-g = f ~ [Takes t k -> Takes t k]
-g 2                         # 3
-g == f                      # False: should be True
-```
-
-The matcher gives `[intrinsics.inputOf f, (f : Dynamic)]` and the builder
-makes `(k : t -> b)`, a contract around `k` (`lib/prelude.apn`, `Takes`).
-Make the builder give `k` itself when `k` already takes only `t` (as `f`
-does), so the round trip is the identity; check `Gives v` is `v` (it is).
-Add the round trip to `tests/lambda-test.ts`. Consider writing the rule into
-`docs/symmetry.md`, which lists forms spelled alike on both sides.
+Today a refinement is checked: statically on values the checker knows
+(`(-3 : Positive)`), else when the program runs (`xs + [5,0]` fails then).
+Idris instead asks for proofs (`Sorted xs` as a type of proof terms), which
+APN cannot trust: infinite recursion is intended, so `p = p` would prove
+anything. A middle way (Liquid Haskell's): the checker hands the conditions
+on values it cannot run to a solver, which proves them or names a
+counterexample, with no proofs written by the program. Not started; a
+project of its own.
 
 ### Open option: functions as SK terms, taken apart
 

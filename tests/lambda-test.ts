@@ -71,6 +71,17 @@ for (const [source, expected] of [
     });
 }
 
+// Building what Takes and Gives took apart gives the value back.
+for (const value of ["(x : Int) -> x + 1", "x -> x", "(+)", "5"]) {
+    const source = `f = ${value}\nrebuild g = g ~ [Takes t k -> Takes t k, Gives v -> Gives v]\nrebuild f == f`;
+    Deno.test(`Takes and Gives round trip: ${value}`, () => {
+        for (const checked of [true, false]) {
+            const got = result(source, checked);
+            if (got !== "True") throw new Error(`${checked ? "checked" : "unchecked"}: ${got}`);
+        }
+    });
+}
+
 // A handler of the wrong type is an error, as the match it translates is.
 for (const source of [option + 'Some 1 (y -> y ++ "a") 0', "Grid (cells : List Int) = _\nGrid [1] 0"]) {
     Deno.test(`lambdas reject: ${source.replaceAll("\n", "; ")}`, () => {

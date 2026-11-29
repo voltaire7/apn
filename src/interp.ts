@@ -4644,6 +4644,11 @@ export class Interpreter {
         if (type.kind !== "functionType") throw new APNError("runtime", "expected a type constructor");
         const target = this.force(value);
         if (!this.matchesValueType("Function", target)) throw new APNError("runtime", "function contract expects a function");
+        // A function given a type it already has is itself, as (5 : Int) is 5:
+        // one taking just the type's input, its result left open (f : Int -> b,
+        // not a -> a, which ties the result to the input).
+        const to = this.reference(type.to), from = this.reference(type.from);
+        if (to.kind === "type" && to.variable && !this.hasVariables(from, to.name) && this.equals(this.accepted(target), from)) return target;
         return { kind: "contract", target, from: type.from, to: type.to };
     }
 
@@ -4663,11 +4668,12 @@ export class Interpreter {
         return valueToString(t);
     }
 
-    private hasVariables(type: Value): boolean {
+    // Whether a type has type variables (or the one named).
+    private hasVariables(type: Value, name?: string): boolean {
         const t = this.reference(type);
-        if (t.kind === "type") return !!t.variable || !!t.arguments?.some(x => this.hasVariables(x));
-        if (t.kind === "functionType") return this.hasVariables(t.from) || this.hasVariables(t.to);
-        return t.kind === "list" && t.v.some(x => this.hasVariables(x));
+        if (t.kind === "type") return !!t.variable && (name === undefined || t.name === name) || !!t.arguments?.some(x => this.hasVariables(x, name));
+        if (t.kind === "functionType") return this.hasVariables(t.from, name) || this.hasVariables(t.to, name);
+        return t.kind === "list" && t.v.some(x => this.hasVariables(x, name));
     }
 
     // A type with the variables a call has decided replaced by their types.

@@ -247,7 +247,10 @@ The pattern binds `f` through a wrapper. Calling it applies the input constructo
 then calls the original function, then applies the output constructor to its
 result. Numeric inputs require lossless conversion, whether bare or explicitly typed. Wrong types raise errors. No function body is run merely to match a
 function contract. Consequently a callable can match and later fail its contract;
-that failure is an error, not a reason to try another handler.
+that failure is an error, not a reason to try another handler. A function that
+already takes just the contract's input, its result left open and not tied to
+the input (`(f : Int -> b)`, not `a -> a`)
+for `f = (x : Int) -> x + 1`), is bound as itself, as `(5 : Int)` is `5`.
 
 `({ ... } : Int)` independently constrains the enclosing function's result. A
 contract is an ordinary typed pattern whose type is a lambda, read as the
