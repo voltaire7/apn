@@ -136,6 +136,9 @@ during it ([record-scoped expressions](semantics.md#record-scoped-expressions)).
 
 ## Order of work
 
+The next steps toward one rule for functions and types, and a lambda core,
+are in the [plan](lambda-plan.md).
+
 1. Views as a primitive; `S`/`Z` and `Takes`/`Gives` move to the prelude (done).
 2. Natives with a definition move to the prelude, which the checker types and
    evaluates as it does any prelude function; the interpreter (and the
