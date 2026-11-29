@@ -2507,10 +2507,114 @@ export class Interpreter {
                     this.equals({ kind: "list", v: a.v }, { kind: "list", v: bv.v });
             }
             case "closure": case "clauseFn": case "native": case "contract":
-                return a === b;
+                return this.sameFunction(a, b);
             case "nomatch": return true;
             default: return false;
         }
+    }
+
+    // Two functions are equal when they take their arguments alike: the same
+    // number, the same clauses written alike with parameters renamed alike
+    // ((+ 1) is x -> x + 1, as f x = x + 1 is f = x -> x + 1), each name the
+    // code uses from outside equal on both sides, and the arguments given so
+    // far equal. A native is its name and arguments; a contract, and a
+    // closure taking nothing (a definition not run yet), only itself. A pair
+    // already being compared counts as equal (a function naming itself).
+    private comparing = new Map<Value, Set<Value>>();
+    private sameFunction(a: Value, b: Value): boolean {
+        if (a === b) return true;
+        let pairs = this.comparing.get(a);
+        if (pairs?.has(b)) return true;
+        if (!pairs) this.comparing.set(a, pairs = new Set());
+        pairs.add(b);
+        try {
+            if (a.kind === "native" || b.kind === "native") {
+                return a.kind === "native" && b.kind === "native" && a.name === b.name && a.tag === b.tag && !a.invoke && !b.invoke
+                    && a.applied.length === b.applied.length && a.applied.every((x, i) => this.equals(x, b.applied[i]));
+            }
+            const x = this.writtenFunction(a), y = this.writtenFunction(b);
+            if (!x || !y || x.clauses.length !== y.clauses.length || x.applied.length !== y.applied.length) return false;
+            if (!x.applied.every((v, i) => this.equals(v, y.applied[i]))) return false;
+            return x.clauses.every((c, i) => {
+                const d = y.clauses[i], names = new Map<string, string>();
+                if (c.params.length !== d.params.length) return false;
+                c.params.forEach((p, n) => this.renamed(p, d.params[n], names));
+                return c.params.every((p, n) => this.sameCode(p, d.params[n], names, x.env, y.env))
+                    && this.sameCode(c.guard, d.guard, names, x.env, y.env) && this.sameCode(c.body, d.body, names, x.env, y.env);
+            });
+        } finally { pairs.delete(b); }
+    }
+    // A function as written: its clauses, where its names are bound, and the
+    // arguments given it so far (a lambda is the one clause of its parameters).
+    private writtenFunction(f: Value): { clauses: { params: Pattern[]; body: Expr; guard?: Expr }[]; env: Env; applied: Value[] } | undefined {
+        if (f.kind === "clauseFn") return { clauses: f.clauses, env: f.env, applied: f.applied };
+        if (f.kind !== "closure" || !f.env || !(f.whole ?? f.params).length) return undefined;
+        return { clauses: [{ params: (f.whole ?? f.params).map((name): Pattern => ({ p: "var", name })), body: f.body }], env: f.env, applied: f.applied ?? [] };
+    }
+    // The names two patterns written alike bind, paired, for the code after them.
+    private renamed(a: Pattern, b: Pattern, names: Map<string, string>): void {
+        const x = patternVariables(a), y = patternVariables(b);
+        x.forEach((name, n) => { if (y[n] !== undefined) names.set(name, y[n]); });
+    }
+    // Whether two pieces of code are written alike, a name bound in them
+    // (names) renamed alike, and one from outside bound to equal values in
+    // each one's scope (an operator too).
+    private sameCode(a: unknown, b: unknown, names: Map<string, string>, envA: Env, envB: Env): boolean {
+        if (a === b) return true;
+        if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return a === b;
+        if (Array.isArray(a) || Array.isArray(b)) {
+            return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => this.sameCode(x, b[i], names, envA, envB));
+        }
+        const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
+        const name = (p: string, q: string): boolean => {
+            if (names.has(p)) return names.get(p) === q;
+            if ([...names.values()].includes(q)) return false;
+            const u = envA.get(p), v = envB.get(q);
+            return u === undefined || v === undefined ? u === v && p === q : u === v || this.equals(u, v);
+        };
+        // (A name and a pattern binding one: renamed alike.)
+        if (x.t === "var" && y.t === "var" || x.p === "var" && y.p === "var") return name(x.name as string, y.name as string);
+        if ((x.t === "binop" || x.t === "unop") && x.t === y.t && !name(x.op as string, y.op as string)) return false;
+        let scope = names;
+        const bind = (pairs: [string, string][]) => { scope = new Map(scope); for (const [p, q] of pairs) scope.set(p, q); };
+        if (x.t === "lambda" && y.t === "lambda") {
+            const p = x.params as string[], q = y.params as string[];
+            if (p.length !== q.length) return false;
+            bind(p.map((n, i) => [n, q[i]]));
+        }
+        if (x.t === "patternLambda" && y.t === "patternLambda") {
+            const p = x.params as Pattern[], q = y.params as Pattern[];
+            if (p.length !== q.length) return false;
+            scope = new Map(scope);
+            p.forEach((pattern, i) => this.renamed(pattern, q[i], scope));
+        }
+        if (x.t === "block" && y.t === "block") {
+            // (A block's names are bound for all of it.)
+            const p = x.stmts as Expr[], q = y.stmts as Expr[];
+            if (p.length !== q.length) return false;
+            scope = new Map(scope);
+            p.forEach((s, i) => {
+                const t = q[i];
+                if (s.t === "stmDef" && t.t === "stmDef") scope.set(s.name, t.name);
+                else if (s.t === "patDef" && t.t === "patDef") this.renamed(s.pattern, t.pattern, scope);
+            });
+        }
+        if (x.t === "stmDef" && y.t === "stmDef") {
+            if (scope.has(x.name as string) ? scope.get(x.name as string) !== y.name : x.name !== y.name) return false;
+            const p = x.clauses as { params: Pattern[]; body: Expr; guard?: Expr }[], q = y.clauses as typeof p;
+            return p.length === q.length && p.every((c, i) => {
+                const inner = new Map(scope);
+                if (c.params.length !== q[i].params.length) return false;
+                c.params.forEach((pattern, n) => this.renamed(pattern, q[i].params[n], inner));
+                return c.params.every((pattern, n) => this.sameCode(pattern, q[i].params[n], inner, envA, envB))
+                    && this.sameCode(c.guard, q[i].guard, inner, envA, envB) && this.sameCode(c.body, q[i].body, inner, envA, envB);
+            });
+        }
+        const keys = Object.keys(x).filter(k => x[k] !== undefined), other = Object.keys(y).filter(k => y[k] !== undefined);
+        if (keys.length !== other.length) return false;
+        return keys.every(k => k === "params" && x.t === "lambda" ? true
+            : (x.t === "binop" || x.t === "unop") && k === "op" ? true
+            : k in y && this.sameCode(x[k], y[k], scope, envA, envB));
     }
 
     compare(a: Value, b: Value): number {

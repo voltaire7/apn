@@ -506,12 +506,24 @@ v -1 = ["z", 30]
 print [v 0, v -1]`, ["[x1 = 22, y = 2, z = 3]", '[["x1", 22], ["z", 30]]']);
 failure("a record's entry is a pair", "v = [x = 1]\nv 0 = [x1 = 22]", "an entry is a [key,value] pair");
 failure("a record's entry keeps keys distinct", 'v = [x = 1, y = 2]\nv 0 = ["y", 22]', "the record already has a field 'y'");
-// Two functions written in place compare as values, as at runtime; a lambda
-// is read as a type only against one.
-example("functions compare as values, a lambda against a type as one", `
+// Two functions are equal when they take their arguments alike: the same
+// code, parameters renamed alike, and what it uses from outside equal; a
+// lambda is read as a type only against one.
+example("functions compare by their code, a lambda against a type as one", `
 f = x -> x + 1
 g n = n
-print [(+ 1) == x -> x + 1, f == f, (a -> a) == typeOf g]`, ["[False,True,True]"]);
+n = 1
+m = 2
+fact 0 = 1
+fact n = n * fact (n - 1)
+fact2 0 = 1
+fact2 k = k * fact2 (k - 1)
+h x = x + 1
+print [(+ 1) == x -> x + 1, f == f, f == h, (a -> a) == typeOf g, (+ 1) == (+ 2)]
+print [(x -> x + n) == x -> x + m, fact == fact2, not == not, map == filter]
+print [(x -> y -> x) == a -> b -> a, (x -> y -> x) == a -> b -> b]
+print [(x, y -> x + y) 1 == (a, b -> a + b) 1, (x, y -> x + y) 1 == (a, b -> a + b) 2]`,
+    ["[True,True,True,True,False]", "[False,True,True,False]", "[True,False]", "[True,False]"]);
 // A binding item is its field, [key, value], as a record's is, beside other
 // items too.
 example("a field is its pair wherever it stands", `

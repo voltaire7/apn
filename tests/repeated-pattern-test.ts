@@ -45,6 +45,8 @@ for (const checked of [false, true]) {
         ['x = 10; f x = x; f 1', '1'],
         ['x = x -> x; x 1', '1'],
         ['fact n = n == 0 ? 1 : n * fact (n - 1); fact 5', '120'],
+        // (A function written alike is equal to it: y is x renamed.)
+        ['x x = x; y y = y; x y', 'x -> x'],
     ]) Deno.test(`definition-name equality (checked=${checked}): ${source}`, () => {
         const i = new Interpreter();
         if (checked) i.enableChecking();
@@ -53,7 +55,7 @@ for (const checked of [false, true]) {
     });
     for (const source of [
         'x x = x; x 1',
-        'x x = x; y y = y; x y',
+        'x x = x; y y = 1; x y',
         'x n x = 42; partial = x 1; partial partial',
         'x [x] = 42; x [1]',
     ]) Deno.test(`definition-name mismatch (checked=${checked}): ${source}`, () => {

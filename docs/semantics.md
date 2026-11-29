@@ -2095,7 +2095,13 @@ one too, statically or at runtime, whose hint compares the items, each with
 `(< 2) * xs` or every one with `all (< 2) xs`), and a value is never a type's
 subset. `==` and `!=` take any two values: ones of different
 kinds are never equal (`1 == "a"`, `"" == []` and `[a = 1] == [1]` are
-`False`), and records are equal where their fields are, in any order.
+`False`), and records are equal where their fields are, in any order. Two
+functions are equal when they take their arguments alike: the same clauses
+written alike, parameters renamed alike, each name used from outside equal on
+both sides, and the arguments given so far equal: `(+ 1) == x -> x + 1`, as
+`f x = x + 1` is `f = x -> x + 1`, while `(+ 1) == (+ 2)` and
+`(x -> x + n) == x -> x + m` (for `n = 1`, `m = 2`) are `False`. A builtin is
+its name and arguments.
 
 A list or record is a value, whatever it holds: `[Int] <= [Int,Int]` is `True`
 (a prefix) and `[Int] | [Int,Int]` is `[Int,Int]`. It is read as a type where a
