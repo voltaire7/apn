@@ -11,7 +11,7 @@ every value comes apart the same way.**
 | --- | --- |
 | A list | `x :: xs`, `[]` |
 | A natural number | `S k`, `Z` |
-| A function | `Takes t k`, any other value `Gives v` |
+| A function | `Lambda p b`: its pattern and body, as code |
 | A record | its (key, value) pairs |
 | Code | a list of items as written |
 | A type | the set of its values |
@@ -61,9 +61,9 @@ function per constructor, [in lambdas](lambda.md#data)): a constructor is the
 view of `tag` and `untag`
 (`Box x = _` is `Box = view (x -> tag Box Box [x]) (untag Box)`), and a value
 not stored that way is taken apart by a matcher of its own: a number is not
-stored as `S (S Z)`, nor a function as `Takes`. The built-in views are the
-prelude's: `Takes` and `Gives` ([intrinsics](intrinsics.md#functions-takes-and-gives)),
-and `Z` and `S`:
+stored as `S (S Z)`, nor a function as `Lambda` data. The built-in views are
+the prelude's: `Lambda` ([intrinsics](intrinsics.md#functions-lambda)), and
+`Z` and `S`:
 
 ```apn
 Z = view (0 : UInt) ((n : UInt) | n == 0 -> [])
@@ -114,7 +114,7 @@ they were written in, so quoting needs no form of its own. Evaluation is lazy;
 
 | Today | In the core |
 | --- | --- |
-| A checker rule written by hand for each native (`Takes`, `S`, ...) | the type of its definition (done: the views are the prelude's, typed as it is) |
+| A checker rule written by hand for each native (`S`, ...) | the type of its definition (done: the views are the prelude's, typed as it is) |
 | Natives with an APN definition in [intrinsics](intrinsics.md) (list functions, maps, `$`, `\`, `&&`, `\|\|`) | prelude definitions, with the interpreter's version kept as a faster way to compute the same thing (done; step 2 says why the rest stay) |
 
 `tests/intrinsics-test.ts` already runs the definitions against the natives,
@@ -139,7 +139,7 @@ during it ([record-scoped expressions](semantics.md#record-scoped-expressions)).
 The next steps toward one rule for functions and types, and a lambda core,
 are in the [plan](lambda-plan.md).
 
-1. Views as a primitive; `S`/`Z` and `Takes`/`Gives` move to the prelude (done).
+1. Views as a primitive; `S`/`Z` and the view of functions (`Lambda`) move to the prelude (done).
 2. Natives with a definition move to the prelude, which the checker types and
    evaluates as it does any prelude function; the interpreter (and the
    checker's evaluator) keep the native only as a faster way to compute.

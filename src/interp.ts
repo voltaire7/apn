@@ -26,7 +26,7 @@ import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts
 import { canonicalTypeText, ioTypeText, compoundArgument, slotField, mkInt, mkBool, mkStr, mkThunk, mkDeferred, mkCons, mkList, rangeValue, typeToString, valueToString, rawString } from "./types.ts";
 import { argument, functionSource, residualSource } from "./function-source.ts";
 import { KEYWORDS, lex } from "./lexer.ts";
-import { bindingItem, getPreludeUsed, parse, parseDocument, exprToSource, itemComparisonHint, patternSource, patternVariables, isOperatorName, PRIMITIVE_OPERATORS, DEFAULT_FIXITY, type Fixity, fixitiesOf, getLooseSpacing, preludeFixity, regroup, setLooseSpacing } from "./parser.ts";
+import { bindingItem, getPreludeUsed, parse, parseDocument, exprToSource, itemComparisonHint, patternSource, wholePatternSource, patternVariables, isOperatorName, PRIMITIVE_OPERATORS, DEFAULT_FIXITY, type Fixity, fixitiesOf, getLooseSpacing, preludeFixity, regroup, setLooseSpacing } from "./parser.ts";
 import { charLiteral, itemsText, literalKind, spacedItem, stringLiteral } from "./separators.ts";
 
 // ---------------- Evaluator ----------------
@@ -73,6 +73,15 @@ const stackOverflow = () => new APNError("runtime", "call stack overflow", {
     hint: "unbounded strict recursion? Use a lazy cons tail to produce lists incrementally.",
 });
 // The values application calls; any other applies as get gives it.
+// A clause of several parameters as the clause of its first, giving a lambda
+// of the rest (x, y -> e is x -> y -> e), the guard the inner lambda's.
+function curried(c: DefClause): DefClause {
+    if (c.params.length < 2) return c;
+    const [first, ...rest] = c.params, guard = c.guard;
+    const body: Expr = !guard && rest.every(p => p.p === "var") ? { t: "lambda", params: rest.map(p => (p as { name: string }).name), body: c.body }
+        : { t: "patternLambda", params: rest, body: c.body, ...guard ? { guard } : {} };
+    return { params: [first], body, ...c.env ? { env: c.env } : {} };
+}
 // A function as written: its clauses, where its names are bound, and the
 // arguments given it so far.
 type WrittenFunction = { clauses: DefClause[]; env: Env; applied: Value[] };
@@ -2489,6 +2498,8 @@ export class Interpreter {
         if (named(a) !== named(b) && !(a.kind === "variant" && b.kind === "variant")) {
             return this.equals(named(a) ? (a as Extract<Value, { kind: "variant" }>).v[0] : a, named(b) ? (b as Extract<Value, { kind: "variant" }>).v[0] : b);
         }
+        // (Functions are equal by their clauses, however each is stored.)
+        if (this.isFunction(a) && this.isFunction(b)) return this.sameFunction(a, b);
         if (a.kind !== b.kind) return false;
         switch (a.kind) {
             case "int": return a.v === (b as any).v;
@@ -2525,6 +2536,7 @@ export class Interpreter {
     // already being compared counts as equal (a function naming itself).
     private comparing = new Map<Value, Set<Value>>();
     private sameFunction(a: Value, b: Value): boolean {
+        a = this.settled(a); b = this.settled(b);
         if (a === b) return true;
         let pairs = this.comparing.get(a);
         if (pairs?.has(b)) return true;
@@ -2546,13 +2558,21 @@ export class Interpreter {
         if (x.applied.length !== y.applied.length || !x.applied.every((v, i) => this.equals(v, y.applied[i]))) return false;
         return x.clauses.every(c => y.clauses.some(d => this.sameClause(c, c.env ?? x.env, d, d.env ?? y.env)));
     }
-    // Two clauses written alike: parameters renamed alike, guard and body the same code.
+    // Two clauses written alike: parameters renamed alike, guard and body the
+    // same code, each read as one parameter (x, y -> e is x -> y -> e).
     private sameClause(c: DefClause, ea: Env, d: DefClause, eb: Env): boolean {
+        c = curried(c); d = curried(d);
         if (c.params.length !== d.params.length) return false;
         const names = new Map<string, string>();
         c.params.forEach((p, n) => this.renamed(p, d.params[n], names));
         return c.params.every((p, n) => this.sameCode(p, d.params[n], names, ea, eb))
             && this.sameCode(c.guard, d.guard, names, ea, eb) && this.sameCode(c.body, d.body, names, ea, eb);
+    }
+    // A definition taking nothing gives its value (l = Lambda [x] [x] is a
+    // function), as a record's field shows it; one whose call runs statements
+    // (a block, f = { print "hi" }) stays a function.
+    private settled(v: Value): Value {
+        return v.kind === "closure" && !v.params.length && v.body.t !== "block" ? this.force(this.callBlockFn(v)) : v;
     }
     // A function as written: its clauses, where its names are bound, and the
     // arguments given it so far (a lambda is the one clause of its parameters).
@@ -4757,7 +4777,53 @@ export class Interpreter {
     private isFunction(v: Value): boolean {
         return ["closure", "clauseFn", "native", "contract"].includes(this.reference(v).kind);
     }
-    // The type a function accepts (Takes t k's t): its contract's, or the input
+    // Lambda [p] [e]: the function p -> e, written where e was (docs/lambda.md).
+    // Each is code of one item: one pattern (x, y -> e is Lambda [x] [y -> e]).
+    private lambdaOf(pattern: Value, body: Value): Value {
+        const p = this.onlyItem(pattern), b = this.onlyItem(body);
+        if (!p || !b) throw new APNError("runtime", "Lambda takes one pattern and one body, each code of one item", { hint: "Lambda [x] [x + 1] is x -> x + 1, and x, y -> e is Lambda [x] [y -> e]" });
+        const [written] = this.readSource(`(${exprToSource(p.expr)}) -> 0`, "<Lambda>");
+        if (written?.t !== "lambda" && written?.t !== "patternLambda" || written.t === "patternLambda" && written.guard) {
+            throw new APNError("runtime", `Lambda's pattern is one pattern, not ${exprToSource(p.expr)}`);
+        }
+        const old = this.env;
+        this.env = b.env;
+        try { return this.force(this.eval({ ...written, body: b.expr })); } finally { this.env = old; }
+    }
+    // A code list's one item, as written.
+    private onlyItem(code: Value): Written | undefined {
+        const cell = this.cell(this.demand(code));
+        return cell && !this.cell(cell.tail) ? this.written(cell.head) : undefined;
+    }
+    // A function of one clause as its pattern and body, code as written in its
+    // scope (Lambda's matcher): x, y -> e gives [x] and [y -> e]. Anything else
+    // matches nothing, a clause guarded after its one pattern too (a guard is no
+    // pattern; see docs/lambda-plan.md).
+    private clauseOf(f: Value): Value {
+        const v = this.settled(this.reference(f));
+        let params: Pattern[], body: Expr, guard: Expr | undefined, env: Env;
+        if (v.kind === "closure" && v.params.length && v.env) {
+            params = v.params.map((name): Pattern => ({ p: "var", name }));
+            ({ body, env } = { body: v.body, env: v.env });
+        } else if (v.kind === "clauseFn" && v.clauses.length === 1 && v.applied.length < v.clauses[0].params.length && !v.fallback) {
+            const [c] = v.clauses;
+            ({ body, guard } = c);
+            env = c.env ?? v.env;
+            // Given arguments already (add 1 of add x y), what remains, its
+            // first patterns bound to them.
+            const binds = new Map<string, Value>(), old = this.env;
+            this.env = env;
+            try { if (!v.applied.every((arg, i) => this.matchPattern(c.params[i], arg, binds))) return { kind: "nomatch" }; } finally { this.env = old; }
+            if (binds.size) { env = new Env(env); for (const [k, x] of binds) env.setLocal(k, x); }
+            params = c.params.slice(v.applied.length);
+        } else return { kind: "nomatch" };
+        if (guard && params.length === 1) return { kind: "nomatch" };
+        const { params: [first], body: inner } = curried({ params, body, guard });
+        const [list] = this.readSource(`[${wholePatternSource(first)}]`, "<Lambda>");
+        const code = (expr: Expr) => mkList([this.writtenAs(mkThunk(expr, env), { expr, env })]);
+        return mkList([code((list as Extract<Expr, { t: "list" }>).v[0]), code(inner)]);
+    }
+    // The type a function accepts: its contract's, or the input
     // of the type typeOf describes; any value where that cannot be read.
     private accepted(f: Value): Value {
         const ref = this.reference(f);
@@ -6071,9 +6137,10 @@ export class Interpreter {
                 if (!arity) this.nullaryViews.set(build, view);
                 return view;
             }
-            // The two reads of a value Takes takes a function apart by.
             case "intrinsics.isFunction": return mkBool(this.isFunction(args[0]));
-            case "intrinsics.inputOf": return this.accepted(args[0]);
+            // The prelude's Lambda: a function built from code, and taken apart into it.
+            case "intrinsics.lambda": return this.lambdaOf(args[0], args[1]);
+            case "intrinsics.clause": return this.clauseOf(args[0]);
             case "intToString":
                 if (a.kind !== "int") throw new Error("Runtime: intToString expects int");
                 return mkStr(String(a.v));

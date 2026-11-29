@@ -109,12 +109,12 @@ These are lambdas too, each but for one piece the program does not define:
   and running it is an evaluator written in APN
   ([metacircular evaluator](metacircular-evaluator.md)). What is primitive is
   the **quote**: being handed code as written.
-- **Forcing** is a match: matching a view forces its value, and `Takes` and
-  `Gives` take every value, so `seq a b = a ~ [Takes _ _ -> b, Gives _ -> b]`
+- **Forcing** is a match: matching a view forces its value, so trying
+  `Lambda` on it and then taking anything, `seq a b = a ~ [Lambda _ _ -> b, _ -> b]`,
   is `intrinsics.seq`.
 
 ```apn
-seq a b = a ~ [Takes _ _ -> b, Gives _ -> b]
+seq a b = a ~ [Lambda _ _ -> b, _ -> b]
 seq 5 "ok"                      # "ok"
 seq (head []) "ok"              # error: head of empty list
 ```

@@ -20,8 +20,8 @@ export const NATIVES: Array<[string, number]> = [
     ["intrinsics.bind", 2], ["intrinsics.negate", 1], ["intrinsics.range", 3], ["intrinsics.ap", 2], ["intrinsics.return", 1], ["intrinsics.throw", 1], ["intrinsics.source", 1],
     // view build match: a pattern defined by a function taking values apart.
     ["view", 2],
-    // Whether a value is a function, and the type one takes (the prelude's Takes).
-    ["intrinsics.isFunction", 1], ["intrinsics.inputOf", 1],
+    // Whether a value is a function; a function from code and back (the prelude's Lambda).
+    ["intrinsics.isFunction", 1], ["intrinsics.lambda", 2], ["intrinsics.clause", 1],
     // to T x writes x as a T; from T x reads it back (methods, like map).
     ["to", 2], ["from", 2],
     // tag owner ctor fields: a value made by ctor, belonging to owner.
@@ -87,7 +87,7 @@ export const SHOWS = new Set(["print", "emit", "toString"]);
 // Natives that take an undecided value as it is: they show it or pass it on.
 export const TAKES_UNDECIDED = new Set([...SHOWS, "debug", "format", "typeOf", "isType", "intrinsics.seq", "Dynamic"]);
 // Natives that read their argument as code (debug [print "hi"]).
-export const READS_CODE = new Set(["debug", "toAST", "toLambda", "intrinsics.written", "intrinsics.syntax"]);
+export const READS_CODE = new Set(["debug", "toAST", "toLambda", "intrinsics.written", "intrinsics.syntax", "Lambda"]);
 // Natives the checker evaluates on values it knows; the strict ones demand
 // their arguments first.
 export const STRICT_NATIVES = new Set([

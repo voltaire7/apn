@@ -1583,30 +1583,35 @@ factorial 20                     # 2432902008176640000, a UInt
 S (S Z)                          # 2, a UInt
 ```
 
-Every value is taken apart the same way by `Takes` and `Gives`, the prelude's
-[views](#patterns-variants-and-scope), a function as a list of what it takes: `Takes t k` matches a function, binding `t` to the type
-it takes (what `typeOf` gives as its input, any value where that is unwritten) and
-`k` to the function itself, which applied gives the rest, again a `Takes` or a
-`Gives`; `Gives v` matches any other value, binding it. Built, `Takes t k` is `k`
-taking only `t` and `Gives v` is `v`. Taking a function apart shows what it takes,
-never how it is written, so equal functions take apart alike (`return = Some` and
-`return x = Some x`). A function whose arity its arguments decide has no static
-type, so its result is `Dynamic`:
+A function is taken apart into its code by `Lambda`, the prelude's
+[view](#patterns-variants-and-scope): `Lambda p b` matches a function of one
+clause, binding `p` to its pattern and `b` to its body, each [code](#code) of
+one item written in the function's scope; built, `Lambda [p] [e]` is `p -> e`,
+written where `e` was. A `Lambda` takes one pattern, so a clause of several
+parameters is its first's, giving a lambda of the rest (`x, y -> e` is
+`Lambda [x] [y -> e]`), and a function given some of its arguments is what
+remains (`add 1` for `add x y = x + y` is `Lambda [y] [x + y]`, `x` being 1).
+A function of several clauses, one guarded after its last pattern, and a
+builtin match nothing yet ([plan](lambda-plan.md)). Building what `Lambda`
+took apart gives the function back, and functions that are the same take
+apart alike. What a function takes, the checker leaves to the run, so a
+parameter applied to ever more arguments is `Dynamic`:
 
 ```apn
-arity (Takes _ k) = 1 + arity (k 0)
-arity (Gives _) = 0
+inc = Lambda [x] [x + 1]
+inc 2                            # 3
+inc == x -> x + 1                # True
+rebuild g = g ~ [Lambda p b -> Lambda p b, v -> v]
+rebuild (x, y -> x) == x -> y -> x   # True
+arity (f : Dynamic) = f ~ [Lambda _ _ -> 1 + arity (f 0), _ -> 0]
 add x y = x + y
 arity add                        # 2
-[Takes t _] = [(n : Int) -> n]   # t is Int
-sumTo0 total = Takes Int (n -> n == 0 ? (Gives total : Dynamic) : sumTo0 (total + n))
-sumTo0 0 1 2 3 0                 # 6
 ```
 
 `S k` destructures, it does not unwrap: `k` is the predecessor, itself a `UInt`,
 while `(k : UInt)` binds a `UInt`, as any typed pattern binds a value of its type.
 A bare `Z` in a pattern takes no fields (`plus Z m = m`). A program that declares
-its own constructor named `Z`, `S`, `Takes` or `Gives` gets it in that scope,
+its own constructor named `Z`, `S` or `Lambda` gets it in that scope,
 matched as a variant; a number never matches a variant pattern.
 
 Ascribing `Float`, `Float32`, or `Float64` rounds to the target floating-point

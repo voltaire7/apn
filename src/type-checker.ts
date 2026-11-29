@@ -5095,11 +5095,16 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (written) return inferMatch(written, e, scope);
                 const selection = boolSelection(e);
                 if (selection && preludeSelection(selection, scope)) return inferMatch(selection, e, scope);
-                // A call reading code (toAST [_]) reads its argument as code.
-                if (e.f.t === "var" && READS_CODE.has(e.f.name) && !readingCalls.has(e)) {
+                // A call reading code (toAST [_], Lambda [x] [x]) reads its arguments as code.
+                let reader: Expr = e.f;
+                while (reader.t === "app") reader = reader.f;
+                if (reader.t === "var" && READS_CODE.has(reader.name) && !readingCalls.has(e)) {
                     readingCalls.add(e);
                     readingCode++;
-                    try { return infer(e, scope, expected); } finally { readingCode--; }
+                    // (The names the code it reads leaves open are not read here.)
+                    const outer = openNames;
+                    openNames = new Map();
+                    try { return infer(e, scope, expected); } finally { readingCode--; openNames = outer; }
                 }
                 // A constructor whose rules give other types (sin 0 = 0), given
                 // arguments no rule can take (sin 3): its own value.
@@ -9330,9 +9335,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         scope.set("view", { type: fn(built, fn(fn(variable(), variable()), built)) });
     }
     native("for", [list(variable()), variable()], io(empty));
-    // Whether a value is a function, and the type one takes (the prelude's Takes).
+    // Whether a value is a function; a function from code and back (the
+    // prelude's Lambda): what a function is, the checker leaves to the run.
     scope.set("intrinsics.isFunction", { type: fn(variable(), atom("Bool")) });
-    scope.set("intrinsics.inputOf", { type: fn(variable(), { k: "type", value: variable() }) });
+    scope.set("intrinsics.lambda", { type: fn(variable(), fn(variable(), explicitDynamic)) });
+    scope.set("intrinsics.clause", { type: fn(variable(), list(variable())) });
     scope.set("do", { type: { k: "intrinsic", name: "do" } });
     scope.set("intrinsics.match", { type: { k: "intrinsic", name: "match", arity: 2 } });
     scope.set("intrinsics.tag", { type: { k: "intrinsic", name: "tag", arity: 3 } });

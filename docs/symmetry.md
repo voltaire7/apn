@@ -47,10 +47,10 @@ spelling that built it (see [bindings](semantics.md#bindings-and-output) and
 | A record | `[a = x]` | `[a = x] = r` |
 | A record and its other fields | `[a = x, [..] = rest]` | `[a = x, rest = _] = r` |
 | A module | `[f = ..., g = ...]` at a file's end | `[f] <- import "file"` |
-| Any value, by a view | `Takes t k`, `Gives v` | `f ~ [Takes t k -> ..., Gives v -> ...]` |
+| A function | `Lambda [x] [x + 1]`, `x -> x + 1` | `f ~ [Lambda p b -> ...]` |
 
 Building what a pattern took apart gives the value back:
-`f ~ [Takes t k -> Takes t k, Gives v -> Gives v]` is `f`, whatever `f` is.
+`f ~ [Lambda p b -> Lambda p b]` is `f`.
 
 ## Defining and calling
 

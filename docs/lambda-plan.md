@@ -43,10 +43,18 @@ takes one function per constructor; docs/lambda.md"), all checks green.
   both ways round (`clausesWithin`, `sameClause`, `sharedClauses` in
   `src/interp.ts`); a builtin's set is itself. A more general clause does
   not cover a specific one yet (`(0 -> 0) <= x -> x` is `False`).
-- Taking a value apart with `Takes`/`Gives` and building it back gives the
-  value (`docs/symmetry.md`): a function ascribed a type it already has is
-  itself when its result type is not tied to its input (`conform` in
-  `src/interp.ts`), so `Takes`'s builder returns `k`.
+- A function is taken apart into its code by `Lambda p b` (pattern and body,
+  each a code list of one item, in the function's scope), and
+  `Lambda [p] [e]` builds `p -> e` (`intrinsics.lambda`,
+  `intrinsics.clause`; `clauseOf`, `lambdaOf` in `src/interp.ts`). One
+  pattern each: `x, y -> e` is `Lambda [x] [y -> e]`; a definition given some
+  arguments is what remains. `Takes`, `Gives` and `intrinsics.inputOf` are
+  gone (each gave back the whole value, so took nothing apart). Along the way:
+  functions compare by clauses whatever their storage (a definition against a
+  lambda), a clause of several parameters compares as the curried one, and a
+  call that reads code (`READS_CODE`, now with `Lambda`) reads all its
+  arguments as code. A function ascribed a type it already has is itself when
+  its result type is not tied to its input (`conform`).
 - `docs/lambda.md` translates the syntax to lambdas, combinators included, and
   names what the host supplies; `tests/lambda-test.ts` runs each translation
   beside its form.
@@ -64,8 +72,9 @@ The user rejected these explicitly; each was built and discarded:
   `((Int) x)`. The one spelling is `(xs : Vec n a)`; the others stay the
   errors "a typed pattern writes its type after the value". (`--loose` was
   suggested as a way to allow them; not wanted unless the user asks again.)
-- **`Takes Int (x -> Gives (x + 1))` as a way to build a function**: a form
-  equivalent to `->` that needs `->` inside it is pointless.
+- **`Takes` and `Gives`**: `Takes Int (x -> Gives (x + 1))` needs `->` to be
+  equivalent to `->`, and both views gave back the whole value. Replaced by
+  `Lambda`.
 
 ## The model
 
@@ -115,6 +124,41 @@ Run the whole workflow (AGENTS.md) after each step and commit it on its own.
 Deno may be missing in a fresh container: install Deno 2.8 or newer and put
 it on `PATH` before `./apn` or `deno test`.
 
+### Lambda: what it does not take apart yet
+
+Each needs a decision; the user leaned as noted.
+
+- **Guards.** The user wants `p | g -> e` to be sugar over a function
+  (`p -> guard g e`, a failed guard giving the value a non-matching clause
+  gives, the interpreter's `nomatch`, named in the prelude). Three problems
+  found: the prelude already has a monadic `guard condition` (one argument),
+  so `guard c e` would give the name two arities (reuse the monadic one, a
+  clause body then being in a monad where a failed guard is no match, or
+  pick another name); a guard moved into the body loses its ranking (today a
+  guarded clause is tried before an unguarded one with the same pattern, and
+  in a definition an equivalent pattern replaces the earlier clause); and the
+  parser rejects both `[n | n > 0]` (`|` and `>` share a level) and
+  `[n | (n > 0)]` ("unnecessary parentheses"), an inconsistency to fix in
+  any case. Until then a clause guarded after its last pattern matches no
+  `Lambda`.
+- **Several clauses.** A function of several is `Lambda .. | Lambda ..`, but
+  in a pattern `|` is the guard, so `(g | h)` cannot take it apart. Today it
+  matches no `Lambda`.
+- **Builtins.** The user expects a builtin's pattern too: its `Lambda` should
+  be the definition `docs/intrinsics.md` gives it (those definitions would
+  have to be where the run can read them, in `lib/`). Today a builtin matches
+  no `Lambda`.
+
+### Potential direction: foreign code as a function's body
+
+What no APN definition gives (effects, `isFunction`, `tag`) could be a
+function whose body is JavaScript: one host function taking source and
+giving a function, as C functions come in through `ffi.function` today, so
+`Lambda p b` on `print` gives its pattern and its source. The checker never
+runs such a body (effects), so it is `Dynamic` or an action there. Natives
+are cases of one `switch` in `src/interp.ts` today; each would become a
+function of its own first.
+
 ### Potential direction: refinements proved by a solver
 
 Today a refinement is checked: statically on values the checker knows
@@ -145,9 +189,8 @@ tree), and `==`, `<=`, `&` on functions become data operations. Costs:
 different trees act alike (`S K K` and `S K S` are both `x -> x`; APN already
 accepts this, `(+ 1) == x -> 1 + x` is `False`); the translation from `->`
 becomes observable, so the language must fix one; names are lost unless the
-source is kept for printing and errors. It complements `Takes`/`Gives` (which
-take a function apart by what it does) as `S`/`Z` complements a number's
-value. Not started; the user wants it recorded as an option.
+source is kept for printing and errors. Not started; the user wants it
+recorded as an option.
 
 ### Rules left to merge
 

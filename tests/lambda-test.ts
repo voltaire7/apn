@@ -42,7 +42,7 @@ for (const [form, lambdas, expected] of [
     ["[True 1 2, False 1 2]", "t = a -> b -> a\nf = a -> b -> b\n[t 1 2, f 1 2]", "[1,2]"],
     ["1 < 2 ? 1 : 2", "truthy (1 < 2) 1 2", "1"],
     // Forcing is a match on the views that take every value.
-    ['intrinsics.seq 5 "ok"', 'seq a b = a ~ [Takes _ _ -> b, Gives _ -> b]\nseq 5 "ok"', '"ok"'],
+    ['intrinsics.seq 5 "ok"', 'seq a b = a ~ [Lambda _ _ -> b, _ -> b]\nseq 5 "ok"', '"ok"'],
     // x -> x is S K K.
     ["(x -> x) 5", '[starling,kestrel] <- import "std/combinator"\nstarling kestrel kestrel 5', "5"],
 ] as const) {
@@ -71,10 +71,10 @@ for (const [source, expected] of [
     });
 }
 
-// Building what Takes and Gives took apart gives the value back.
-for (const value of ["(x : Int) -> x + 1", "x -> x", "(+)", "5"]) {
-    const source = `f = ${value}\nrebuild g = g ~ [Takes t k -> Takes t k, Gives v -> Gives v]\nrebuild f == f`;
-    Deno.test(`Takes and Gives round trip: ${value}`, () => {
+// Building what Lambda took apart gives the function back.
+for (const value of ["(x : Int) -> x + 1", "x -> x", "x, y -> x", "(+)", "5"]) {
+    const source = `f = ${value}\nrebuild g = g ~ [Lambda p b -> Lambda p b, v -> v]\nrebuild f == f`;
+    Deno.test(`Lambda round trip: ${value}`, () => {
         for (const checked of [true, false]) {
             const got = result(source, checked);
             if (got !== "True") throw new Error(`${checked ? "checked" : "unchecked"}: ${got}`);

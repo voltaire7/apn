@@ -50,22 +50,18 @@ A `UInt` is stored as a bigint, and `Z` and `S` are its constructors as
 a list of units, `List []`, its length the only thing it keeps: the two have
 the same shape (`Z` is `Nil`, `S n` is `Cons [] n`).
 
-## Functions: `Takes` and `Gives`
+## Functions: `Lambda`
 
 ```apn
-Takes = view (t, k -> (k : t -> b))                                 # the prelude's
-    (f | intrinsics.isFunction f -> [intrinsics.inputOf f, (f : Dynamic)])
-Gives = view (v -> v) (v | !intrinsics.isFunction v -> [v])
+Lambda = view intrinsics.lambda intrinsics.clause                   # the prelude's
 ```
 
-Every value is one or the other, as a [view](semantics.md#patterns-variants-and-scope),
-the way a number is a `UInt`: a function is `Takes t k`, `t` the type it takes
-and `k` the function itself, whose result is again one of the two; any other
-value `v` is `Gives v`. `intrinsics.isFunction` and `intrinsics.inputOf` read
-a value as data (whether it is a function, and the input of its type). A function is a list of
-what it takes, ending in what it gives: `Takes` is `Cons`, `Gives` the end. The
-view shows what a function takes, never its body, so equal functions take apart
-alike. `k` is a function, not data: the view looks into one, it does not build it.
+A function is its code, as a [view](semantics.md#patterns-variants-and-scope),
+the way a number is a `UInt`: `Lambda p b` matches a function of one clause,
+`p` its pattern and `b` its body, each [code](semantics.md#code) of one item
+written in the function's scope, and `Lambda [p] [e]` builds `p -> e`, written
+where `e` was. `intrinsics.lambda` and `intrinsics.clause` are the two
+directions, which only the interpreter can read code for.
 
 ## Lists
 
