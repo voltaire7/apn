@@ -92,18 +92,57 @@ matcher, applied to the value, gives the fields
 `S (S Z)`, but the views take it apart as if it were: `Z` is `s -> z -> z`
 and `S k` is `s -> z -> s k`.
 
-## What has no translation
+## Types, actions and code
 
-Each of these is a [primitive of the core](core.md#the-primitives) that a
-lambda does not express:
+These are lambdas too, each but for one piece the program does not define:
 
-- **Types as sets** (`x : T`, `A | B` of types, `typeOf`, typed patterns): a
-  lambda cannot ask which set a value is in, nor which type the checker gave it.
-- **Actions** (`print`, `<-`, `Mutable`): a lambda is applied, never run; an
-  action is a function of a world no program holds.
-- **Code as data** (`[x + 1]` keeping its items as written) and `==` on
-  functions: a lambda can be applied but not read.
-- **Evaluation order** (`intrinsics.seq`) and `fail`: no lambda tells a value
-  from one that never finishes, nor stops with a message.
-- **Numbers, characters and strings** are kept as primitive values, exact and
-  printed as written, rather than as Church or Scott numerals.
+- **Types are data**: `Vect 3 Int` is a constructor applied, as `Box 5` is,
+  so in lambdas `k -> k 3 Int`. What is not a lambda is the **judgment**
+  `x : T`: the checker decides it, a program whose input is the program and
+  whose values are types. It runs the same evaluator on what a type needs
+  (`Vect (factorial 3) Int`), the run's on values: one calculus, read twice.
+- **Actions** are functions of a world: `m >>= f` is
+  `w -> { [a, w2] = m w; f a w2 }` and `return x` is `w -> [x, w]`. The world
+  is a name the host supplies and no program defines.
+- **Code as data** is constructors: `[x + 1]` is a tree like
+  `App (App (Var "+") (Var "x")) (Lit 1)` with the scope it was written in,
+  and running it is an evaluator written in APN
+  ([metacircular evaluator](metacircular-evaluator.md)). What is primitive is
+  the **quote**: being handed code as written.
+- **Forcing** is a match: matching a view forces its value, and `Takes` and
+  `Gives` take every value, so `seq a b = a ~ [Takes _ _ -> b, Gives _ -> b]`
+  is `intrinsics.seq`.
+
+```apn
+seq a b = a ~ [Takes _ _ -> b, Gives _ -> b]
+seq 5 "ok"                      # "ok"
+seq (head []) "ok"              # error: head of empty list
+```
+
+## Combinators
+
+`->` is itself sugar, over two constants:
+
+```
+K x y   = x
+S x y z = x z (y z)
+```
+
+Every lambda becomes `S` and `K` by three rules (bracket abstraction, `[x] e`
+read as "`x -> e` without `->`"): `[x] x` is `S K K`; `[x] e` is `K e` where
+`e` has no `x`; `[x] (f g)` is `S ([x] f) ([x] g)`. So `x -> x` is `S K K`,
+since `S K K x = K x (K x) = x`. A term is then data, a tree of `S`, `K` and
+applications, as a number is `S` and `Z` (no relation: the prelude's `S` is
+the successor). Two rules rewrite it. APN does not run programs this way:
+terms grow large, and printing and errors would lose the names written.
+
+## What the host supplies
+
+What no lambda defines, as names a program is given:
+
+- numbers, characters and their arithmetic, kept exact and printed as written
+  rather than as Church or Scott numerals;
+- telling kinds of value apart: which constructor made a value (`tag`), and
+  whether a value is a function (`intrinsics.isFunction`);
+- the world: the effects (`print`, `Mutable`, files);
+- the quote, and `fail`, which stops with a message.

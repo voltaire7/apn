@@ -41,6 +41,10 @@ for (const [form, lambdas, expected] of [
     [option + "Ok 20 (x -> x) (e -> 0)", "ok = x -> o -> e -> o x\nok 20 (x -> x) (e -> 0)", "20"],
     ["[True 1 2, False 1 2]", "t = a -> b -> a\nf = a -> b -> b\n[t 1 2, f 1 2]", "[1,2]"],
     ["1 < 2 ? 1 : 2", "truthy (1 < 2) 1 2", "1"],
+    // Forcing is a match on the views that take every value.
+    ['intrinsics.seq 5 "ok"', 'seq a b = a ~ [Takes _ _ -> b, Gives _ -> b]\nseq 5 "ok"', '"ok"'],
+    // x -> x is S K K.
+    ["(x -> x) 5", '[starling,kestrel] <- import "std/combinator"\nstarling kestrel kestrel 5', "5"],
 ] as const) {
     Deno.test(`lambdas: ${form.replaceAll("\n", "; ")}`, () => {
         for (const checked of [true, false]) {

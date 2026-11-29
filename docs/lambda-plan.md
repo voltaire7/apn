@@ -28,8 +28,9 @@ takes one function per constructor; docs/lambda.md"), all checks green.
   `declare` (so imported types work).
 - `<=` and `&` on functions are a runtime error ("cannot compare",
   "cannot apply '&'"), for now.
-- `docs/lambda.md` translates the syntax to lambdas; `tests/lambda-test.ts`
-  runs each translation beside its form.
+- `docs/lambda.md` translates the syntax to lambdas, combinators included, and
+  names what the host supplies; `tests/lambda-test.ts` runs each translation
+  beside its form.
 
 ## Rejected (do not bring back)
 
@@ -94,40 +95,6 @@ contrived programs reach it (KISS in AGENTS.md).
 Run the whole workflow (AGENTS.md) after each step and commit it on its own.
 Deno may be missing in a fresh container: install Deno 2.8 or newer and put
 it on `PATH` before `./apn` or `deno test`.
-
-### 1. Correct `docs/lambda.md` (docs only)
-
-Its last section, "What has no translation", is partly wrong. Replace it with:
-
-- **Types are data**, so they are lambdas: `Vect 3 Int` is a constructor
-  applied, like `Box 5`, so `k -> k 3 Int`. What is not a lambda is `:`, the
-  **judgment** `x : T`: the checker decides it, a program whose input is the
-  program (and whose values are types). The checker runs the same evaluator
-  on what types need (`Vect (factorial 3) Int`): "lambda calculus over lambda
-  calculus".
-- **Actions are lambdas** of a world: `m >>= f = w -> { [a, w2] = m w; f a w2 }`,
-  `return x = w -> [x, w]`. The world is a **free variable**: a name the host
-  supplies and no program defines. So are the other primitives: numbers and
-  their arithmetic, telling kinds apart (`intrinsics.isFunction`, `tag`), the
-  effects, `fail`.
-- **Code as data** is constructors, so lambdas: `[x + 1]` is a tree like
-  `App (App (Var "+") (Var "x")) (Lit 1)` with the scope it was written in;
-  running it is an evaluator in APN (`docs/metacircular-evaluator.md`). What
-  is primitive is only the **quote**: being handed code as written.
-- **`seq`** is definable: `seq a b = a ~ [Takes _ _ -> b, Gives _ -> b]`, as
-  matching a view forces its value. Check it runs before writing it down.
-- **SK combinators**: `->` is sugar over two constants, `K x y = x` and
-  `S x y z = x z (y z)`, by bracket abstraction ([x] x = `S K K`;
-  [x] e = `K e` when `x` is not in `e`; [x] (f g) = `S ([x] f) ([x] g)`).
-  S and K are like UInt's `S` and `Z`: a term is data, a tree of `S`, `K`
-  and applications, so code is data for free; the difference is that two
-  rules rewrite it. Not a representation for the interpreter (terms grow
-  large, errors and printing lose names); a fact for the page. Note the name
-  clash: the prelude's `S` is the successor view; std/combinator calls the
-  combinator `starling` (`S` only inside its `combinators` record).
-
-Acceptance: the page states no claim the code contradicts; each new code
-example runs (add the runnable ones to `tests/lambda-test.ts`).
 
 ### 2. Functions: `<=`, `&`, and order-free `==`, by clauses
 
