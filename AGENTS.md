@@ -17,12 +17,16 @@
    `docs/` (and the REPL `:help` block for new syntax). `docs/semantics.md` is
    authoritative for language behavior; `docs/implementation-notes.md` holds
    only implementation constraints and must not restate it. Do not grow this file into a feature log.
-4. **Layout:** `main.ts`, `apn`, `readme.md`, and `AGENTS.md` stay in the root.
+4. **Equivalence and symmetry are fixed.** Every row of `docs/equivalence.md`
+   and `docs/symmetry.md` holds, unless the user explicitly says to change
+   that row. A change that would break one is proposed to the user first, never
+   made; check both files before changing what a form means.
+5. **Layout:** `main.ts`, `apn`, `readme.md`, and `AGENTS.md` stay in the root.
    `src/` interpreter, `lib/` standard library, `examples/` runnable examples,
    `tests/` regression tests, `docs/` documentation. No dependencies.
    Personal scratch programs (e.g. `~/Desktop/test.apn`) live outside the
    repository; preserve the user's edits to them.
-5. **Commit and push after every task**, once the workflow is green, directly
+6. **Commit and push after every task**, once the workflow is green, directly
    to `master`: `git add <files>`, a concise repo-style message, `git push`.
    Never force-push or overwrite remote work; report any blocker.
 
