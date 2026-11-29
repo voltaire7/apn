@@ -514,6 +514,12 @@ example("a field is its pair wherever it stands", `
 print ([x = 1, 123] == [["x", 1], 123])
 print [length [x = 1, 123], length [x = 1, y = 2]]`, ['["x", 1]', '["y", 2]', '["z", 3]', '["x", 1]', '["y", 2]', '["z", 3]',
     "123", "True", "[2,2]"]);
+// A record is the code it keeps: do runs it, its value the last item's.
+example("do runs a record's bindings", `
+print (do [x = 1])
+r = [a = 2, b = a * 3]
+print (do r)
+print (do [x = 1, y = x + 1, y * 10])`, ['["x", 1]', '["b", 6]', "20"]);
 example("a list item may be a binding, in scope for the items after it", `
 print [x = 1, x + 1]
 print (do [x = 1, x + 1])

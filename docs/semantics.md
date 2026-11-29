@@ -478,7 +478,10 @@ binding several names yields the field of each (`print [[a,b] = [1,2], a + b]`
 prints `[["a", 1], ["b", 2], 3]`), so a `[..] = r` item, binding `r`'s fields,
 yields them (`print [[..] = [a = 1], a]` prints `[["a", 1], 1]`); one whose record
 an `x <- m` item before it binds opens it when the code runs. A list of bindings alone
-is a [record](#records), which keeps them as its code. An `x <- m` item is a
+is a [record](#records), which keeps them as its code, so `do` runs it. As for
+any code, `do` gives the last item's value, a binding's being its field:
+`do [x = 1]` is `["x", 1]`, and `do [a = 2, b = a * 3]` is `["b", 6]` (a
+block's binding is no value: `{ x = 1 }` is `[]`). An `x <- m` item is a
 statement too: its value is the action `m`, and `do` runs it, binding `x` for
 the items after it, in any monad (`do [x <- [1,2], return (x * 10)]` is
 `[10,20]`). What such code yields item by item (`print`, `reduce`) is, for an

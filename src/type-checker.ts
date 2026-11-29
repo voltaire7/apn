@@ -1475,8 +1475,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             if (a.k === "record" && a.fields instanceof ModuleFields || isExplicit(a)) { runtimeChecks++; return explicitDynamic; }
             // Code of a type not known here (an unbound name) is not a list's problem.
             if (a.k === "dynamic") return unknown();
-            if (a.k !== "list") return problem(`do expects code, a list of statements, not ${text(a)}`);
-            return a.items ? a.items.at(-1) ?? list(dynamic, constant(0n)) : a.element;
+            // (A record is the code it keeps.)
+            const code = asCode(a);
+            if (code.k !== "list") return problem(`do expects code, a list of statements, not ${text(a)}`);
+            return code.items ? code.items.at(-1) ?? list(dynamic, constant(0n)) : code.element;
         }
         if (t.op === "to" || t.op === "from") {
             if (a.k === "var") return t;

@@ -6,9 +6,11 @@
 # do (e :: es) is { e; do es }. An x <- m
 # item's value is m: do runs it and joins x = its result before the items
 # after it. A binding has already put its name in scope for them: do runs
-# nothing of it.
+# nothing of it, and one last is its item's value, its field (do [x = 1] is
+# ["x", 1]). A record is the code it keeps, which ++ reads.
 do [] = {}
 do [e] = e
+do (code : Record) = do (code ++ [])
 do (e :: es) = intrinsics.runs e ? e >>= r -> do (intrinsics.bound e r ++ es)
     : (intrinsics.binding e ? do es
     : { e; do es })
