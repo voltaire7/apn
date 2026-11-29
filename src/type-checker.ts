@@ -89,7 +89,7 @@ type Ty =
     // checks: what is still to be checked of the values it holds, as a
     // function's are (Handler (s -> s ++ "!") checks s ++ "!" once a is known).
     // fields: a capitalized function's value (Rect 3 4), its args the fields' types.
-    | { k: "variant"; name: string; args: Ty[]; base?: Ty; indexed?: boolean; checks?: Ty[]; fields?: boolean; shared?: boolean; constructors?: () => Ty[] }
+    | { k: "variant"; name: string; args: Ty[]; base?: Ty; indexed?: boolean; checks?: Ty[]; fields?: boolean; shared?: boolean; constructors?: () => { tag: string; type: Ty }[] }
     // f a: a type variable applied to types, as written ((a -> b) -> f a -> f b).
     // Its head, once known, is a ctor: a type missing its first parameters
     // (List, Option, Result _ e for f a; Result for f a e), so f a maps the
@@ -948,6 +948,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     let firstUnknown: Expr | undefined, unknownLength = false;
     // get and with once a program's clauses extend them (overloads of the builtins).
     const extendedFunctions = new Map<string, Ty>();
+    // The constructors (True, Some) the first patterns of a program's own
+    // clauses for get name.
+    const getTags = new Set<string>();
     type Unbound = { expr: Expr; name: string; hint?: string; inPattern?: boolean; within?: Expr };
     let firstUnbound: Unbound | undefined;
     // The program's top-level scope, and the names defined in any other (see CheckOptions).
@@ -3816,9 +3819,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const getter = extendedFunctions.get("get");
         // A constructed value takes one handler per constructor of its type,
         // where no clause of get takes it (see Interpreter.cases).
-        if (f.k === "variant" && !f.base && f.constructors && !(getter && !builtin && overloadAccepts(getter, f, argument.type))) return casesType(f, argument, e);
+        // (Unless a clause of get the program adds names its constructor, as
+        // a builtin rule ranks as the clause get (C fields) h would.)
+        if (f.k === "variant" && !f.base && f.constructors && !(getter && !builtin && f.constructors().some(c => getTags.has(c.tag)))) return casesType(f, argument, e);
         // A Bool applied to a value is a function giving it or the next one.
-        if (f.k === "atom" && f.name === "Bool" && !getTakesBool()) { const other = variable(); return fn(other, union([argument.type, other])); }
+        if (f.k === "atom" && f.name === "Bool" && !getNamesBool()) { const other = variable(); return fn(other, union([argument.type, other])); }
         if (getter && !builtin && gotten(f)) return application(application(getter, { type: f }, e), argument, e);
         if (!valueBlind(f)) argument = { ...argument, ...needed(argument) };
         // A Mutable cell applies as its contents (an index into a list cell).
@@ -4838,7 +4843,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // constructor's fields and giving what all give.
     function casesType(v: Extract<Ty, { k: "variant" }>, argument: Entry, e: Expr): Ty {
         const result = variable();
-        const handlers = v.constructors!().map(made => {
+        const handlers = v.constructors!().map(({ type: made }) => {
             let t = resolve(copy(made));
             const fields: Ty[] = [];
             for (; t.k === "fn"; t = resolve(t.output)) fields.push(t.input);
@@ -5864,7 +5869,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // computes them: its fields give names (k from the tail's own indices),
     // and its constructor's result type is evaluated with them.
     const indexedFamilies = new Map<string, { def: Extract<TopLevel, { t: "type" }>["def"]; scope: Scope }>();
-    // Each declared type's constructors, in declaration order: their types.
     const invariance = options.invariance ?? new Map<string, Set<number>>();
     // A family's parameters named where a value is not simply held: a field's
     // function takes it (Handler (a -> String)), a cell holds it (Mutable a),
@@ -7424,21 +7428,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         return t.k === "intrinsic" && t.name === "truthy" && !t.args?.length;
     }
     function preludeSelection({ value }: CoreMatch, scope: Scope): boolean {
-        return (value.t === "bool" || namesTruthy(scope)) && !getTakesBool();
+        return (value.t === "bool" || namesTruthy(scope)) && !getNamesBool();
     }
-    // Whether a clause for get the program adds could take a Bool first.
-    function getTakesBool(): boolean {
-        const own = extendedFunctions.get("get");
-        if (!own) return false;
-        const choices = (resolve(own) as Extract<Ty, { k: "overload" }>).choices;
-        const takes = (t: Ty): boolean => {
-            const f = resolve(t);
-            if (f.k === "overload") return f.choices.some(takes);
-            if (f.k !== "fn") return true;
-            const input = resolve(f.input);
-            return input.k === "var" || input.k === "atom" && input.name === "Bool" || input.k === "union" && input.choices.some(c => { const r = resolve(c); return r.k === "var" || r.k === "atom" && r.name === "Bool"; });
-        };
-        return takes(choices[0]);
+    // Whether a clause for get the program adds names True or False, which
+    // then decides a Bool's application instead of the builtin rule.
+    function getNamesBool(): boolean {
+        return getTags.has("True") || getTags.has("False");
     }
     // A match against written alternatives: a function whose clauses are the
     // alternatives, called with the value (a guarded one is not evaluated here).
@@ -8736,6 +8731,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const entry = scope.get(name);
         if (previous && entry) scope.set(name, { ...entry, type: { k: "overload", choices: [entry.type, previous], name } });
         if (previous && (name === "get" || name === "with")) extendedFunctions.set(name, scope.get(name)!.type);
+        if (previous && name === "get") for (const c of clauses) {
+            const p = c.params[0];
+            if (p?.p === "bool") getTags.add(p.v ? "True" : "False");
+            else if (p?.p === "constr" && !p.typed) getTags.add(p.tag);
+        }
     }
     // A value's type that applies as get gives it (not a function's).
     function gotten(t: Ty): boolean {
@@ -9435,7 +9435,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         invariance.set(d.name, invariantParameters(d));
         // (Its constructors travel with it, imported too: a value applied to
         // one handler per constructor is typed by them, see casesType.)
-        let constructors: Ty[] = [];
+        let constructors: { tag: string; type: Ty }[] = [];
         const result: Ty = { k: "variant", name: d.name, args: [...parameters.values()], ...indexed ? { indexed } : { constructors: () => constructors } };
         scope.set(d.name, { type: { k: "type", value: result }, declaration: d });
         const fieldsScope = new Map(scope);
@@ -9469,7 +9469,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             scope.set(v.tag, { type: t, declaration: d, ownTag: v.tag });
             views.delete(v.tag);
         }
-        constructors = d.variants.map(v => scope.get(v.tag)!.type);
+        constructors = d.variants.map(v => ({ tag: v.tag, type: scope.get(v.tag)!.type }));
         // A constructor's logic is a clause of its fields giving a value
         // of its type (Percent (Float x) = x > 100 ? Percent 100.0 : _).
         for (const v of d.variants) {

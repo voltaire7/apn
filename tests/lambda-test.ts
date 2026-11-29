@@ -54,6 +54,23 @@ for (const [form, lambdas, expected] of [
     });
 }
 
+// The rule ranks as the clause get (C fields) h: a clause of get naming the
+// constructor takes it, one taking any value does not.
+for (const [source, expected] of [
+    ['get x k = "http"\n[True 1 2, 1 < 2 ? "y" : "n"]', '[1, "y"]'],
+    [option + 'get x k = "http"\nSome 1 (y -> y) 0', "1"],
+    ['get (b : Bool) k = "mine"\nTrue 1 2', "1"],
+    ['get True a = _ -> "own"\n[True 1 2, False 1 2]', '["own", 2]'],
+    ["True 1", "True 1"],
+] as const) {
+    Deno.test(`a program's get: ${source.replaceAll("\n", "; ")}`, () => {
+        for (const checked of [true, false]) {
+            const got = result(source, checked);
+            if (got !== expected) throw new Error(`${checked ? "checked" : "unchecked"}: ${got}`);
+        }
+    });
+}
+
 // A handler of the wrong type is an error, as the match it translates is.
 for (const source of [option + 'Some 1 (y -> y ++ "a") 0', "Grid (cells : List Int) = _\nGrid [1] 0"]) {
     Deno.test(`lambdas reject: ${source.replaceAll("\n", "; ")}`, () => {

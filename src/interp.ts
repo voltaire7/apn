@@ -1935,7 +1935,7 @@ export class Interpreter {
                         if (rec.kind === "hashmap") { r = this.mapLookup(rec, mkStr(e.field)); break; }
                         if (rec.kind === "io") throw new APNError("runtime", "an action has no fields", { hint: "bind its result first: `x <- action; x.field`" });
                         // Another value's field is get v "x", when clauses for get give it fields.
-                        if (rec.kind !== "record" && !e.scoped && this.extended("get", rec)) { r = this.apply(rec, mkStr(e.field)); break; }
+                        if (rec.kind !== "record" && !e.scoped && this.extended("get")) { r = this.apply(rec, mkStr(e.field)); break; }
                         if (rec.kind !== "record" && e.scoped) throw new APNError("runtime", "scoped evaluation requires a record", CALLABLE_KINDS.has(rec.kind) ? { hint: "a function converts to a function type by ascription: (f : a -> a)" } : undefined);
                         if (rec.kind !== "record") throw new APNError("runtime", `${withArticle(this.typeText(rec))} has no field '${e.field}'`);
                         if (e.scoped && e.argument) {
@@ -2656,9 +2656,10 @@ export class Interpreter {
         // A value that is not a function applies as get gives it (xs 2 is
         // get xs 2); clauses for get in scope extend it.
         if (!CALLABLE_KINDS.has(f.kind)) {
-            // A Bool selects by the prelude's clauses whatever get is in scope.
-            const get = this.extended("get", f) ?? (f.kind === "bool" ? this.preludeBindings.get("get") : undefined);
-            return get ? this.apply(this.apply(get, f), arg) : this.builtinGet(f, arg);
+            // (A constructed value's builtin rule ranks as the clause
+            // get (C fields) h: only a clause naming its constructor takes it.)
+            const get = this.extended("get");
+            return get && (!this.construction(f) || this.namesConstructor(get, f)) ? this.apply(this.apply(get, f), arg) : this.builtinGet(f, arg);
         }
         switch (f.kind) {
             // A function type takes no value either: f : Int -> Int makes a contract.
@@ -2813,8 +2814,8 @@ export class Interpreter {
         return truthy?.kind === "native" && truthy.name === "intrinsics.truthy" && !truthy.applied.length;
     }
     private preludeSelection({ value }: CoreMatch): boolean {
-        const get = this.extended("get", mkBool(true));
-        if (get && get !== this.preludeBindings.get("get")) return false;
+        const get = this.extended("get");
+        if (get && (this.namesConstructor(get, mkBool(true)) || this.namesConstructor(get, mkBool(false)))) return false;
         return value.t === "bool" || this.namesTruthy();
     }
     // A matched value demanded at once: truthy x with the prelude's truthy
@@ -2870,13 +2871,10 @@ export class Interpreter {
     }
 
     // get or with, when clauses in scope extend the builtin one.
-    // (The prelude's own clauses for get take only a Bool: any other value
-    // goes to the builtin get directly.)
-    private extended(name: "get" | "with", of?: Value): Value | undefined {
+    private extended(name: "get" | "with"): Value | undefined {
         const f = this.env.get(name);
         if (!f) return undefined;
         if (this.joins(f)) return f;
-        if (name === "get" && f === this.preludeBindings.get("get") && of?.kind !== "bool") return undefined;
         return f.kind === "clauseFn" && f.fallback ? f : undefined;
     }
     // xs i = v binds xs to with xs i v: the builtin's copy, or what clauses for with give.
@@ -2905,25 +2903,40 @@ export class Interpreter {
     // A constructed value is the function taking one handler for each
     // constructor of its type, in the order they are declared, which calls
     // its own with its fields (as Box x = _ is Box = x -> k -> k x):
-    // Some 1 (y -> y) 0 is 1, None (y -> y) 0 is 0.
-    private cases(v: Extract<Value, { kind: "variant" }>, handlers: Value[]): Value {
-        const tags = [...v.family!.fields!.keys()];
-        if (handlers.length < tags.length) {
-            return { kind: "native", name: "<cases>", arity: tags.length - handlers.length, applied: [], invoke: more => this.cases(v, [...handlers, ...more]) };
-        }
-        return v.v.reduce((f: Value, field) => this.apply(f, field), handlers[tags.indexOf(v.tag)]);
+    // Some 1 (y -> y) 0 is 1, None (y -> y) 0 is 0. A Bool is one, of
+    // Bool = True | False: True a b is a, False a b is b.
+    private construction(v: Value): { index: number; count: number; fields: Value[] } | undefined {
+        if (v.kind === "bool") return { index: v.v ? 0 : 1, count: 2, fields: [] };
+        if (v.kind !== "variant" || !v.family?.fields?.has(v.tag)) return undefined;
+        const tags = [...v.family.fields.keys()];
+        return { index: tags.indexOf(v.tag), count: tags.length, fields: v.v };
+    }
+    // Whether a clause of get, as a program extends it, names v's constructor first.
+    private namesConstructor(get: Value, v: Value): boolean {
+        if (get.kind !== "clauseFn") return true;
+        return get.clauses.some(({ params: [p] }) => v.kind === "bool" ? p?.p === "bool" && p.v === v.v
+            : p?.p === "constr" && !p.typed && v.kind === "variant" && p.tag === v.tag);
+    }
+    // v given its first handler: given the rest, its own one applied to its fields.
+    private cases(v: Value, made: { index: number; count: number; fields: Value[] }, first: Value): Value {
+        const chosen = (handlers: Value[]) => made.fields.reduce((f: Value, field) => this.apply(f, field), handlers[made.index]);
+        if (made.count === 1) return chosen([first]);
+        // (It shows as v given them: True 1.)
+        const shown = this.renderString(v);
+        return { kind: "native", name: /\s/.test(shown) ? `(${shown})` : shown, arity: made.count, applied: [first], invoke: chosen };
     }
     builtinGet(f: Value, arg: Value): Value {
         if (isNumeric(f)) throw new APNError("runtime", "cannot apply a number", {
             hint: "use a type constructor such as `Int`, or replace a default inside a template",
         });
-        if (["char", "bool"].includes(f.kind)) throw new APNError("runtime", `cannot apply a ${f.kind}`, {
+        const made = this.construction(f);
+        if (made) return this.cases(f, made, arg);
+        if (f.kind === "char") throw new APNError("runtime", "cannot apply a char", {
             hint: "use a type constructor or replace a default inside a template",
         });
         if (CALLABLE_KINDS.has(f.kind)) throw new APNError("runtime", "get takes a value, not a function");
         // A named subtype's value is indexed as its base is (Name "hi" 1).
         if (f.kind === "variant" && f.family?.base) return this.builtinGet(this.dataValue(f.v[0]), arg);
-        if (f.kind === "variant" && f.family?.fields?.has(f.tag)) return this.cases(f, [arg]);
         switch (f.kind) {
             case "hashmap": return this.mapLookup(f, this.demand(arg));
             // (A String is its characters: "hi" 1 is 'i'.)

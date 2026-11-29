@@ -26,6 +26,12 @@ takes one function per constructor; docs/lambda.md"), all checks green.
   reached from `builtinGet`; checker: `casesType`, reading the constructors
   from the `constructors` closure stored on the declared variant type in
   `declare` (so imported types work).
+- A Bool is a constructed value of `Bool = True | False` for the Scott rule
+  (`construction` in `src/interp.ts`; the prelude's `get True`/`get False`
+  clauses are gone). The rule ranks as the clause `get (C fields) h`: only a
+  program's `get` clause naming the constructor takes it (`namesConstructor`;
+  the checker's `getTags`). A partly applied value shows as itself
+  (`True 1`); two such are not `==` (a builtin carrying its own code).
 - A function's set is its clauses, in no order: `f <= g` when every clause
   of `f` is one of `g`'s written alike, `f & g` the clauses both have, `==`
   both ways round (`clausesWithin`, `sameClause`, `sharedClauses` in
@@ -123,12 +129,25 @@ as a pattern set (`Some <= Option`, `Some | None == Option`) should hold.
 Today `Some` is a function (`a -> Some a`), so `Some <= Option` compares a
 function with a type, the mixed case above.
 
-### 4. `Takes` and `Gives` (ask first)
+### 4. `Takes` and `Gives`: building is taking apart backwards
 
-`Takes`/`Gives` are the view that takes any value apart (a function, or
-anything else); building a function is `->`'s job. Ask the user whether
-`Takes` keeps a builder at all (today `Takes t k` builds `(k : t -> b)`) or
-becomes a pattern only. Do not make `->` sugar for `Takes`.
+The user's rule: anything you can take apart, you can build. So `Takes` keeps
+its builder, and building what a match took apart gives the same value back.
+Today it does not:
+
+```apn
+f = (x : Int) -> x + 1
+g = f ~ [Takes t k -> Takes t k]
+g 2                         # 3
+g == f                      # False: should be True
+```
+
+The matcher gives `[intrinsics.inputOf f, (f : Dynamic)]` and the builder
+makes `(k : t -> b)`, a contract around `k` (`lib/prelude.apn`, `Takes`).
+Make the builder give `k` itself when `k` already takes only `t` (as `f`
+does), so the round trip is the identity; check `Gives v` is `v` (it is).
+Add the round trip to `tests/lambda-test.ts`. Consider writing the rule into
+`docs/symmetry.md`, which lists forms spelled alike on both sides.
 
 ### Open option: functions as SK terms, taken apart
 
@@ -160,7 +179,6 @@ Each changes meaning somewhere, so each needs the user's yes before code.
 
 | Rule today | Could become | Note |
 | --- | --- | --- |
-| A Bool picks between two values by its own `get` clauses (`lib/prelude.apn`, `get True a = _ -> a`) | `Bool = True \| False` declared, and the Scott rule (a value takes one function per constructor) | the clauses are the Scott rule written out for Bool, so the rule is stated twice. Folding them into the native `cases` would move APN into the interpreter, against the rules; the real fix is Bool declared as data, which touches every place the run's `bool` kind is used. Ask first |
 | Applying a list, string or record indexes it (`xs 0`, `r "x"`); applying data is Scott elimination | one of them | lists are `Cons`/`Nil` data, so Scott would make `xs c n` the match; indexing is the convenient one. The user's call |
 | Typed patterns decide by the type the checker inferred (`(xs : List Int)` matches `[1,2.5]`), and clauses with equivalent patterns and different result types overload on the result | the checker picks the clause and passes it explicitly (as Haskell's type classes do) | the run stops depending on inference; large |
 | `x : T` is membership, plus a declared conversion (`to` clauses) | membership only, conversions by name | changes `(1 : Float)` and the fixed-width types; ask |

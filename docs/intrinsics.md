@@ -23,10 +23,9 @@ The few primitives these are written in are [the core](core.md).
 
 ```apn
 Bool = True | False
-# A Bool applied to two values is one of them (the prelude's own clauses), so
-# c ? a : b is truthy c a b, and not swaps the two.
-get True a = _ -> a
-get False _ = b -> b
+# A Bool applied to two values is one of them, as any constructed value takes
+# one function per constructor: True a b is a, False a b is b. So c ? a : b
+# is truthy c a b, and not swaps the two.
 not x = truthy x False True
 ```
 

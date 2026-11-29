@@ -249,8 +249,9 @@ n`, see [pattern functions](pattern-functions.md)).
 There is no `if`/`then`/`else`; use the ternary `cond ? a : b`, which is
 `truthy cond a b` as if written in its place: the condition's
 [truth](#empty-results-and-truthiness) is a Bool, which applied to the two
-branches is one of them ([get](#records)); clauses
-for `get` a program adds for a Bool are the ones a ternary there uses. Only the
+branches is one of them, as a constructed value is (`Bool = True | False`,
+[variants](#patterns-variants-and-scope)); a clause for `get` a program adds
+that names `True` or `False` is what a ternary there uses. Only the
 selected branch runs, and the branches may differ in type (`x ? "yes" : False`;
 see [choices](gradual-and-dependent-types.md), as for `match` and clauses).
 The ternary's `:` is not cons (`::`), so a branch may
@@ -1329,8 +1330,10 @@ itself can build; `untag None None` is `[]`.
 A constructed value applied to a function is taken apart by functions: it
 takes one function per constructor of its type, in the order they are
 declared, and gives its own constructor's applied to its fields (as in the
-[lambda calculus](lambda.md#data)). It is `get`'s meaning for such a value, so
-clauses of `get` a program adds for its type come first:
+[lambda calculus](lambda.md#data)). It is `get`'s meaning for such a value,
+ranked as the clause `get (C fields) h` would be: a clause a program adds that
+names the constructor (`get (Some x) h = ...`) comes first, and one that takes
+any value (`get x k = ...`, `get (b : Bool) k = ...`) does not take it:
 
 ```apn
 Some 123 (y -> y) 0             # 123
