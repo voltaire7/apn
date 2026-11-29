@@ -183,6 +183,48 @@ anything else); building a function is `->`'s job. Ask the user whether
 `Takes` keeps a builder at all (today `Takes t k` builds `(k : t -> b)`) or
 becomes a pattern only. Do not make `->` sugar for `Takes`.
 
+### Open option: functions as SK terms, taken apart
+
+If a function is an SK term, it is its own code, and a program takes it apart
+as data. Terms are a tree of three constructors, one arity each (writing
+`(K x)` or `(S x y)` as patterns would give `S` and `K` several arities):
+
+```apn
+size S = 1
+size K = 1
+size (App f x) = size f + size x
+size (App (App S K) K)      # 3: x -> x
+```
+
+A function value, evaluated as far as it goes, is one of `S`, `S x`, `S x y`,
+`K`, `K x`. Gains: no quote primitive (code as data is every function's own
+tree), and `==`, `<=`, `&` on functions become data operations. Costs:
+different trees act alike (`S K K` and `S K S` are both `x -> x`; APN already
+accepts this, `(+ 1) == x -> 1 + x` is `False`); the translation from `->`
+becomes observable, so the language must fix one; names are lost unless the
+source is kept for printing and errors. It complements `Takes`/`Gives` (which
+take a function apart by what it does) as `S`/`Z` complements a number's
+value. Not started; the user wants it recorded as an option.
+
+### Rules left to merge
+
+Found while planning; each is a rule that a more general one could replace.
+Each changes meaning somewhere, so each needs the user's yes before code.
+
+| Rule today | Could become | Note |
+| --- | --- | --- |
+| A Bool picks between two values by its own `get` clauses (`lib/prelude.apn`, `get True a = _ -> a`) | `Bool = True \| False` declared, and the Scott rule (a value takes one function per constructor) | deletes the clauses and the checker's Bool case in `application` |
+| Applying a list, string or record indexes it (`xs 0`, `r "x"`); applying data is Scott elimination | one of them | lists are `Cons`/`Nil` data, so Scott would make `xs c n` the match; indexing is the convenient one. The user's call |
+| `==` on functions compares clauses in order | order-free, `a <= b && b <= a` | step 2; a bug |
+| Typed patterns decide by the type the checker inferred (`(xs : List Int)` matches `[1,2.5]`), and clauses with equivalent patterns and different result types overload on the result | the checker picks the clause and passes it explicitly (as Haskell's type classes do) | the run stops depending on inference; large |
+| `x : T` is membership, plus a declared conversion (`to` clauses) | membership only, conversions by name | changes `(1 : Float)` and the fixed-width types; ask |
+| `Mutable` and `Pointer` take values where other types take types (`CONSTRUCTING_TYPES`) | constructors of their own | small |
+| Record access and update are parser nodes, not `{ [..] = v; e }` | the expansion | needs names known before the run (see core.md, Records) |
+| The interpreter and the checker each implement every surface form | one core both read | step 5 |
+
+Not edge cases, by design: the layout and spacing rules, truthiness, infinite
+recursion, structural (not extensional) function equality.
+
 ### 5. Later: one core, two programs over it
 
 A project, not a step: translate the surface once to a small core (lambdas,
