@@ -13,6 +13,10 @@ const option = '[..] <- import "std/option"\n';
 for (const [form, lambdas, expected] of [
     // Functions: clauses are the union of their lambdas, a match that union applied.
     ["f x y = x - y\nf 5 2", "f = x -> y -> x - y\nf 5 2", "3"],
+    // Lambda's patterns are parameters, as between , and ->.
+    ["(x, y -> x - y) 5 2", "Lambda [x,y] [x - y] 5 2", "3"],
+    ["[x,y] -> x", "Lambda [[x,y]] [x]", "[x,y] -> x"],
+    ["Lambda [x,y] [x] == x -> y -> x", "Lambda [x,y] [x] == Lambda [x] [Lambda [y] [x]]", "True"],
     ['f 0 = "zero"\nf n = "many"\n[f 0, f 3]', 'f = (0 -> "zero") | (n -> "many")\n[f 0, f 3]', '["zero","many"]'],
     ['f 0 = "zero"\nf n = "many"\nf == ((0 -> "zero") | (n -> "many"))', "True", "True"],
     ['3 ~ [0 -> "zero", n -> "many"]', '((0 -> "zero") | (n -> "many")) 3', '"many"'],

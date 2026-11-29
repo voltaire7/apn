@@ -60,7 +60,7 @@ A function is its code, as a [view](semantics.md#patterns-variants-and-scope),
 the way a number is a `UInt`: `Lambda p b` matches a function of one clause,
 `p` its pattern and `b` its body, each [code](semantics.md#code) of one item
 written in the function's scope, and `Lambda [p] [e]` builds `p -> e`, written
-where `e` was. `intrinsics.lambda` and `intrinsics.clause` are the two
+where `e` was (`Lambda [x,y] [e]` is `x, y -> e`). `intrinsics.lambda` and `intrinsics.clause` are the two
 directions, which only the interpreter can read code for.
 
 ## Lists

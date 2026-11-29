@@ -46,9 +46,10 @@ takes one function per constructor; docs/lambda.md"), all checks green.
 - A function is taken apart into its code by `Lambda p b` (pattern and body,
   each a code list of one item, in the function's scope), and
   `Lambda [p] [e]` builds `p -> e` (`intrinsics.lambda`,
-  `intrinsics.clause`; `clauseOf`, `lambdaOf` in `src/interp.ts`). One
-  pattern each: `x, y -> e` is `Lambda [x] [y -> e]`; a definition given some
-  arguments is what remains. `Takes`, `Gives` and `intrinsics.inputOf` are
+  `intrinsics.clause`; `clauseOf`, `lambdaOf` in `src/interp.ts`). Several
+  patterns are parameters (`Lambda [x,y] [e]` is `x, y -> e`); taken apart,
+  a function gives its first pattern and a lambda of the rest; a definition
+  given some arguments is what remains. `Takes`, `Gives` and `intrinsics.inputOf` are
   gone (each gave back the whole value, so took nothing apart). Along the way:
   functions compare by clauses whatever their storage (a definition against a
   lambda), a clause of several parameters compares as the curried one, and a

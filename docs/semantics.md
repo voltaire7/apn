@@ -1587,9 +1587,10 @@ A function is taken apart into its code by `Lambda`, the prelude's
 [view](#patterns-variants-and-scope): `Lambda p b` matches a function of one
 clause, binding `p` to its pattern and `b` to its body, each [code](#code) of
 one item written in the function's scope; built, `Lambda [p] [e]` is `p -> e`,
-written where `e` was. A `Lambda` takes one pattern, so a clause of several
-parameters is its first's, giving a lambda of the rest (`x, y -> e` is
-`Lambda [x] [y -> e]`), and a function given some of its arguments is what
+written where `e` was. Its patterns are parameters, as between `,` and `->`
+(`Lambda [x,y] [e]` is `x, y -> e`, so `x -> y -> e`; `[x,y] -> e` is
+`Lambda [[x,y]] [e]`), so a function taken apart gives its first pattern and
+a lambda of the rest (`x, y -> e` gives `[x]` and `[y -> e]`), and a function given some of its arguments is what
 remains (`add 1` for `add x y = x + y` is `Lambda [y] [x + y]`, `x` being 1).
 A function of several clauses, one guarded after its last pattern, and a
 builtin match nothing yet ([plan](lambda-plan.md)). Building what `Lambda`

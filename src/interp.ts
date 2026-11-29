@@ -2595,6 +2595,8 @@ export class Interpreter {
         if (Array.isArray(a) || Array.isArray(b)) {
             return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => this.sameCode(x, b[i], names, envA, envB));
         }
+        const lx = this.writtenLambda(a as Expr, envA), ly = this.writtenLambda(b as Expr, envB);
+        if (lx || ly) return this.sameCode(lx ?? a, ly ?? b, names, envA, envB);
         const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
         const name = (p: string, q: string): boolean => {
             if (names.has(p)) return names.get(p) === q;
@@ -4777,23 +4779,45 @@ export class Interpreter {
     private isFunction(v: Value): boolean {
         return ["closure", "clauseFn", "native", "contract"].includes(this.reference(v).kind);
     }
-    // Lambda [p] [e]: the function p -> e, written where e was (docs/lambda.md).
-    // Each is code of one item: one pattern (x, y -> e is Lambda [x] [y -> e]).
+    // Lambda [p] [e]: the function p -> e, written where e was (docs/lambda.md);
+    // the body is code of one item, and patterns are its parameters, as
+    // between , and -> (Lambda [x,y] [e] is x, y -> e, so x -> y -> e).
     private lambdaOf(pattern: Value, body: Value): Value {
-        const p = this.onlyItem(pattern), b = this.onlyItem(body);
-        if (!p || !b) throw new APNError("runtime", "Lambda takes one pattern and one body, each code of one item", { hint: "Lambda [x] [x + 1] is x -> x + 1, and x, y -> e is Lambda [x] [y -> e]" });
-        const [written] = this.readSource(`(${exprToSource(p.expr)}) -> 0`, "<Lambda>");
-        if (written?.t !== "lambda" && written?.t !== "patternLambda" || written.t === "patternLambda" && written.guard) {
-            throw new APNError("runtime", `Lambda's pattern is one pattern, not ${exprToSource(p.expr)}`);
-        }
+        const patterns = this.writtenList(pattern)?.map(w => w.expr), b = this.onlyItem(body);
+        if (!patterns?.length || !b) throw new APNError("runtime", "Lambda takes its patterns and one body, each written as code", { hint: "Lambda [x] [x + 1] is x -> x + 1, and Lambda [x,y] [x] is x, y -> x" });
         const old = this.env;
         this.env = b.env;
-        try { return this.force(this.eval({ ...written, body: b.expr })); } finally { this.env = old; }
+        try { return this.force(this.eval(this.lambdaExpr(patterns, b.expr))); } finally { this.env = old; }
     }
-    // A code list's one item, as written.
+    // The lambda Lambda's patterns and body write: p, q -> e.
+    private lambdaExpr(patterns: Expr[], body: Expr): Expr {
+        const [written] = this.readSource(`${patterns.map(e => `(${exprToSource(e)})`).join(", ")} -> 0`, "<Lambda>");
+        if (written?.t !== "lambda" && written?.t !== "patternLambda" || written.t === "patternLambda" && written.guard) {
+            throw new APNError("runtime", `Lambda's patterns are patterns, not ${patterns.map(e => exprToSource(e)).join(", ")}`);
+        }
+        return { ...written, body };
+    }
+    // Lambda [p] [e] written out, with the prelude's Lambda: the lambda it is,
+    // so code compares as what it means (Lambda [y] [x] is y -> x).
+    private writtenLambda(e: Expr, env: Env): Expr | undefined {
+        if (e.t !== "app" || e.a.t !== "list" || e.a.v.length !== 1 || e.f.t !== "app" || e.f.a.t !== "list" || !e.f.a.v.length) return undefined;
+        if (e.f.f.t !== "var" || e.f.f.name !== "Lambda") return undefined;
+        const bound = env.get("Lambda"), prelude = this.preludeBindings.get("Lambda");
+        return bound && prelude && this.reference(bound) === this.reference(prelude) ? this.lambdaExpr(e.f.a.v, e.a.v[0]) : undefined;
+    }
+    // A code list's items as written, or its one item.
+    private writtenList(code: Value): Written[] | undefined {
+        const out: Written[] = [];
+        for (let cell = this.cell(this.demand(code)); cell; cell = this.cell(cell.tail)) {
+            const item = this.written(cell.head);
+            if (!item) return undefined;
+            out.push(item);
+        }
+        return out;
+    }
     private onlyItem(code: Value): Written | undefined {
-        const cell = this.cell(this.demand(code));
-        return cell && !this.cell(cell.tail) ? this.written(cell.head) : undefined;
+        const items = this.writtenList(code);
+        return items?.length === 1 ? items[0] : undefined;
     }
     // A function of one clause as its pattern and body, code as written in its
     // scope (Lambda's matcher): x, y -> e gives [x] and [y -> e]. Anything else
