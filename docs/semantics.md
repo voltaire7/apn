@@ -1323,7 +1323,8 @@ takes any list. `IO` takes one parameter, as `List` does: `(IO t)` given `IO Int
 binds `Int`, and `(a : IO [])` or `(a : IO _)` is an action, `a` the action itself,
 which the pattern does not run (`[]` is a type there, the empty list's). `(xs : List Int)` and `(x : Option Int)` decide by the type the
 checker gave the value, never by what its elements hold, so a run takes the
-clause the checker chose: `["a"]`, `map show xs` and `Some "a"` do not match,
+clause the checker chose: `["a"]`, `map show xs`, `Some "a"` and `tail ["a"]` (an
+empty list, of Strings) do not match,
 while `[1,2.5]` and `[1..]` do, their elements converted as they are used (2.5
 fails only when used). A run infers these types even when it reports no type
 errors, so the choice never depends on checking; code no check reaches

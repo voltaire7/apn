@@ -79,7 +79,7 @@ export type Value =
     // or bind built from one): realized in a monad by an annotation, a >>=
     // with a concrete value, or as IO when run.
     | { kind: "pending"; step: PendingStep }
-    | { kind: "thunk"; body: Expr; env?: Env; value?: Value; busy?: boolean; names?: string };
+    | { kind: "thunk"; body: Expr; env?: Env; value?: Value; busy?: boolean; names?: string; read?: Value };
 
 // Numbers are accepted only for bounded host counters such as array lengths.
 export function mkInt(v: bigint | number): Value {
@@ -102,7 +102,7 @@ export function mkCons(head: Value, tail: Value, named?: string): Extract<Value,
 }
 // A thunk, made with every field it will hold, so all thunks share one shape.
 export function mkThunk(body: Expr, env: Env | undefined, names?: string): Extract<Value, { kind: "thunk" }> {
-    return { kind: "thunk", body, env, value: undefined, busy: false, names };
+    return { kind: "thunk", body, env, value: undefined, busy: false, names, read: undefined };
 }
 export function mkList(v: Value[]): Value { return { kind: "list", v }; }
 

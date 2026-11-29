@@ -2752,7 +2752,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (vector.k === "list" && vector.items?.length) {
                     const rest = vector.items.slice(1);
                     bind(p.head, vector.items[0], scope, e, bound);
-                    bind(p.tail, { k: "list", element: rest.length ? union(rest) : variable(), items: rest, length: constant(BigInt(rest.length)) }, scope, e, bound);
+                    // (The rest of a list of a type is of that type, empty or not.)
+                    bind(p.tail, { k: "list", element: rest.length ? union(rest) : vector.element, items: rest, length: constant(BigInt(rest.length)) }, scope, e, bound);
                     return;
                 }
                 const tail = vector.k === "list" && vector.length ? list(a, indexAdd(vector.length, constant(-1n))) : t;
@@ -3202,6 +3203,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                         runtimeProjection || explicitFloat,
                     )
                 );
+                // (A list with no items left holds what its element says: the
+                // rest of a List String is one, where [] says nothing.)
+                if (!a.items.length && !t.items && resolve(a.element).k !== "var") convert(t.element, a.element, e, false, seen, runtimeProjection || explicitFloat);
             } else if (t.preserve?.size) unify(t.element, a.element, e);
             else convert(t.element, a.element, e, false, seen, runtimeProjection || explicitFloat);
             return target;
@@ -3588,7 +3592,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (param.p === "cons" && a.k === "list" && a.items?.length) {
             const rest = a.items.slice(1);
             bindArgument(param.head, item(0), scope, e);
-            bindArgument(param.tail, { ...dropKnown(argument, 1), type: { k: "list", element: rest.length ? union(rest) : variable(), items: rest, length: constant(BigInt(rest.length)) } }, scope, e);
+            bindArgument(param.tail, { ...dropKnown(argument, 1), type: { k: "list", element: rest.length ? union(rest) : a.element, items: rest, length: constant(BigInt(rest.length)) } }, scope, e);
             return;
         }
         if (param.p === "list" && a.k === "list" && a.items?.length === param.v.length) {
@@ -4054,9 +4058,27 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 });
                 return { k: "list", element: union(joined), items: joined, length: constant(n) };
             };
+            // (A clause's result is the whole function's at these arguments too:
+            // take 0 xs, [], is a list of xs's items. The element a list the
+            // clause gives leaves open is the whole's, where that is settled:
+            // a type with no variables, found in a trial that leaves nothing.)
+            const asWhole = (out: Ty): Ty => {
+                const made = resolve(out);
+                const whole = made.k === "list" && resolve(made.element).k === "var" ? principalOf(f) : undefined;
+                if (!whole) return out;
+                const unknown = [dynamicBoundaries, firstUnknown, unknownLength] as const;
+                let element: Ty | undefined;
+                succeeds(() => {
+                    const general = resolve(application(whole, argument, e));
+                    if (general.k === "list" && !variables(general.element).size) element = copy(general.element);
+                });
+                [dynamicBoundaries, firstUnknown, unknownLength] = unknown;
+                if (element) unify((made as Extract<Ty, { k: "list" }>).element, element, e);
+                return out;
+            };
             const whole = complete && accepted.some(a => a.free) ? principalOf(f) : undefined;
             if (whole) { const result = application(whole, argument, e); return keptItems([result]) ?? kept([lengthOf(result)], withoutLengths(result)); }
-            if (outputs.length === 1 || outputs.every(x => sameChoice(x, outputs[0]))) return outputs[0];
+            if (outputs.length === 1 || outputs.every(x => sameChoice(x, outputs[0]))) return complete ? asWhole(outputs[0]) : outputs[0];
             // A complete call no ranking decides:
             // with results that differ only in their lengths (tk 0 _ = [] and
             // tk n (x :: r) = ...), it is a list whose length the run finds.

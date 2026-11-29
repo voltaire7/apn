@@ -848,6 +848,20 @@ for (const [source, expected] of [
     if (actual !== expected) throw new Error(actual);
 });
 
+// A typed pattern takes a list by its type, an empty one too: what a
+// list's rest or a call's result holds is its type's element, however the
+// value is passed on.
+for (const source of [
+    'pick (tail ["a"])', 'ys = tail ["a"]\npick ys', 'pick (take 0 ["a"])', 'pick (reverse (tail ["a"]))',
+    'h xs = pick xs\nh (tail ["a"])', 'g (xs : List a) = pick xs\ng (tail ["a"])', 'pick (filter (s -> s == "z") ["a"])',
+] as const) Deno.test(`an empty list takes the clause of its type: ${source}`, () => {
+    const i = new Interpreter();
+    i.enableChecking();
+    const program = 'std <- import "std"\n[..] = std.sequence\npick (xs : List Int) = "ints"\npick (xs : List String) = "strs"\n' + source;
+    const actual = i.renderString(i.run(parse(program)));
+    if (actual !== '"strs"') throw new Error(actual);
+});
+
 // A prelude name is found without a walk only while no scope binds it to
 // anything else: a version, a parameter, a local and a module each shadow it,
 // and code written before a version keeps the prelude's.

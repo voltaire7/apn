@@ -2896,9 +2896,12 @@ export class Interpreter {
                     pending.push(v);
                     if (v.kind === "deferred") v = v.compute!();
                     else {
-                        const old = this.env;
+                        const old = this.env, thunk = v;
                         this.env = v.env!;
                         try { v = this.eval(v.body); } finally { this.env = old; }
+                        // (A name's thunk keeps what the name was bound to, as its
+                        // scope goes: typed patterns read its type through it.)
+                        if (thunk.body.t === "var") thunk.read = v;
                     }
                 } else break;
             }
@@ -3501,7 +3504,7 @@ export class Interpreter {
             if (v.kind === "thunk") {
                 const type = this.recordedType(v.body, session.valueTypes);
                 if (consider(type)) return type;
-                const named = v.body.t === "var" && v.env?.get(v.body.name);
+                const named = v.body.t === "var" && (v.env?.get(v.body.name) ?? v.read);
                 if (named) { v = named; continue; }
             }
             if ((v.kind === "thunk" || v.kind === "deferred") && v.value) { v = v.value; continue; }
@@ -7032,7 +7035,8 @@ export class Interpreter {
                 const name = args[0].name;
                 binds.set(name, this.defer(() => this.readElementType(this.elementType(list))));
             }
-            return this.matchPattern(p.value, list, binds);
+            // (The argument itself, which keeps the type its expression has.)
+            return this.matchPattern(p.value, v, binds);
         }
         return undefined;
     }

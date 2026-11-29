@@ -464,6 +464,12 @@ Behavior: `docs/templates-and-types.md`, `docs/zero-initialization.md`.
   `Interpreter.valueFixities` (through aliases and `fallback`s) and the
   checker's `Entry.fixity`, both set where a program defines the operator and
   kept by added clauses. Tests: `tests/operators-test.ts`.
+- Typed patterns (`staticallyFits`) read a value's type through the thunks
+  it was passed in: an argument's expression, then the name's binding, which
+  a name's thunk keeps once forced (`read`), as its scope goes; a typed
+  `(xs : List a)` binds the argument itself. The checker gives an empty
+  list's rest (`tail ["a"]`) and a clause's open result (`take 0 xs`) the
+  element their type has, and converts an empty list by that element.
 - Shapes: thunks, deferred values and list cells are made only by `mkThunk`,
   `mkDeferred` and `mkCons`, with every field they will hold, so each kind has
   one object shape and the code reading them stays fast; write no literal of
