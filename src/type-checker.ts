@@ -5609,10 +5609,21 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     }
                 } finally { doBlocks.pop(); }
                 for (const [s, type] of discards) discarded(s, type, block.monad);
-                // A binding last is followed by {}: { x = 1 } is (x -> {}) 1, [].
+                // A binding last is the block's value, as do's last item (a
+                // block is do of its statements): the field, [key, value], of
+                // the one name it binds, else what it binds from; x <- m's is m.
                 const last = e.stmts[e.stmts.length - 1], unit = list(variable(), constant(0n));
-                const endsInBinding = !!last && (last.t === "patDef" || last.t === "stmDef" || last.t === "typeDef");
-                if (!action) return endsInBinding ? unit : result;
+                const endsInBinding = !!last && (last.t === "patDef" && !last.eager || last.t === "stmDef" || last.t === "typeDef");
+                if (endsInBinding) {
+                    const names = last.t === "stmDef" ? [last.name] : last.t === "patDef" ? patternNames(last.pattern) : [];
+                    const taken = last.t === "stmDef" && /^[A-Z]/.test(last.name) && last.clauses[0].params.length ? last.clauses[0].params.flatMap(patternNames) : [];
+                    const one = taken.length === 1 && child.get(taken[0]) ? taken : names;
+                    const entry = one.length === 1 ? child.get(one[0]) : undefined;
+                    result = entry ? pair(atom("String"), entry.type) : last.t === "patDef" ? result : unit;
+                }
+                // (An IO block's x <- m last gives what m gives, as do [x <- m] is m.)
+                if (last?.t === "patDef" && last.eager && (!block.monad || isIO(resolve(block.monad)))) result = io(result);
+                if (!action) return result;
                 // The block's monad, for the run: a block of returns and guards
                 // takes it from here, as types decide in Haskell.
                 if (block.monad) recordMonad(e, monadKind(block.monad));
@@ -5620,7 +5631,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 // [], the unit (what print yields), ends an IO block, as a binding
                 // last does (followed by {}); a list block's [] holds nothing.
                 const empty = (t: Ty) => t.k === "list" && (t.items?.length === 0 || !!t.length && !t.length.terms.size && t.length.constant === 0n);
-                const final = endsInBinding ? unit : resolve(result);
+                const final = resolve(result);
                 if (empty(final) && (!monad || isIO(monad))) return monad ? io(unit) : pendingTy(unit);
                 if (endsInBinding && monad && monad.k !== "list") return problem("the last statement of a do-block must be an action, not a binding", last, "end the block with an action, such as `return x`");
                 if (isExplicit(final)) return final;

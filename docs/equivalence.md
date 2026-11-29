@@ -70,7 +70,7 @@ expansions in every way, and `tests/sugar-test.ts` holds each beside it.
 | `{ m; rest }` | `m >> { rest }` | [sugar](semantics.md#sugar) |
 | `{ x = e; rest }` | `(x -> { rest }) e` | [sugar](semantics.md#sugar) |
 | `{ e }`, `{}` | `e`, `[]` | [sugar](semantics.md#sugar) |
-| `{ x = 1 }` | `(x -> {}) 1`, so `[]` | [blocks are do-blocks](semantics.md#blocks-are-do-blocks) |
+| `{ x = 1 }` | `(x -> ["x",x]) 1`, so `["x", 1]`, as `do [x = 1]` | [blocks are do-blocks](semantics.md#blocks-are-do-blocks) |
 | `do [a,b]` | `{ a; b }` | [monads](semantics.md#monads-and-instances) |
 | `mapM f xs` | `sequence (map f xs)` | [monads](semantics.md#monads-and-instances) |
 | `loop m` | `m >> loop m` | [monads](semantics.md#monads-and-instances) |

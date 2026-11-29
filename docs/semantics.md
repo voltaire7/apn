@@ -480,8 +480,8 @@ yields them (`print [[..] = [a = 1], a]` prints `[["a", 1], 1]`); one whose reco
 an `x <- m` item before it binds opens it when the code runs. A list of bindings alone
 is a [record](#records), which keeps them as its code, so `do` runs it. As for
 any code, `do` gives the last item's value, a binding's being its field:
-`do [x = 1]` is `["x", 1]`, and `do [a = 2, b = a * 3]` is `["b", 6]` (a
-block's binding is no value: `{ x = 1 }` is `[]`). An `x <- m` item is a
+`do [x = 1]` is `["x", 1]`, as `{ x = 1 }` is, and `do [a = 2, b = a * 3]` is
+`["b", 6]`. An `x <- m` item is a
 statement too: its value is the action `m`, and `do` runs it, binding `x` for
 the items after it, in any monad (`do [x <- [1,2], return (x * 10)]` is
 `[10,20]`). What such code yields item by item (`print`, `reduce`) is, for an
@@ -1010,14 +1010,17 @@ value (`{ 123; print "x" }`) would be computed and dropped, so it is an error
 (check a condition with `guard c`, or `assert c x`, which is `x` once `c`
 holds, as Haskell's). One statement is dropped instead: `[]`, the unit (what
 `print` yields; inside a list do-block it is chained). (A binding, `[..] = r`
-among them, is no statement value at all.) What the check cannot decide (a parameter's result) is checked when
+among them, is no statement value, but last.) What the check cannot decide (a parameter's result) is checked when
 the statement runs. A do-block's last statement must itself be an action,
 whose result the block yields: end with `return x` to yield a plain value. The
-unit ends an action too (`print 1 >> []` prints and yields `[]`), so a block
-ending in a binding, which `{}` follows (`{ x = e }` is `(x -> {}) e`), yields
-`[]`: `{ x = 1 }` is `[]`, `{ print 1; x = 5 }` an action yielding `[]`, and a
-list block so ending is the empty list. A block of bindings stays an ordinary
-value:
+unit ends an action too (`print 1 >> []` prints and yields `[]`). A block is
+`do` of its statements, so one ending in a binding ends in that binding's value
+as a [list item](#code): its field, `[key, value]` (`{ x = e }` is
+`(x -> ["x",x]) e`), where it binds one name. So `{ x = 1 }` is `["x", 1]`, as
+`do [x = 1]` is, `{ print 1; x = 5 }` is an error (a field is no action), a list
+block so ending holds each field, and one ending in `x <- m` yields what `m`
+yields (`{ y <- return 5 }` is `return 5`'s 5). A block of bindings stays an
+ordinary value:
 
 ```apn
 area w h = {
