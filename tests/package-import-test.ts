@@ -28,6 +28,11 @@ for (const checked of [false, true]) {
         const actual = result(interpreter(checked), 'make <- import "counter"\nten = make 10\n[..] = make 5\n[ten.value,ten.next,next]');
         if (actual !== "[10,11,6]") throw new Error(actual);
     });
+    // A file is a function's body: one ending in a binding gives its field, as a block does.
+    Deno.test(`a module ending in a binding gives its field (checked=${checked})`, () => {
+        const actual = result(interpreter(checked), 'b <- import "binding"\nb');
+        if (actual !== '["x", 1]') throw new Error(actual);
+    });
     // A folder's modules run when it is imported, each once: reading a field runs nothing.
     Deno.test(`importing a folder runs its modules (checked=${checked})`, () => {
         const output: string[] = [], log = console.log;

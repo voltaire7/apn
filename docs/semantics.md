@@ -288,8 +288,9 @@ A range pattern `[lo..hi]` matches any integer from `lo` to `hi` inclusive.
 
 `name = value` is the only binding form; there is no `let`. A binding inside a
 group is scoped to that group. Bindings are statements, not expressions, but a
-group's value is its last statement's, and a binding's is the value it binds:
-`print (x = 1)` prints 1, and `x` is unbound after it. A list item may be a
+group's value is its last statement's, and a binding's is its field (see
+[blocks are do-blocks](#blocks-are-do-blocks)): `print (x = 1)` prints `["x", 1]`,
+and `x` is unbound after it. A list item may be a
 binding too (see [code](#code)). A value never changes once written, so when
 something is computed never changes what it is. A name not visible here is
 defined for its whole scope: code above may use it (functions and values may
@@ -1759,7 +1760,8 @@ variable, as in `(x : t) (y : t)`, requires both arguments to have the same type
 
 ## Module imports
 
-A file is code whose value is its last statement's, as a block's is: a module
+A file is code whose value is its last statement's, as a block's is (a binding's
+its fields): a module
 ends in the record of what it gives, and what comes before the record stays its
 own. `import "name"` is an action yielding a module's value: it runs the file
 once per interpreter, in a scope of its own (the prelude and what the file
@@ -1804,7 +1806,8 @@ record and a helper above it need is a record of its own, opened where it is
 defined and joined to the record the module gives:
 `shared.[..] = [Shader = | Glsl String]` before the helpers, and
 `shared ++ [...]` last.
-A file ending in a binding gives `[]`. One ending in a function gives the
+A file is a function's body: one ending in a binding gives that binding's value,
+as a block does (its fields: `x = 1` last gives `["x", 1]`). One ending in a function gives the
 function, a module that takes parameters: after `make <- import "counter"`,
 `make 10` is a module of its own. `import` is a prelude function (`import =
 intrinsics.import`), not syntax; the check follows a path written as a

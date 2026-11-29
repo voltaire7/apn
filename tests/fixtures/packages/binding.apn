@@ -1,0 +1,2 @@
+# A module ending in a binding: its value is that binding's, its field.
+x = 1

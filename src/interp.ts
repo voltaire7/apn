@@ -395,7 +395,7 @@ export class Interpreter {
     }
 
     // Run one module file against builtins only (never the caller's bindings):
-    // its value is its last statement's ([] when that binds).
+    // its value is its last statement's, a binding's as a block's (fileValue).
     private runModuleFile(file: ModuleFile): Value;
     private runModuleFile(file: ModuleFile, tail: true): Value | IOTail;
     private runModuleFile(file: ModuleFile, tail = false): Value | IOTail {
@@ -422,7 +422,7 @@ export class Interpreter {
                     return value.kind === "io" || value.kind === "pending" ? new IOTail(value) : value;
                 }
                 const value = this.run(program);
-                return givesValue(last) ? value : mkList([]);
+                return givesValue(last) ? value : this.fileValue(last);
             } finally { this.runDepth--; this.moduleDepth--; }
         } finally {
             this.env = caller;
@@ -1652,7 +1652,7 @@ export class Interpreter {
                     if (s.t === "patDef") this.bindResult(s, result);
                     bound = result; ran = true;
                 }
-                else if (s.t === "stmDef") { const names = lastOne && this.definedNames(s); this.evalDef(s.name, s.clauses); if (names) { bound = this.boundValue(names); ran = false; } }
+                else if (s.t === "stmDef") { this.evalDef(s.name, s.clauses); if (lastOne) { bound = this.boundValue(this.definedNames(s)); ran = false; } }
                 else if (s.t === "typeDef") { this.declare(s.def, this.env); bound = mkList([]); ran = false; }
                 else if (s.t === "patDef") { const v = this.evalPatBinding(s); bound = s.eager ? v : this.boundValue(patternVariables(s.pattern)); ran = !!s.eager; }
                 else if (i < e.stmts.length - 1) {
@@ -2062,7 +2062,7 @@ export class Interpreter {
                                 // A binding last is followed by {}: { x = 1 } is (x -> {}) 1, [].
                                 // (One last is the block's value, as do's last item: see boundValue.)
                                 const lastOne = si === e.stmts.length - 1;
-                                if (s.t === "stmDef") { const names = lastOne && this.definedNames(s); this.evalDef(s.name, s.clauses); r = names ? this.boundValue(names) : r; continue; }
+                                if (s.t === "stmDef") { this.evalDef(s.name, s.clauses); r = lastOne ? this.boundValue(this.definedNames(s)) : r; continue; }
                                 if (s.t === "typeDef") { this.declare(s.def, this.env); r = mkList([]); continue; }
                                 if (s.t === "patDef" && !(s.eager && !(s.update && this.env.get(s.update.name)))) { this.evalPatBinding(s); r = lastOne ? this.boundValue(patternVariables(s.pattern)) : r; continue; }
                                 if (s.t !== "patDef" && si === e.stmts.length - 1) {
@@ -3190,11 +3190,20 @@ export class Interpreter {
         const field = (name: string) => mkList([mkStr(name), this.env.get(name)!]);
         return names.length === 1 ? field(names[0]) : mkList(names.map(field));
     }
-    // The names a definition binds: a constructor's fields where it takes one
-    // apart (Some v = m), else its own (asked before it runs).
-    private definedNames(s: Extract<Expr, { t: "stmDef" }>): string[] {
-        // (_ = e binds nothing.)
-        return /^[A-Z]/.test(s.name) && this.isConstructorName(s.name) ? s.clauses.flatMap(c => c.params.flatMap(patternVariables)) : s.name === "_" ? [] : [s.name];
+    // The names a definition bound (asked once it ran), as the checker reads
+    // them (bindingNames): a constructor's fields where it took one apart
+    // (Some v = m binds v), else its own; _ = e binds nothing.
+    private definedNames(s: { name: string; clauses: DefClause[] }): string[] {
+        const fields = /^[A-Z]/.test(s.name) && s.clauses[0]?.params.length ? s.clauses.flatMap(c => c.params.flatMap(patternVariables)) : [];
+        if (fields.length && fields.every(name => this.env.get(name) !== undefined)) return fields;
+        return s.name === "_" ? [] : [s.name];
+    }
+    // A file's value where its last statement binds: that binding's, as a
+    // block's last statement's (a file is a function's body).
+    private fileValue(last: TopLevel | undefined): Value {
+        if (last?.t === "def") return this.boundValue(this.definedNames(last));
+        if (last?.t === "patDef" && !last.eager) return this.boundValue(patternVariables(last.pattern).filter(name => name !== "_"));
+        return mkList([]);
     }
     // A pattern binding's item, matched when a name it binds is first used
     // (code may read a name a list joined before it binds): its value.
@@ -3980,7 +3989,7 @@ export class Interpreter {
                 for (let i = from; i < e.stmts.length; i++) {
                     const s = e.stmts[i], last = i === e.stmts.length - 1;
                     if (declaresNames(e)) this.readPatterns(s);
-                    if (s.t === "stmDef") { const names = last && this.definedNames(s); this.evalDef(s.name, s.clauses); if (names) bound = this.boundValue(names); continue; }
+                    if (s.t === "stmDef") { this.evalDef(s.name, s.clauses); if (last) bound = this.boundValue(this.definedNames(s)); continue; }
                     if (s.t === "typeDef") { this.declare(s.def, this.env); continue; }
                     if (s.t === "patDef" && !s.eager) { this.evalPatBinding(s); if (last) bound = this.boundValue(patternVariables(s.pattern)); continue; }
                     const m = given ?? (s.t === "patDef" ? this.reference(this.eval(s.value)) : this.demand(this.eval(s)));

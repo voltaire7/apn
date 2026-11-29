@@ -389,7 +389,7 @@ class BlockScope extends Map<string, Entry> {
 export function moduleType(read: () => TypeScope): Ty { return { k: "record", fields: new ModuleFields(read) }; }
 // A file's value as an import gives it: a record's fields as the scope that
 // defined them (their clauses and fixities too), each generic, its other
-// value as it is, and [] for a file ending in a binding.
+// value as it is (a file ending in a binding gives its fields, as a block).
 export function moduleValue(value: Ty | undefined): Ty {
     let t = value ? resolve(value) : list(variable(), constant(0n));
     // (A file ending in an action, run as its statement, gives what the action yields.)
@@ -1064,6 +1064,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         return xs.length ? { length: xs.length } : {};
     }
     function pair(key: Ty, value: Ty): Ty { return { k: "list", element: union([key, value]), items: [key, value], length: constant(2n) }; }
+    // The names a binding statement bound, for its fields, as the run reads
+    // them (Interpreter.definedNames): a constructor's fields where it took
+    // one apart (Some v = m binds v), else its own; _ binds nothing.
+    function bindingNames(s: { t: string; name?: string; clauses?: { params: Pattern[] }[]; pattern?: Pattern }, scope: Scope): string[] {
+        const names = s.pattern ? patternNames(s.pattern) : [s.name!];
+        const taken = s.name && /^[A-Z]/.test(s.name) && s.clauses?.[0]?.params.length ? s.clauses.flatMap(c => c.params.flatMap(patternNames)) : [];
+        return (taken.length && taken.every(name => scope.get(name)) ? taken : names).filter(name => name !== "_" && scope.get(name));
+    }
     // A binding's value (see Interpreter.boundValue): its fields, [key, value]
     // each, the field itself for one name.
     function fieldsType(fields: [string, Ty][]): Ty {
@@ -5621,10 +5629,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const last = e.stmts[e.stmts.length - 1], unit = list(variable(), constant(0n));
                 const endsInBinding = !!last && (last.t === "patDef" && !last.eager || last.t === "stmDef" || last.t === "typeDef");
                 if (endsInBinding) {
-                    const names = last.t === "stmDef" ? [last.name].filter(name => name !== "_") : last.t === "patDef" ? patternNames(last.pattern) : [];
-                    const taken = last.t === "stmDef" && /^[A-Z]/.test(last.name) && last.clauses[0].params.length ? last.clauses[0].params.flatMap(patternNames) : [];
-                    const bound = (taken.length && taken.every(name => child.get(name)) ? taken : names).filter(name => child.get(name));
-                    result = last.t === "typeDef" ? unit : fieldsType(bound.map(name => [name, child.get(name)!.type]));
+                    result = last.t === "typeDef" ? unit : fieldsType(bindingNames(last, child).map(name => [name, child.get(name)!.type]));
                 }
                 // (An IO block's x <- m last gives what m gives, as do [x <- m] is m.)
                 if (last?.t === "patDef" && last.eager && (!block.monad || isIO(resolve(block.monad)))) result = io(result);
@@ -9577,6 +9582,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         issues.push({ message: `cannot establish static types: ${dynamicBoundaries} unresolved dynamic boundaries; mark runtime code with Dynamic`,
             ...unknownLength ? { hint: "the checker cannot find this list's length: mark it `Dynamic`, or write a clause per pattern so each clause's length follows" } : {}, pos: loc?.start ?? 0, len: Math.max(1, (loc?.end ?? 1) - (loc?.start ?? 0)), source: loc?.source, file: loc?.file });
     }
+    // A file ending in a binding gives that binding's value, as a block (a
+    // function's body) does.
+    const ending = program[program.length - 1];
+    if (ending && (ending.t === "def" || ending.t === "patDef" && !ending.eager)) value = fieldsType(bindingNames(ending, scope).map(name => [name, scope.get(name)!.type]));
     options.result?.(scope, new Map([...scope].filter(([name, entry]) => originalScope.get(name) !== entry)), value);
     return { issues, dynamicBoundaries, runtimeChecks, opaqueUse };
 }
