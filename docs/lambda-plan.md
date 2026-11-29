@@ -86,7 +86,7 @@ f = (0 -> "zero") | (n -> "many")
 (0 -> "zero") <= f                  # True: f has that clause
 f & (0 -> "zero")                   # 0 -> "zero"
 ((n -> "many") | (0 -> "zero")) == f    # True: clause order is not part of it
-Positive <= Int                     # True, as today
+Positive <= Int                     # True by the rule; False today (see step 3)
 (Some 1 -> 1) <= ((Some x -> x) | (None -> 0))   # False: bodies differ (1, x)
 ```
 
@@ -101,7 +101,15 @@ it on `PATH` before `./apn` or `deno test`.
 
 ### 3. Types: state the same rule
 
-Mostly docs: in `docs/semantics.md` ("values are sets" and "type
+Blocked on a decision by the user. Today refinements follow two rules
+(`docs/semantics.md`, "Refinement types"): a named refinement of a scalar is
+a type of its own, its values carrying its name, so `Positive <= Int` and
+`Int & Positive == Positive` are `False` (as `Int32 <= Int` is); a refinement
+of a list type is a subset of its base (`Ordered <= [Int,Int]` is `True`).
+The pattern rule makes both subsets. Ask which one stays; the fixed-width
+types (`Int32`, `UInt8`) depend on the first.
+
+Then, mostly docs: in `docs/semantics.md` ("values are sets" and "type
 descriptions"), say that a type is the set of its patterns and that `|`,
 `&`, `<=` and `==` on types are the function rule with no bodies. The run's
 containment code (the `type` kind in `subset`, union and intersection) is the
@@ -152,10 +160,11 @@ Each changes meaning somewhere, so each needs the user's yes before code.
 
 | Rule today | Could become | Note |
 | --- | --- | --- |
-| A Bool picks between two values by its own `get` clauses (`lib/prelude.apn`, `get True a = _ -> a`) | `Bool = True \| False` declared, and the Scott rule (a value takes one function per constructor) | deletes the clauses and the checker's Bool case in `application` |
+| A Bool picks between two values by its own `get` clauses (`lib/prelude.apn`, `get True a = _ -> a`) | `Bool = True \| False` declared, and the Scott rule (a value takes one function per constructor) | the clauses are the Scott rule written out for Bool, so the rule is stated twice. Folding them into the native `cases` would move APN into the interpreter, against the rules; the real fix is Bool declared as data, which touches every place the run's `bool` kind is used. Ask first |
 | Applying a list, string or record indexes it (`xs 0`, `r "x"`); applying data is Scott elimination | one of them | lists are `Cons`/`Nil` data, so Scott would make `xs c n` the match; indexing is the convenient one. The user's call |
 | Typed patterns decide by the type the checker inferred (`(xs : List Int)` matches `[1,2.5]`), and clauses with equivalent patterns and different result types overload on the result | the checker picks the clause and passes it explicitly (as Haskell's type classes do) | the run stops depending on inference; large |
 | `x : T` is membership, plus a declared conversion (`to` clauses) | membership only, conversions by name | changes `(1 : Float)` and the fixed-width types; ask |
+| Named refinements of scalars are types of their own (`Positive <= Int` is `False`); refinements of list types are subsets (`Ordered <= [Int,Int]` is `True`) | one of the two | step 3; `Int32` and the fixed-width types are the first kind |
 | `Mutable` and `Pointer` take values where other types take types (`CONSTRUCTING_TYPES`) | constructors of their own | small |
 | Record access and update are parser nodes, not `{ [..] = v; e }` | the expansion | needs names known before the run (see core.md, Records) |
 | The interpreter and the checker each implement every surface form | one core both read | step 5 |
