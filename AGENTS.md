@@ -10,7 +10,8 @@
           deno test --allow-read tests/*-test.ts
    3. Confirm output matches expectations before declaring done.
    Do not end a task without completing all steps. Some areas need extra
-   checks; see the index below.
+   checks; see the index below. A change to docs only runs just the tests
+   that read docs (`grep -l docs/ tests/*-test.ts`), not the whole workflow.
 2. **Keep it green.** If a change breaks any existing feature, fix it before
    finishing. Do not leave the project in a broken state.
 3. **Keep the docs true.** When behavior changes, update the matching file in
