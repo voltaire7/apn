@@ -812,8 +812,8 @@ print [typeOf shape, typeOf parts]`, ["[Vect,Int]", "[Vect,3,Float]", "one", "[[
 // everything a file does, its types declared for it alone.
 // A block is do of its statements: a binding last is its value, its field.
 example("a block ending in a binding yields its field, as do does",
-    "print [{ y = 1 }, do [y = 1], { a = 2; b = a * 3 }]\nx <- { y <- return 5 }\nprint x",
-    ['[["y", 1], ["y", 1], ["b", 6]]', "5"]);
+    "print [{ y = 1 }, do [y = 1], { a = 2; b = a * 3 }]\nx <- { y <- return 5 }\nprint x\nprint [{ [a,b] = [1,2] }, do [[a,b] = [1,2]], { _ = 5 }, [_ = 5, 3]]",
+    ['[["y", 1], ["y", 1], ["b", 6]]', "5", '[[["a", 1], ["b", 2]], [["a", 1], ["b", 2]], [], [3]]']);
 failure("an IO block ending in a binding ends in no action",
     "a = {\n    print 1\n    y = 5\n}\nx <- a", "must be an action");
 example("a file may end in a binding after its actions",

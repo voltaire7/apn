@@ -1652,9 +1652,9 @@ export class Interpreter {
                     if (s.t === "patDef") this.bindResult(s, result);
                     bound = result; ran = true;
                 }
-                else if (s.t === "stmDef") { const names = lastOne && this.definedNames(s), v = this.evalDef(s.name, s.clauses); if (names) { bound = this.boundValue(names, v); ran = false; } }
+                else if (s.t === "stmDef") { const names = lastOne && this.definedNames(s); this.evalDef(s.name, s.clauses); if (names) { bound = this.boundValue(names); ran = false; } }
                 else if (s.t === "typeDef") { this.declare(s.def, this.env); bound = mkList([]); ran = false; }
-                else if (s.t === "patDef") { const v = this.evalPatBinding(s); bound = s.eager ? v : this.boundValue(patternVariables(s.pattern), v); ran = !!s.eager; }
+                else if (s.t === "patDef") { const v = this.evalPatBinding(s); bound = s.eager ? v : this.boundValue(patternVariables(s.pattern)); ran = !!s.eager; }
                 else if (i < e.stmts.length - 1) {
                     const value = this.demand(this.eval(s));
                     this.dropped(s, value, false);
@@ -2062,9 +2062,9 @@ export class Interpreter {
                                 // A binding last is followed by {}: { x = 1 } is (x -> {}) 1, [].
                                 // (One last is the block's value, as do's last item: see boundValue.)
                                 const lastOne = si === e.stmts.length - 1;
-                                if (s.t === "stmDef") { const names = lastOne && this.definedNames(s), v = this.evalDef(s.name, s.clauses); r = names ? this.boundValue(names, v) : r; continue; }
+                                if (s.t === "stmDef") { const names = lastOne && this.definedNames(s); this.evalDef(s.name, s.clauses); r = names ? this.boundValue(names) : r; continue; }
                                 if (s.t === "typeDef") { this.declare(s.def, this.env); r = mkList([]); continue; }
-                                if (s.t === "patDef" && !(s.eager && !(s.update && this.env.get(s.update.name)))) { const v = this.evalPatBinding(s); r = lastOne ? this.boundValue(patternVariables(s.pattern), v) : r; continue; }
+                                if (s.t === "patDef" && !(s.eager && !(s.update && this.env.get(s.update.name)))) { this.evalPatBinding(s); r = lastOne ? this.boundValue(patternVariables(s.pattern)) : r; continue; }
                                 if (s.t !== "patDef" && si === e.stmts.length - 1) {
                                     forceResult = true;
                                     next = new TailCall(s, this.env);
@@ -3174,24 +3174,27 @@ export class Interpreter {
             const pattern: Pattern | undefined = expr.t === "patDef" ? expr.pattern
                 : existing && (existing.kind === "native" && existing.tag || existing.kind === "variant") && expr.t === "stmDef"
                     ? { p: "constr", tag: expr.name, args: expr.clauses[0].params } : undefined;
-            const value = pattern ? this.matchItem(pattern, expr.t === "patDef" ? expr.value : (expr as Extract<Expr, { t: "stmDef" }>).clauses[0].body)
-                : this.evalDef((expr as Extract<Expr, { t: "stmDef" }>).name, (expr as Extract<Expr, { t: "stmDef" }>).clauses);
+            if (pattern) this.matchItem(pattern, expr.t === "patDef" ? expr.value : (expr as Extract<Expr, { t: "stmDef" }>).clauses[0].body);
+            else this.evalDef((expr as Extract<Expr, { t: "stmDef" }>).name, (expr as Extract<Expr, { t: "stmDef" }>).clauses);
             state.scope = this.env;
             const binds = new Map((pattern ? patternVariables(pattern) : [(expr as Extract<Expr, { t: "stmDef" }>).name]).map(name => [name, this.env.get(name)!]));
             for (const [name, bound] of binds) { state.before.set(name, bound); state.changed.add(name); }
-            return this.writtenAs(this.boundValue([...binds.keys()], mkDeferred(() => value)), { expr, env: item.env, binds, joined });
+            return this.writtenAs(this.boundValue([...binds.keys()].filter(name => name !== "_")), { expr, env: item.env, binds, joined });
         } finally { this.env = old; }
     }
     // The value a binding has, as a list item and as a block's last statement
-    // (a block is do of its statements): the field, [key, value], of the one
-    // name it binds; what it binds from where it binds several or none.
-    private boundValue(names: string[], value: Value): Value {
-        return names.length === 1 ? mkList([mkStr(names[0]), this.env.get(names[0])!]) : value;
+    // (a block is do of its statements): its fields, [key, value] each, the
+    // field itself where it binds one name ({ [a,b] = [1,2] } is
+    // [["a", 1], ["b", 2]], { _ = e } is []).
+    private boundValue(names: string[]): Value {
+        const field = (name: string) => mkList([mkStr(name), this.env.get(name)!]);
+        return names.length === 1 ? field(names[0]) : mkList(names.map(field));
     }
     // The names a definition binds: a constructor's fields where it takes one
     // apart (Some v = m), else its own (asked before it runs).
     private definedNames(s: Extract<Expr, { t: "stmDef" }>): string[] {
-        return /^[A-Z]/.test(s.name) && this.isConstructorName(s.name) ? s.clauses.flatMap(c => c.params.flatMap(patternVariables)) : [s.name];
+        // (_ = e binds nothing.)
+        return /^[A-Z]/.test(s.name) && this.isConstructorName(s.name) ? s.clauses.flatMap(c => c.params.flatMap(patternVariables)) : s.name === "_" ? [] : [s.name];
     }
     // A pattern binding's item, matched when a name it binds is first used
     // (code may read a name a list joined before it binds): its value.
@@ -3268,8 +3271,9 @@ export class Interpreter {
                 const written = this.written(cell.head);
                 if (written?.binds) {
                     bindings = [...bindings, cell.head];
-                    const fields = written.runs ? [] : written.binds.size === 1 && (written.expr.t === "stmDef" || written.expr.t === "patDef") ? [cell.head]
-                        : [...written.binds].map(([name, bound]) => mkList([mkStr(name), bound]));
+                    const named = [...written.binds].filter(([name]) => name !== "_");
+                    const fields = written.runs ? [] : named.length === 1 && written.binds.size === 1 && (written.expr.t === "stmDef" || written.expr.t === "patDef") ? [cell.head]
+                        : named.map(([name, bound]) => mkList([mkStr(name), bound]));
                     if (!fields.length) continue;
                     const after = this.yields(rest, bindings);
                     return fields.reduceRight((tail: Value, field) => mkCons(field, tail), after);
@@ -3976,9 +3980,9 @@ export class Interpreter {
                 for (let i = from; i < e.stmts.length; i++) {
                     const s = e.stmts[i], last = i === e.stmts.length - 1;
                     if (declaresNames(e)) this.readPatterns(s);
-                    if (s.t === "stmDef") { const names = last && this.definedNames(s), v = this.evalDef(s.name, s.clauses); if (names) bound = this.boundValue(names, v); continue; }
+                    if (s.t === "stmDef") { const names = last && this.definedNames(s); this.evalDef(s.name, s.clauses); if (names) bound = this.boundValue(names); continue; }
                     if (s.t === "typeDef") { this.declare(s.def, this.env); continue; }
-                    if (s.t === "patDef" && !s.eager) { const v = this.evalPatBinding(s); if (last) bound = this.boundValue(patternVariables(s.pattern), v); continue; }
+                    if (s.t === "patDef" && !s.eager) { this.evalPatBinding(s); if (last) bound = this.boundValue(patternVariables(s.pattern)); continue; }
                     const m = given ?? (s.t === "patDef" ? this.reference(this.eval(s.value)) : this.demand(this.eval(s)));
                     given = undefined;
                     if (last) {

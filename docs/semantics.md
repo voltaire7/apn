@@ -1015,9 +1015,11 @@ the statement runs. A do-block's last statement must itself be an action,
 whose result the block yields: end with `return x` to yield a plain value. The
 unit ends an action too (`print 1 >> []` prints and yields `[]`). A block is
 `do` of its statements, so one ending in a binding ends in that binding's value
-as a [list item](#code): its field, `[key, value]` (`{ x = e }` is
-`(x -> ["x",x]) e`), where it binds one name. So `{ x = 1 }` is `["x", 1]`, as
-`do [x = 1]` is, `{ print 1; x = 5 }` is an error (a field is no action), a list
+as a [list item](#code): its fields, `[key, value]` each, the field itself where
+it binds one name (`{ x = e }` is `(x -> ["x",x]) e`). So `{ x = 1 }` is
+`["x", 1]`, as `do [x = 1]` is, `{ [a,b] = [1,2] }` is `[["a", 1], ["b", 2]]`
+(the record `[a = 1, b = 2]`), `{ _ = e }` is `[]`, `{ print 1; x = 5 }` is an
+error (a field is no action), a list
 block so ending holds each field, and one ending in `x <- m` yields what `m`
 yields (`{ y <- return 5 }` is `return 5`'s 5). A block of bindings stays an
 ordinary value:

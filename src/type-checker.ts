@@ -1064,6 +1064,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         return xs.length ? { length: xs.length } : {};
     }
     function pair(key: Ty, value: Ty): Ty { return { k: "list", element: union([key, value]), items: [key, value], length: constant(2n) }; }
+    // A binding's value (see Interpreter.boundValue): its fields, [key, value]
+    // each, the field itself for one name.
+    function fieldsType(fields: [string, Ty][]): Ty {
+        const each = fields.map(([, type]) => pair(atom("String"), type));
+        return each.length === 1 ? each[0] : { k: "list", element: each.length ? union(each) : variable(), items: each, length: constant(BigInt(each.length)) };
+    }
     // The value type of an association list's pairs (List [String,v]), if it is one.
     function pairValue(t: Extract<Ty, { k: "list" }>): Ty | undefined {
         const element = resolve(t.element), items = t.items?.map(resolve);
@@ -2512,9 +2518,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 : item.expr.t === "stmDef" ? [item.expr.name] : [];
             const binds = names.length ? new Map(names.flatMap(name => { const entry = here.get(name); return entry ? [[name, entry] as const] : []; })) : undefined;
             for (const [name, entry] of binds ?? []) { before.set(name, entry); changed.add(name); }
-            // (A field is its [key, value] pair, as a record's is.)
-            const field = binds?.size === 1 && (item.expr.t === "stmDef" || item.expr.t === "patDef" && !item.expr.eager) ? [...binds][0] : undefined;
-            if (field) type = pair(atom("String"), field[1].type);
+            // (A binding is its fields, a field [key, value] for each name, the
+            // field itself for one, as a record's are: see fieldsType.)
+            if (item.expr.t === "stmDef" || item.expr.t === "patDef" && !item.expr.eager) type = fieldsType([...binds ?? []].filter(([name]) => name !== "_").map(([name, entry]) => [name, entry.type]));
             return { ...item, type, binds, open: open.size ? open : undefined };
         });
         const types = out.map(item => item.type ?? variable());
@@ -5610,16 +5616,15 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 } finally { doBlocks.pop(); }
                 for (const [s, type] of discards) discarded(s, type, block.monad);
                 // A binding last is the block's value, as do's last item (a
-                // block is do of its statements): the field, [key, value], of
-                // the one name it binds, else what it binds from; x <- m's is m.
+                // block is do of its statements): its fields (see fieldsType);
+                // x <- m's is m.
                 const last = e.stmts[e.stmts.length - 1], unit = list(variable(), constant(0n));
                 const endsInBinding = !!last && (last.t === "patDef" && !last.eager || last.t === "stmDef" || last.t === "typeDef");
                 if (endsInBinding) {
-                    const names = last.t === "stmDef" ? [last.name] : last.t === "patDef" ? patternNames(last.pattern) : [];
+                    const names = last.t === "stmDef" ? [last.name].filter(name => name !== "_") : last.t === "patDef" ? patternNames(last.pattern) : [];
                     const taken = last.t === "stmDef" && /^[A-Z]/.test(last.name) && last.clauses[0].params.length ? last.clauses[0].params.flatMap(patternNames) : [];
-                    const one = taken.length === 1 && child.get(taken[0]) ? taken : names;
-                    const entry = one.length === 1 ? child.get(one[0]) : undefined;
-                    result = entry ? pair(atom("String"), entry.type) : last.t === "patDef" ? result : unit;
+                    const bound = (taken.length && taken.every(name => child.get(name)) ? taken : names).filter(name => child.get(name));
+                    result = last.t === "typeDef" ? unit : fieldsType(bound.map(name => [name, child.get(name)!.type]));
                 }
                 // (An IO block's x <- m last gives what m gives, as do [x <- m] is m.)
                 if (last?.t === "patDef" && last.eager && (!block.monad || isIO(resolve(block.monad)))) result = io(result);
