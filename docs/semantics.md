@@ -1592,10 +1592,12 @@ between `,` and `->`, through the lambdas written in its body: `Lambda [x,y]
 [e]` is `x, y -> e`, which is `x -> y -> e`, and either gives `[x,y]` and
 `[e]` (`[x,y] -> e` is `Lambda [[x,y]] [e]`). So a pattern takes a function of
 so many parameters as a list pattern takes a list of so many items
-(`Lambda [p,q] b`, `Lambda (p :: _) b`), and a body not written as a lambda is
-a body: `x -> f x` is `Lambda [x] [f x]`, and `Lambda [x] [Lambda [y] [x]]`,
-whose body calls `Lambda`, acts as `x -> y -> x` without being it (as `x -> f
-x` is not `f`). A function given some of its arguments is what remains (`add 1`
+(`Lambda [p,q] b`, `Lambda (p :: _) b`). `->` is `Lambda`'s sugar, so a lambda
+written either way is the same code, compared and taken apart alike:
+`Lambda [x] [Lambda [y] [x]]` is `x -> y -> x` (`==`, and `[x,y]` and `[x]`
+taken apart), with `Lambda` what it means where written, as a written list is
+`::` where it is written. A body not written as a lambda is a body: `x -> f x`
+is `Lambda [x] [f x]`, not `f`. A function given some of its arguments is what remains (`add 1`
 for `add x y = x + y` is `Lambda [y] [x + y]`, `x` being 1). A function of
 several clauses, one guarded after its last pattern, and a builtin match
 nothing yet ([plan](lambda-plan.md)). Building what `Lambda` took apart gives

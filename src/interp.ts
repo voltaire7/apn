@@ -73,15 +73,8 @@ const stackOverflow = () => new APNError("runtime", "call stack overflow", {
     hint: "unbounded strict recursion? Use a lazy cons tail to produce lists incrementally.",
 });
 // The values application calls; any other applies as get gives it.
-// A clause of several parameters as the clause of its first, giving a lambda
-// of the rest (x, y -> e is x -> y -> e), the guard the inner lambda's.
-function curried(c: DefClause): DefClause {
-    if (c.params.length < 2) return c;
-    const [first, ...rest] = c.params, guard = c.guard;
-    const body: Expr = !guard && rest.every(p => p.p === "var") ? { t: "lambda", params: rest.map(p => (p as { name: string }).name), body: c.body }
-        : { t: "patternLambda", params: rest, body: c.body, ...guard ? { guard } : {} };
-    return { params: [first], body, ...c.env ? { env: c.env } : {} };
-}
+// A lambda as written: its patterns, the guard after them, its body.
+type Lambda = { params: Pattern[]; body: Expr; guard?: Expr };
 // A function as written: its clauses, where its names are bound, and the
 // arguments given it so far.
 type WrittenFunction = { clauses: DefClause[]; env: Env; applied: Value[] };
@@ -2559,14 +2552,39 @@ export class Interpreter {
         return x.clauses.every(c => y.clauses.some(d => this.sameClause(c, c.env ?? x.env, d, d.env ?? y.env)));
     }
     // Two clauses written alike: parameters renamed alike, guard and body the
-    // same code, each read as one parameter (x, y -> e is x -> y -> e).
+    // same code, each read through the lambdas its body is (x, y -> e is
+    // x -> y -> e).
     private sameClause(c: DefClause, ea: Env, d: DefClause, eb: Env): boolean {
-        c = curried(c); d = curried(d);
+        return this.sameLambda(this.flatLambda(c, ea), ea, this.flatLambda(d, eb), eb, new Map());
+    }
+    private sameLambda(c: Lambda, ea: Env, d: Lambda, eb: Env, outer: Map<string, string>): boolean {
         if (c.params.length !== d.params.length) return false;
-        const names = new Map<string, string>();
+        const names = new Map(outer);
         c.params.forEach((p, n) => this.renamed(p, d.params[n], names));
         return c.params.every((p, n) => this.sameCode(p, d.params[n], names, ea, eb))
             && this.sameCode(c.guard, d.guard, names, ea, eb) && this.sameCode(c.body, d.body, names, ea, eb);
+    }
+    // A lambda written as code: p -> e, or Lambda [p] [e] where Lambda is the
+    // prelude's, -> being its sugar (as a written list is the prelude's ::).
+    private asLambda(e: Expr, env: Env): Lambda | undefined {
+        if (!e || typeof e !== "object") return undefined;
+        while (e.t === "block" && e.stmts.length === 1) e = e.stmts[0];
+        if (e.t === "lambda") return { params: e.params.map((name): Pattern => ({ p: "var", name })), body: e.body };
+        if (e.t === "patternLambda") return { params: e.params, body: e.body, ...e.guard ? { guard: e.guard } : {} };
+        if (e.t !== "app" || e.a.t !== "list" || e.a.v.length !== 1 || e.f.t !== "app" || e.f.a.t !== "list" || !e.f.a.v.length || e.f.f.t !== "var") return undefined;
+        const bound = env.get(e.f.f.name), lambda = this.preludeBindings.get("Lambda");
+        return bound && lambda && this.reference(bound) === this.reference(lambda) ? this.asLambda(this.lambdaExpr(e.f.a.v, e.a.v[0]), env) : undefined;
+    }
+    // A lambda's parameters through the lambdas its body is, up to a guard,
+    // which ends them: x, y -> e, x -> y -> e and Lambda [x] [Lambda [y] [e]]
+    // are each [x, y] and e.
+    private flatLambda({ params, body, guard }: Lambda, env: Env): Lambda {
+        params = [...params];
+        for (let inner = guard ? undefined : this.asLambda(body, env); inner; inner = guard ? undefined : this.asLambda(body, env)) {
+            params.push(...inner.params);
+            ({ body, guard } = inner);
+        }
+        return { params, body, ...guard ? { guard } : {} };
     }
     // A definition taking nothing gives its value (l = Lambda [x] [x] is a
     // function), as a record's field shows it; one whose call runs statements
@@ -2595,6 +2613,9 @@ export class Interpreter {
         if (Array.isArray(a) || Array.isArray(b)) {
             return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => this.sameCode(x, b[i], names, envA, envB));
         }
+        // (A lambda, however written, as its parameters and body.)
+        const lx = this.asLambda(a as Expr, envA), ly = this.asLambda(b as Expr, envB);
+        if (lx || ly) return !!lx && !!ly && this.sameLambda(this.flatLambda(lx, envA), envA, this.flatLambda(ly, envB), envB, names);
         const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
         const name = (p: string, q: string): boolean => {
             if (names.has(p)) return names.get(p) === q;
@@ -2606,18 +2627,6 @@ export class Interpreter {
         if (x.t === "var" && y.t === "var" || x.p === "var" && y.p === "var") return name(x.name as string, y.name as string);
         if ((x.t === "binop" || x.t === "unop") && x.t === y.t && !name(x.op as string, y.op as string)) return false;
         let scope = names;
-        const bind = (pairs: [string, string][]) => { scope = new Map(scope); for (const [p, q] of pairs) scope.set(p, q); };
-        if (x.t === "lambda" && y.t === "lambda") {
-            const p = x.params as string[], q = y.params as string[];
-            if (p.length !== q.length) return false;
-            bind(p.map((n, i) => [n, q[i]]));
-        }
-        if (x.t === "patternLambda" && y.t === "patternLambda") {
-            const p = x.params as Pattern[], q = y.params as Pattern[];
-            if (p.length !== q.length) return false;
-            scope = new Map(scope);
-            p.forEach((pattern, i) => this.renamed(pattern, q[i], scope));
-        }
         if (x.t === "block" && y.t === "block") {
             // (A block's names are bound for all of it.)
             const p = x.stmts as Expr[], q = y.stmts as Expr[];
@@ -4837,15 +4846,8 @@ export class Interpreter {
     }
     // A clause's patterns, through the lambdas written in its body, and that
     // body, each as code in env.
-    private clauseParts(params: Pattern[], body: Expr, guard: Expr | undefined, env: Env): [Value, Value] | undefined {
-        params = [...params];
-        for (let inner = body; !guard; ) {
-            while (inner.t === "block" && inner.stmts.length === 1) inner = inner.stmts[0];
-            if (inner.t === "lambda") params.push(...inner.params.map((name): Pattern => ({ p: "var", name })));
-            else if (inner.t === "patternLambda") { params.push(...inner.params); guard = inner.guard; }
-            else break;
-            body = inner = inner.body;
-        }
+    private clauseParts(written: Pattern[], expr: Expr, last: Expr | undefined, env: Env): [Value, Value] | undefined {
+        const { params, body, guard } = this.flatLambda({ params: written, body: expr, ...last ? { guard: last } : {} }, env);
         if (!params.length || guard) return undefined;
         const [list] = this.readSource(`[${params.map(p => wholePatternSource(p)).join(", ")}]`, "<Lambda>");
         const items = (list as Extract<Expr, { t: "list" }>).v, code = (exprs: Expr[]) => mkList(exprs.map(expr => this.writtenAs(mkThunk(expr, env), { expr, env })));

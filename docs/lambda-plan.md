@@ -50,9 +50,11 @@ takes one function per constructor; docs/lambda.md"), all checks green.
   patterns are parameters (`Lambda [x,y] [e]` is `x, y -> e`); taken apart,
   a function gives all its parameters, through the lambdas written in its
   body (`x -> y -> e` gives `[x,y]` and `[e]`), so a list pattern counts them
-  and no rule of the interpreter's own is needed; `Lambda [x] [Lambda [y] [x]]`
-  acts as `x -> y -> x` but its body calls `Lambda`, so it is not `==` to
-  it (as `x -> f x` is not `f`); a definition
+  and no rule of the interpreter's own is needed; `->` is `Lambda`'s sugar, so
+  code compares and takes apart as that expansion (`asLambda`, `flatLambda`,
+  one reader for `==` and the matcher): `Lambda [x] [Lambda [y] [x]] ==
+  x -> y -> x`, with `Lambda` what it means where written, as a written list
+  is `::` there (`preludeCons`); a definition
   given some arguments is what remains. `Takes`, `Gives` and `intrinsics.inputOf` are
   gone (each gave back the whole value, so took nothing apart). Along the way:
   functions compare by clauses whatever their storage (a definition against a
