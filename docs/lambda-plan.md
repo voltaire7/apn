@@ -92,7 +92,7 @@ f = (0 -> "zero") | (n -> "many")
 (0 -> "zero") <= f                  # True: f has that clause
 f & (0 -> "zero")                   # 0 -> "zero"
 ((n -> "many") | (0 -> "zero")) == f    # True: clause order is not part of it
-Positive <= Int                     # True by the rule; False today (see step 3)
+Positive <= Int                     # False: a refinement is a type of its own (step 3)
 (Some 1 -> 1) <= ((Some x -> x) | (None -> 0))   # False: bodies differ (1, x)
 ```
 
@@ -105,29 +105,47 @@ Run the whole workflow (AGENTS.md) after each step and commit it on its own.
 Deno may be missing in a fresh container: install Deno 2.8 or newer and put
 it on `PATH` before `./apn` or `deno test`.
 
-### 3. Types: state the same rule
+### 3. Refinements: every refinement is a type its values carry
 
-Blocked on a decision by the user. Today refinements follow two rules
-(`docs/semantics.md`, "Refinement types"): a named refinement of a scalar is
-a type of its own, its values carrying its name, so `Positive <= Int` and
-`Int & Positive == Positive` are `False` (as `Int32 <= Int` is); a refinement
-of a list type is a subset of its base (`Ordered <= [Int,Int]` is `True`).
-The pattern rule makes both subsets. Ask which one stays; the fixed-width
-types (`Int32`, `UInt8`) depend on the first.
+Decided by the user: rule B everywhere. A refinement's point is an invariant
+that travels with the value: every operation keeps it or fails, as `Int32`
+does. "Check once and forget" (today's list refinements) is what a guard
+already does (`f (xs : [Int,Int]) | ordered xs = ...`), so nothing is lost.
 
-Then, mostly docs: in `docs/semantics.md` ("values are sets" and "type
-descriptions"), say that a type is the set of its patterns and that `|`,
-`&`, `<=` and `==` on types are the function rule with no bodies. The run's
-containment code (the `type` kind in `subset`, union and intersection) is the
-faster way to compute it and stays. Add tests that pin the correspondence on
-examples: `Option a` against `Some a`'s pattern, `Positive <= Int`,
-`Int | String == String | Int`. If a case disagrees with the rule, report it
-to the user before changing behavior.
+Today (`docs/semantics.md`, "Refinement types"): a named refinement of a
+scalar is a named subtype (`Positive <= Int` is `False`, values carry the
+name); any other refinement is a subset (`Ordered <= [Int,Int]` is `True`,
+`typeOf ([1,2] : Ordered)` is `[Int,Int]`, `isType Ordered [1,2]` is `True`).
+Wanted, for `Ordered = ([a,b] : [Int,Int]) | a <= b`:
 
-Open question for the user before going further: whether a constructor used
-as a pattern set (`Some <= Option`, `Some | None == Option`) should hold.
-Today `Some` is a function (`a -> Some a`), so `Some <= Option` compares a
-function with a type, the mixed case above.
+```apn
+xs : Ordered = [1,2]
+typeOf xs               # Ordered
+isType Ordered [1,2]    # False: a plain list until ascribed
+Ordered <= [Int,Int]    # False, as Positive <= Int
+xs 0                    # 1: read as its base is
+f [a,b] = a + b
+f xs                    # 3: patterns take it as its base
+xs + [5,0]              # error: [6,2] is not Ordered (results checked again)
+```
+
+Where: `Interpreter.namedValue` (`src/interp.ts`) makes a named refinement a
+named subtype only when `scalarRefinement(value)` holds; dropping that
+condition makes the run carry the name, and the existing named-subtype paths
+(`builtinGet` reads a subtype's value as its base's) take over. The checker
+then types such a value as `Dynamic` ("Dynamic requires an explicit
+conversion to Vect 2 (a | b)" for `f xs`): it needs named subtypes whose base
+is a list or record, as it has them for scalars (search `base` on variant
+types in `src/type-checker.ts`). Also: which operations keep the name. For
+numbers it is arithmetic with itself or a plain value (`Money 1 + 1.0` is a
+`Money`); the same for lists would be the operators (`+`, `++`), with
+prelude functions defined by patterns (`tail`, `map`) giving plain lists.
+Ask the user if that split is wanted before building it.
+
+Then update "Refinement types" in `docs/semantics.md` (drop the "Any other
+refinement" paragraph's subset rule), the tests that pin it (search
+`Ordered <=`, `isType Ordered`), and state the type rule of "The model"
+above for types.
 
 ### 4. `Takes` and `Gives`: building is taking apart backwards
 
@@ -182,7 +200,6 @@ Each changes meaning somewhere, so each needs the user's yes before code.
 | Applying a list, string or record indexes it (`xs 0`, `r "x"`); applying data is Scott elimination | one of them | lists are `Cons`/`Nil` data, so Scott would make `xs c n` the match; indexing is the convenient one. The user's call |
 | Typed patterns decide by the type the checker inferred (`(xs : List Int)` matches `[1,2.5]`), and clauses with equivalent patterns and different result types overload on the result | the checker picks the clause and passes it explicitly (as Haskell's type classes do) | the run stops depending on inference; large |
 | `x : T` is membership, plus a declared conversion (`to` clauses) | membership only, conversions by name | changes `(1 : Float)` and the fixed-width types; ask |
-| Named refinements of scalars are types of their own (`Positive <= Int` is `False`); refinements of list types are subsets (`Ordered <= [Int,Int]` is `True`) | one of the two | step 3; `Int32` and the fixed-width types are the first kind |
 | `Mutable` and `Pointer` take values where other types take types (`CONSTRUCTING_TYPES`) | constructors of their own | small |
 | Record access and update are parser nodes, not `{ [..] = v; e }` | the expansion | needs names known before the run (see core.md, Records) |
 | The interpreter and the checker each implement every surface form | one core both read | step 5 |
