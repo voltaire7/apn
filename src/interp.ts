@@ -270,7 +270,7 @@ export class Interpreter {
         if (value.kind === "type" && OWN_SCALAR_TYPES.has(value.name) && !value.family && !value.alias && !value.arguments?.length && !value.variable) {
             return { kind: "type", name, family: { name, base: value } };
         }
-        if (value.kind === "type" && value.refine && this.scalarRefinement(value)) {
+        if (value.kind === "type" && value.refine) {
             return { kind: "type", name, family: { name, base: { ...value, name } } };
         }
         return this.remembered(name, [], value);

@@ -32,6 +32,12 @@ takes one function per constructor; docs/lambda.md"), all checks green.
   program's `get` clause naming the constructor takes it (`namesConstructor`;
   the checker's `getTags`). A partly applied value shows as itself
   (`True 1`); two such are not `==` (a builtin carrying its own code).
+- Every named refinement is a named subtype its values carry, lists too
+  (`xs : Ordered = [1,2]`: `typeOf xs` is `Ordered`, `Ordered <= [Int,Int]`
+  is `False`); arithmetic keeps the name and checks each result, other
+  functions give plain values; an unnamed refinement stays a set. (Run:
+  `namedValue`; checker: `namedSubtype`, `asType` for a list of types,
+  `monadicType` falling back to the base's instances.)
 - A function's set is its clauses, in no order: `f <= g` when every clause
   of `f` is one of `g`'s written alike, `f & g` the clauses both have, `==`
   both ways round (`clausesWithin`, `sameClause`, `sharedClauses` in
@@ -92,7 +98,7 @@ f = (0 -> "zero") | (n -> "many")
 (0 -> "zero") <= f                  # True: f has that clause
 f & (0 -> "zero")                   # 0 -> "zero"
 ((n -> "many") | (0 -> "zero")) == f    # True: clause order is not part of it
-Positive <= Int                     # False: a refinement is a type of its own (step 3)
+Positive <= Int                     # False: a named refinement is a type of its own
 (Some 1 -> 1) <= ((Some x -> x) | (None -> 0))   # False: bodies differ (1, x)
 ```
 
@@ -104,48 +110,6 @@ contrived programs reach it (KISS in AGENTS.md).
 Run the whole workflow (AGENTS.md) after each step and commit it on its own.
 Deno may be missing in a fresh container: install Deno 2.8 or newer and put
 it on `PATH` before `./apn` or `deno test`.
-
-### 3. Refinements: every refinement is a type its values carry
-
-Decided by the user: rule B everywhere. A refinement's point is an invariant
-that travels with the value: every operation keeps it or fails, as `Int32`
-does. "Check once and forget" (today's list refinements) is what a guard
-already does (`f (xs : [Int,Int]) | ordered xs = ...`), so nothing is lost.
-
-Today (`docs/semantics.md`, "Refinement types"): a named refinement of a
-scalar is a named subtype (`Positive <= Int` is `False`, values carry the
-name); any other refinement is a subset (`Ordered <= [Int,Int]` is `True`,
-`typeOf ([1,2] : Ordered)` is `[Int,Int]`, `isType Ordered [1,2]` is `True`).
-Wanted, for `Ordered = ([a,b] : [Int,Int]) | a <= b`:
-
-```apn
-xs : Ordered = [1,2]
-typeOf xs               # Ordered
-isType Ordered [1,2]    # False: a plain list until ascribed
-Ordered <= [Int,Int]    # False, as Positive <= Int
-xs 0                    # 1: read as its base is
-f [a,b] = a + b
-f xs                    # 3: patterns take it as its base
-xs + [5,0]              # error: [6,2] is not Ordered (results checked again)
-```
-
-Where: `Interpreter.namedValue` (`src/interp.ts`) makes a named refinement a
-named subtype only when `scalarRefinement(value)` holds; dropping that
-condition makes the run carry the name, and the existing named-subtype paths
-(`builtinGet` reads a subtype's value as its base's) take over. The checker
-then types such a value as `Dynamic` ("Dynamic requires an explicit
-conversion to Vect 2 (a | b)" for `f xs`): it needs named subtypes whose base
-is a list or record, as it has them for scalars (search `base` on variant
-types in `src/type-checker.ts`). Also: which operations keep the name. For
-numbers it is arithmetic with itself or a plain value (`Money 1 + 1.0` is a
-`Money`); the same for lists would be the operators (`+`, `++`), with
-prelude functions defined by patterns (`tail`, `map`) giving plain lists.
-Ask the user if that split is wanted before building it.
-
-Then update "Refinement types" in `docs/semantics.md` (drop the "Any other
-refinement" paragraph's subset rule), the tests that pin it (search
-`Ordered <=`, `isType Ordered`), and state the type rule of "The model"
-above for types.
 
 ### 4. `Takes` and `Gives`: building is taking apart backwards
 

@@ -1686,7 +1686,9 @@ for (const [source, output] of [
     [POSITIVE + 'typeOf (3 : Positive)', 'Positive'],
     [POSITIVE + 'Small = (n : Positive) | n < 10\n[typeOf (3 : Small), typeOf ((3 : Positive) : Small)]', '[Small,Small]'],
     ['Bounded lo hi = (n : Int) | lo <= n && n <= hi\nx = 5 : Bounded 1 10\nx', '5'],
-    ['Ordered = ([a,b] : [Int,Int]) | a <= b\n[isType Ordered [1,2], isType Ordered [2,1]]', '[True,False]'],
+    // A list's named refinement is a named subtype too, as a scalar's is.
+    ['Ordered = ([a,b] : [Int,Int]) | a <= b\nxs : Ordered = [1,2]\n[isType Ordered xs, isType Ordered [1,2], Ordered <= [Int,Int]]', '[True,False,False]'],
+    ['Ordered = ([a,b] : [Int,Int]) | a <= b\nxs : Ordered = [1,2]\nf [a,b] = a + b\n[typeOf xs, typeOf (xs + [1,1]), typeOf (tail xs), xs 0, f xs]', '[Ordered, Ordered, [Int], 1, 3]'],
     [POSITIVE + 'PosOrText = (Positive | String)\n[isType PosOrText "a", isType PosOrText (4 : Positive), isType PosOrText 4]', '[True,True,False]'],
     // A refinement of a scalar named by a capitalized name keeps its name, as
     // Int32 does: through arithmetic, its condition checked on each result,

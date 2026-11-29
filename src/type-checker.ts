@@ -1342,6 +1342,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             const input = monadHeld(other) ?? variable();
             return pendingTy(application(value, { type: input }, at));
         }
+        // A named subtype with no instance of its own is its base's monad
+        // (map over an Ordered list maps a list), as at runtime.
+        if (container.k === "variant" && container.base && !instanceFor(op === "map" ? "map" : ">>=", op === "map" ? [other, container] : [container])) {
+            const base = resolve(container.base);
+            return op === "map" ? monadicType(op, a, base) : monadicType(op, base, b);
+        }
         // A variant monad: through its instances (map and <*> derive from >>=).
         if (container.k === "variant" && !isIO(container)) {
             const method = op === "map" ? "map" : op === "ap" ? "<*>" : ">>=";
@@ -2318,7 +2324,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // subtype of it, its base, which ends in a scalar.
         let scalar = base;
         if (type.k === "type" && type.refined) while (scalar?.k === "variant" && scalar.base) scalar = resolve(scalar.base);
-        if (scalar?.k !== "atom" || !OWN_SCALAR_TYPES.has(scalar.name)) return undefined;
+        // (Any refinement is one: a name for another type is an alias.)
+        if (!(type.k === "type" && type.refined) && (scalar?.k !== "atom" || !OWN_SCALAR_TYPES.has(scalar.name))) return undefined;
         const refined = type.k === "type" && type.refined ? { refined: { ...type.refined, name } } : {};
         return { k: "type", value: { k: "variant", name, args: [], base }, ...refined };
     }
@@ -3800,6 +3807,15 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const c = resolve(t);
         return c.k === "list" && (c.items?.length === 0 || !!c.length && !c.length.terms.size && c.length.constant === 0n);
     }
+    // A type value as the type it is: a written list of types is one ([Int] |
+    // [Int,Int], ([a,b] : [Int,Int]) | a <= b).
+    function asType(x: Ty): Ty | undefined {
+        const r = resolve(x);
+        if (r.k === "type") return r.value;
+        if (r.k !== "list" || !r.items) return sharedType(r);
+        const items = r.items.map(asType);
+        return items.every(Boolean) ? { k: "list", element: items.length ? union(items as Ty[]) : variable(), items: items as Ty[], length: constant(BigInt(items.length)) } : undefined;
+    }
     // A named subtype's type, or String: what gives a value its name.
     function namedType(t: Ty): boolean { return isString(t) || t.k === "variant" && !!t.base; }
     // Whether two types are one type written twice (List a and List a, one a).
@@ -3853,13 +3869,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // The union of the types listed (a | b is intrinsics.union [a,b]); a
             // written list of types is one ([Int] | [Int,Int]).
             if (f.name === "union" || f.name === "intersection") {
-                const asType = (x: Ty): Ty | undefined => {
-                    const r = resolve(x);
-                    if (r.k === "type") return r.value;
-                    if (r.k !== "list" || !r.items) return sharedType(r);
-                    const items = r.items.map(asType);
-                    return items.every(Boolean) ? { k: "list", element: items.length ? union(items as Ty[]) : variable(), items: items as Ty[], length: constant(BigInt(items.length)) } : undefined;
-                };
                 const list = resolve(args[0]), types = list.k === "list" ? list.items?.map(asType) : undefined;
                 // Of values read as sets (see Interpreter.setOf): one of them,
                 // or their common prefix, of their type; records the fields
@@ -3902,9 +3911,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // A refinement of T is T to the check; whether its condition holds
             // is decided when it runs.
             if (f.name === "refine") {
-                const base = resolve(args[0]);
+                const base = asType(args[0]);
                 runtimeChecks++;
-                return base.k === "type" ? { k: "type", value: base.value, refined: { fn: entries[1].fn } } : explicitDynamic;
+                return base ? { k: "type", value: base, refined: { fn: entries[1].fn } } : explicitDynamic;
             }
             // A tag whose owner or constructor is computed is decided when it runs.
             if (f.name === "tag") { runtimeChecks++; return explicitDynamic; }

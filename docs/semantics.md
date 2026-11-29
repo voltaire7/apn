@@ -2184,14 +2184,19 @@ f (x : Positive) = x                  # f -3 matches no clause
 typeOf ((3 : Positive) + 1)           # Positive
 ```
 
-A name for a refinement of a scalar type, defined without parameters,
-whatever its case, names a subtype, as `Count = Int` does
-([named types](type-and-resource-rules.md#distinct-types)), and the sized
-integers are exactly this (`Int32`, see [intrinsics](intrinsics.md)):
+A name for a refinement, defined without parameters, whatever its case,
+names a subtype, as `Count = Int` does
+([named types](type-and-resource-rules.md#distinct-types)): its values carry
+the name, so the condition holds wherever they go. The sized integers are
+exactly this (`Int32`, see [intrinsics](intrinsics.md)), and a list's is the
+same (`xs : Ordered = [1,2]` is an `Ordered`, read and taken apart as its
+`[Int,Int]`):
 `(3 : Positive)` is a `Positive` (`typeOf` says so), it keeps its name through
 arithmetic, each result tested against the condition (with
 `I32 = (n : Int) | -2147483648 <= n && n <= 2147483647`, `(2000000000 : I32) * 2`
-is an error, never a wrapped number), and `isType Positive 3` is `False` for
+is an error, never a wrapped number; `xs + [5,0]` is an error, `[6,2]` not
+being `Ordered`), while what else it is given to makes a value of its own
+(`tail xs`, `map f xs`, `xs ++ [3]` are plain lists), and `isType Positive 3` is `False` for
 the plain `3`, as `isType Int32 3` is. A typed pattern of it takes one of its
 values or a plain value its refinement holds (converted as the base's pattern
 converts it: `(c : Scalar)` takes `65` as `(c : UInt)` does), binding what
@@ -2211,11 +2216,11 @@ that value was computed: `wallis : Int -> Float` converts its body's exact
 product of fractions once, at the end, and `x = 123` stays an exact `Int`,
 received as `123.0` by `half (y : Float)` and halved to `123/2` elsewhere.
 
-Any other refinement (of a list type, `Ordered`, or one a type function gives,
-`Bounded 1 10`) is the set of its base's values for which the condition holds:
-`typeOf ([1,2] : Ordered)` is `[Int,Int]`, `isType Ordered [1,2]` is `True`,
-and it is within its base (`Ordered <= [Int,Int]`), while nothing is within it
-but itself and its own refinements (conditions are not compared). Ascription,
+A refinement with no name of its own (written in place, or the one a type
+function gives, `Bounded 1 10`) has no name for its values to carry: it is the
+set of its base's values for which the condition holds, `typeOf (5 : Bounded 1
+10)` is `Int`, and it is within its base, while nothing is within it but itself
+and its own refinements (conditions are not compared). Ascription,
 typed patterns, constructor fields and unions test the condition on every
 refinement; the static check decides it on values it knows (`f -3` above is a
 static error) and leaves the rest to the run.
