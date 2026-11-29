@@ -73,6 +73,9 @@ const stackOverflow = () => new APNError("runtime", "call stack overflow", {
     hint: "unbounded strict recursion? Use a lazy cons tail to produce lists incrementally.",
 });
 // The values application calls; any other applies as get gives it.
+// A function as written: its clauses, where its names are bound, and the
+// arguments given it so far.
+type WrittenFunction = { clauses: DefClause[]; env: Env; applied: Value[] };
 const CALLABLE_KINDS = new Set(["functionType", "contract", "mutable", "type", "closure", "native", "clauseFn"]);
 
 const STACK_LIMIT = 512; // below V8's own JS stack, so APN errors first
@@ -2533,21 +2536,27 @@ export class Interpreter {
                     && a.applied.length === b.applied.length && a.applied.every((x, i) => this.equals(x, b.applied[i]));
             }
             const x = this.writtenFunction(a), y = this.writtenFunction(b);
-            if (!x || !y || x.clauses.length !== y.clauses.length || x.applied.length !== y.applied.length) return false;
-            if (!x.applied.every((v, i) => this.equals(v, y.applied[i]))) return false;
-            return x.clauses.every((c, i) => {
-                const d = y.clauses[i], names = new Map<string, string>();
-                if (c.params.length !== d.params.length) return false;
-                c.params.forEach((p, n) => this.renamed(p, d.params[n], names));
-                const ea = c.env ?? x.env, eb = d.env ?? y.env;
-                return c.params.every((p, n) => this.sameCode(p, d.params[n], names, ea, eb))
-                    && this.sameCode(c.guard, d.guard, names, ea, eb) && this.sameCode(c.body, d.body, names, ea, eb);
-            });
+            return !!x && !!y && this.clausesWithin(x, y) && this.clausesWithin(y, x);
         } finally { pairs.delete(b); }
+    }
+    // Whether every clause of x is one of y's, written alike, both given equal
+    // arguments so far: x <= y for functions (their sets are their clauses, in
+    // no order).
+    private clausesWithin(x: WrittenFunction, y: WrittenFunction): boolean {
+        if (x.applied.length !== y.applied.length || !x.applied.every((v, i) => this.equals(v, y.applied[i]))) return false;
+        return x.clauses.every(c => y.clauses.some(d => this.sameClause(c, c.env ?? x.env, d, d.env ?? y.env)));
+    }
+    // Two clauses written alike: parameters renamed alike, guard and body the same code.
+    private sameClause(c: DefClause, ea: Env, d: DefClause, eb: Env): boolean {
+        if (c.params.length !== d.params.length) return false;
+        const names = new Map<string, string>();
+        c.params.forEach((p, n) => this.renamed(p, d.params[n], names));
+        return c.params.every((p, n) => this.sameCode(p, d.params[n], names, ea, eb))
+            && this.sameCode(c.guard, d.guard, names, ea, eb) && this.sameCode(c.body, d.body, names, ea, eb);
     }
     // A function as written: its clauses, where its names are bound, and the
     // arguments given it so far (a lambda is the one clause of its parameters).
-    private writtenFunction(f: Value): { clauses: DefClause[]; env: Env; applied: Value[] } | undefined {
+    private writtenFunction(f: Value): WrittenFunction | undefined {
         if (f.kind === "clauseFn") return { clauses: f.clauses, env: f.env, applied: f.applied };
         if (f.kind !== "closure" || !f.env || !(f.whole ?? f.params).length) return undefined;
         return { clauses: [{ params: (f.whole ?? f.params).map((name): Pattern => ({ p: "var", name })), body: f.body }], env: f.env, applied: f.applied ?? [] };
@@ -6683,8 +6692,8 @@ export class Interpreter {
         if (isNumeric(v) || v.kind === "bool" || v.kind === "char") return "ordered";
         if (v.kind === "string") return "sequence";
         if (v.kind === "hashmap") return "graph";
-        // A function is its (argument, result) pairs.
-        if (v.kind === "closure" && (v.whole ?? v.params).length || v.kind === "clauseFn") return "function";
+        // A function is its clauses (a builtin, itself).
+        if (v.kind === "closure" && (v.whole ?? v.params).length || v.kind === "clauseFn" || v.kind === "native") return "function";
         return undefined;
     }
     // Inside a | or & written where a type is expected (see typeOperators).
@@ -6696,9 +6705,8 @@ export class Interpreter {
     }
     private setKinds(a: Value, b: Value, op: string): "ordered" | "sequence" | "graph" | "function" {
         const x = this.setOf(a), y = this.setOf(b);
-        // (Functions only join: which pairs two functions share is not computable.)
-        const same = x === y && x !== "type" && x && (x !== "sequence" || (a.kind === "string") === (b.kind === "string")) && (x !== "function" || op === "|");
-        if (!same) throw new APNError("runtime", `${op === "<=" ? "cannot compare" : `cannot apply '${op}' to`} ${this.renderString(a)} and ${this.renderString(b)}`, { hint: `both are numbers, lists, strings, records${op === "|" ? ", functions" : ""} or types` });
+        const same = x === y && x !== "type" && x && (x !== "sequence" || (a.kind === "string") === (b.kind === "string"));
+        if (!same) throw new APNError("runtime", `${op === "<=" ? "cannot compare" : `cannot apply '${op}' to`} ${this.renderString(a)} and ${this.renderString(b)}`, { hint: "both are numbers, lists, strings, records, functions or types" });
         return x as "ordered" | "sequence" | "graph" | "function";
     }
     // An ordered value's place (False 0, True 1, a Char its code point).
@@ -6737,6 +6745,11 @@ export class Interpreter {
             if (x && y) return this.within(x, y);
         }
         const kind = this.setKinds(a, b, "<=");
+        if (kind === "function") {
+            const x = this.writtenFunction(a), y = this.writtenFunction(b);
+            // (A builtin's set is itself, as == reads it.)
+            return x && y ? this.clausesWithin(x, y) : this.sameFunction(a, b);
+        }
         if (kind === "ordered") return this.compare(this.rank(a), this.rank(b)) <= 0;
         if (a.kind === "string" && b.kind === "string") return b.v.startsWith(a.v);
         if (kind === "sequence") return this.prefixOf(a, b);
@@ -6760,6 +6773,7 @@ export class Interpreter {
         }
         return values.map(v => this.dataValue(v)).reduce((a, b) => {
             const kind = this.setKinds(a, b, "&");
+            if (kind === "function") return this.sharedClauses(a, b);
             if (kind === "ordered") return this.compare(this.rank(a), this.rank(b)) <= 0 ? a : b;
             if (a.kind === "string" && b.kind === "string") {
                 let n = 0;
@@ -6812,6 +6826,18 @@ export class Interpreter {
         if (a.kind === "record" && b.kind === "record") return { kind: "record", v: [...a.v, ...b.v.filter(([key]) => !a.v.some(([k]) => k === key))] };
         if (a.kind === "hashmap" && b.kind === "hashmap") return { kind: "hashmap", entries: new Map([...b.entries, ...a.entries]) };
         throw new APNError("runtime", `cannot apply '|' to ${this.renderString(a)} and ${this.renderString(b)}`);
+    }
+    // f & g: the clauses both have, as one function (a builtin's set is itself).
+    private sharedClauses(a: Value, b: Value): Value {
+        const x = this.writtenFunction(a), y = this.writtenFunction(b);
+        if (x && y && (x.applied.length || y.applied.length)) throw new APNError("runtime", "'&' takes functions given no arguments yet");
+        if (!x || !y) {
+            if (this.sameFunction(a, b)) return a;
+            throw new APNError("runtime", `(${this.renderString(a)}) & (${this.renderString(b)}) share no clause`);
+        }
+        const clauses = x.clauses.filter(c => y.clauses.some(d => this.sameClause(c, c.env ?? x.env, d, d.env ?? y.env))).map(c => ({ ...c, env: c.env ?? x.env }));
+        if (!clauses.length) throw new APNError("runtime", `(${this.renderString(a)}) & (${this.renderString(b)}) share no clause`);
+        return { kind: "clauseFn", name: "<lambda>", clauses, arity: clauses[0].params.length, env: x.env, applied: [] };
     }
     // f | g: the function taking what either takes, the more specific pattern
     // first where both do, as a definition's clauses are tried; so

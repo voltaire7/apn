@@ -62,10 +62,25 @@ for (const source of [option + 'Some 1 (y -> y ++ "a") 0', "Grid (cells : List I
     });
 }
 
-// Only functions join with |, and only written as clauses taking as many arguments.
+// A function's set is its clauses, in no order: |, &, <= and == read them.
+for (const [source, expected] of [
+    ['f = (0 -> "zero") | (n -> "many")\nz = 0 -> "zero"\n[z <= f, f <= z, (f & z) 0]', '[True, False, "zero"]'],
+    ["[(+) <= (+), (+) <= (-)]", "[True,False]"],
+    ['f = (0 -> "zero") | (n -> "many")\nf == ((n -> "many") | (0 -> "zero"))', "True"],
+    ["[(+ 1) <= x -> x + 1, (0 -> 0) <= x -> x]", "[True,False]"],
+    [option + "(Some 1 -> 1) <= ((Some x -> x) | (None -> 0))", "False"],
+] as const) {
+    Deno.test(`function sets: ${source.replaceAll("\n", "; ")}`, () => {
+        for (const checked of [true, false]) {
+            const got = result(source, checked);
+            if (got !== expected) throw new Error(`${checked ? "checked" : "unchecked"}: ${got}`);
+        }
+    });
+}
+
+// Only functions written as clauses join, taking as many arguments, and & needs a clause in common.
 for (const [source, message] of [
-    ["f = x -> x\nf & f", "cannot apply '&'"],
-    ["f = x -> x\nf <= f", "cannot compare"],
+    ["f = x -> x\ng = y -> 1\nf & g", "share no clause"],
     ["((x -> x) | (x, y -> x)) 1", "as many arguments"],
 ] as const) {
     Deno.test(`lambdas reject: ${source.replaceAll("\n", "; ")}`, () => {

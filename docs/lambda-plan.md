@@ -26,8 +26,11 @@ takes one function per constructor; docs/lambda.md"), all checks green.
   reached from `builtinGet`; checker: `casesType`, reading the constructors
   from the `constructors` closure stored on the declared variant type in
   `declare` (so imported types work).
-- `<=` and `&` on functions are a runtime error ("cannot compare",
-  "cannot apply '&'"), for now.
+- A function's set is its clauses, in no order: `f <= g` when every clause
+  of `f` is one of `g`'s written alike, `f & g` the clauses both have, `==`
+  both ways round (`clausesWithin`, `sameClause`, `sharedClauses` in
+  `src/interp.ts`); a builtin's set is itself. A more general clause does
+  not cover a specific one yet (`(0 -> 0) <= x -> x` is `False`).
 - `docs/lambda.md` translates the syntax to lambdas, combinators included, and
   names what the host supplies; `tests/lambda-test.ts` runs each translation
   beside its form.
@@ -96,37 +99,6 @@ Run the whole workflow (AGENTS.md) after each step and commit it on its own.
 Deno may be missing in a fresh container: install Deno 2.8 or newer and put
 it on `PATH` before `./apn` or `deno test`.
 
-### 2. Functions: `<=`, `&`, and order-free `==`, by clauses
-
-In `src/interp.ts`:
-
-1. Split `sameFunction` into a clause comparison `sameClause(c, ec, d, ed)`
-   (params renamed alike, guard and body by `sameCode`; what the loop body
-   does today) and use it from:
-   - `clausesWithin(x, y)`: every clause of `x` has one in `y` it equals
-     (first version: written alike, no generalization; see below).
-   - `sameFunction(a, b)`: `clausesWithin(x, y) && clausesWithin(y, x)`,
-     plus the existing native and applied-argument checks. Today it compares
-     clause `i` with clause `i`, so `(0 -> a) | (n -> b)` and
-     `(n -> b) | (0 -> a)` are wrongly unequal.
-2. In `setKinds`, allow `"function"` for `<=` and `&` again (today only `|`).
-3. In `subset` (`<=`): `function` gives `clausesWithin`. In
-   `intersection` (`&`): a clauseFn of the clauses of `a` that
-   `b` has; no common clause is an error saying so (a function of no
-   clauses has no value to be).
-4. Coverage with a more general clause (`(0 -> 0) <= (x -> x)`) needs the
-   body compared under the substitution; leave it out of the first version
-   and say so in the docs.
-
-In `src/type-checker.ts`: `<=` and `&` on two `fn`/`overload` types give
-`Bool` and the left type; find where `<=` on types is typed and add the case.
-
-Docs: the "values are sets" table row for functions becomes "its clauses",
-with `<=` and `&` filled in, in `docs/semantics.md`; the `|` paragraph there
-already describes the join. Tests: extend `tests/lambda-test.ts` (the
-"lambdas reject" cases for `&` and `<=` become examples) and add the examples
-above to `tests/semantics-test.ts`.
-
 ### 3. Types: state the same rule
 
 Mostly docs: in `docs/semantics.md` ("values are sets" and "type
@@ -182,7 +154,6 @@ Each changes meaning somewhere, so each needs the user's yes before code.
 | --- | --- | --- |
 | A Bool picks between two values by its own `get` clauses (`lib/prelude.apn`, `get True a = _ -> a`) | `Bool = True \| False` declared, and the Scott rule (a value takes one function per constructor) | deletes the clauses and the checker's Bool case in `application` |
 | Applying a list, string or record indexes it (`xs 0`, `r "x"`); applying data is Scott elimination | one of them | lists are `Cons`/`Nil` data, so Scott would make `xs c n` the match; indexing is the convenient one. The user's call |
-| `==` on functions compares clauses in order | order-free, `a <= b && b <= a` | step 2; a bug |
 | Typed patterns decide by the type the checker inferred (`(xs : List Int)` matches `[1,2.5]`), and clauses with equivalent patterns and different result types overload on the result | the checker picks the clause and passes it explicitly (as Haskell's type classes do) | the run stops depending on inference; large |
 | `x : T` is membership, plus a declared conversion (`to` clauses) | membership only, conversions by name | changes `(1 : Float)` and the fixed-width types; ask |
 | `Mutable` and `Pointer` take values where other types take types (`CONSTRUCTING_TYPES`) | constructors of their own | small |

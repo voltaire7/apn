@@ -2088,7 +2088,7 @@ union (the prelude's `a | b = intrinsics.union [a,b]` and
 | A number (a `Char` its code point, `False` 0 and `True` 1) | the numbers below it (a cut) | order | the lesser | the greater |
 | A list or string | its (position, item) pairs | `a` is a prefix of `b` | the longest common prefix | the longer, one being a prefix of the other |
 | A record or `HashMap` | its (key, value) pairs | every field of `a` is in `b`, equal | the fields equal in both | both, agreeing on shared keys |
-| A function | its (argument, result) pairs | an error | an error | either's clauses, most specific first |
+| A function | its clauses | every clause of `a` is one of `b`'s | the clauses both have | either's clauses, most specific first |
 
 ```apn
 [1] <= [1,2]                    # True: a prefix
@@ -2112,9 +2112,9 @@ one too, statically or at runtime, whose hint compares the items, each with
 subset. `==` and `!=` take any two values: ones of different
 kinds are never equal (`1 == "a"`, `"" == []` and `[a = 1] == [1]` are
 `False`), and records are equal where their fields are, in any order. Two
-functions are equal when they take their arguments alike: the same clauses
-written alike, parameters renamed alike, each name used from outside equal on
-both sides, and the arguments given so far equal: `(+ 1) == x -> x + 1`, as
+functions are equal when they have the same clauses, in any order: written
+alike, parameters renamed alike, each name used from outside equal on both
+sides, and the arguments given so far equal: `(+ 1) == x -> x + 1`, as
 `f x = x + 1` is `f = x -> x + 1`, while `(+ 1) == (+ 2)` and
 `(x -> x + n) == x -> x + m` (for `n = 1`, `m = 2`) are `False`. A builtin is
 its name and arguments.
@@ -2132,7 +2132,11 @@ g 3                                 # "many"
 
 Both are functions written as clauses (lambdas or definitions) given no
 arguments yet and taking as many, or `|` is an error. The checker types the
-result as the choice of both, as it types a definition's clauses.
+result as the choice of both, as it types a definition's clauses. `<=` and
+`&` read the same clauses: `z <= g` for `z = 0 -> "zero"` is `True`, and
+`g & z` is `z`. A clause counts only written alike, so `(0 -> 0) <= x -> x`
+is `False`, though `x -> x` gives 0 for 0 too; functions with no clause in
+common have no `&`, an error.
 
 A list or record is a value, whatever it holds: `[Int] <= [Int,Int]` is `True`
 (a prefix) and `[Int] | [Int,Int]` is `[Int,Int]`. It is read as a type where a

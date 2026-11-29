@@ -1617,6 +1617,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // Bools by order, lists, strings and records by their pairs.
             if (numeric(a) && numeric(b) || a.k === "atom" && b.k === "atom" && a.name === b.name && ["String", "Char", "Bool"].includes(a.name)) return atom("Bool");
             if (a.k === "list" && b.k === "list" || a.k === "record" && b.k === "record") return atom("Bool");
+            // Functions compare by their clauses.
+            const isFunction = (x: Ty) => x.k === "fn" || x.k === "overload" || x.k === "intrinsic";
+            if (isFunction(a) && isFunction(b)) return atom("Bool");
             // Types compare as the sets of their values (Int <= Number); a
             // written list of types is one ([Int] <= List Int), and a
             // constructor given types the type it names (Box Int).
@@ -3859,7 +3862,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const values = list.k === "list" ? list.items?.map(resolve) : undefined;
                 // f | g of functions takes what either takes, as a definition's
                 // clauses do: each call takes the choices its argument fits.
-                if (f.name === "union" && values?.length && values.every(v => v.k === "fn" || v.k === "overload")) {
+                if (values?.length && values.every(v => v.k === "fn" || v.k === "overload")) {
+                    // (f & g, the clauses both have, is some of f's.)
+                    if (f.name === "intersection") return values[0];
                     return { k: "overload", choices: values.flatMap(v => v.k === "overload" ? v.choices : [v]) };
                 }
                 // Lists and records are values, unless written where a type is
