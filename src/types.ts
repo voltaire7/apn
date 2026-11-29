@@ -14,7 +14,8 @@ export interface VariantFamily { base?: Value; name: string; parameters?: string
 export type Type = string; // lightweight: we represent types as printable strings
 
 // One equation of a Haskell-style function definition:  f p1 p2 ... = body
-export interface DefClause { params: Pattern[]; body: Expr; guard?: Expr; }
+// (env: where a clause of functions joined by | was written, its names'.)
+export interface DefClause { params: Pattern[]; body: Expr; guard?: Expr; env?: Env; }
 
 // Runtime values (dynamically typed, like JS)
 export interface NativePointer {

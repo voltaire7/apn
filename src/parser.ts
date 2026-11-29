@@ -800,8 +800,9 @@ class Parser {
         const start = this.peek().pos, unknownBefore = this.unknownOperators;
         const at = this.nextToken();
         let left = this.parseOperand();
+        // (A lambda right of | needs them: bare, p | q -> e is a guarded lambda.)
         this.judge(left, e => level(e) >= minPrec && this.fitsBefore(e) &&
-            !(isLambda(e) && (this.noLambda || this.listedParams(left))) && !(e.t === "unop" && this.afterPrefix(left)) &&
+            !(isLambda(e) && (this.noLambda || this.listedParams(left) || outer?.op === "|")) && !(e.t === "unop" && this.afterPrefix(left)) &&
             !(e.t === "ternary" && this.branches.has(at)));
         for (;;) {
             // A deeper line starting with an operator (or a ternary's ?)
@@ -966,6 +967,9 @@ class Parser {
         const t = this.toks[j];
         if (t.k === "eof" || j > this.i && this.lineIndent(t) <= this.statementIndent) return true;
         if (t.k !== "sym") return false;
+        // (A lambda's body takes in all after it but a closing bracket, a comma
+        // or a semicolon: (p -> a) | (q -> b) needs its parentheses.)
+        if (reach(e) === -Infinity) return [")", "]", "}", ",", ";"].includes(t.v);
         if ([")", "]", "}", ",", ";", ":", "->", "..", "|"].includes(t.v)) return true;
         const prec = t.v === "?" ? 1 : isOperatorName(t.v) ? fixityOf(t.v).prec : undefined;
         if (prec === undefined) return false;

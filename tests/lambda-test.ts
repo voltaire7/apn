@@ -1,0 +1,73 @@
+import { Interpreter } from "../src/interp.ts";
+import { parse } from "../src/parser.ts";
+
+// Each form is its translation into lambdas (docs/lambda.md): both give the
+// same value, run and checked alike.
+function result(source: string, checked: boolean): string {
+    const i = new Interpreter();
+    if (checked) i.enableChecking();
+    try { return i.renderString(i.run(parse(source))); }
+    catch (error) { return `error: ${(error as Error).message.split("\n")[0]}`; }
+}
+const option = '[..] <- import "std/option"\n';
+for (const [form, lambdas, expected] of [
+    // Functions: clauses are the union of their lambdas, a match that union applied.
+    ["f x y = x - y\nf 5 2", "f = x -> y -> x - y\nf 5 2", "3"],
+    ['f 0 = "zero"\nf n = "many"\n[f 0, f 3]', 'f = (0 -> "zero") | (n -> "many")\n[f 0, f 3]', '["zero","many"]'],
+    ['f 0 = "zero"\nf n = "many"\nf == ((0 -> "zero") | (n -> "many"))', "True", "True"],
+    ['3 ~ [0 -> "zero", n -> "many"]', '((0 -> "zero") | (n -> "many")) 3', '"many"'],
+    ["len [] = 0\nlen (x::rest) = 1 + len rest\nlen [1,2,3]",
+        "len = ([] -> 0) | (x::rest -> 1 + len rest)\nlen [1,2,3]", "3"],
+    ["f 1 = 1\nf _ = 0\nf 1", "f = (_ -> 0) | (1 -> 1)\nf 1", "1"],
+    // Bindings: a binding applies a lambda; recursion is fix.
+    ["{ x = 2; x * x }", "(x -> x * x) 2", "4"],
+    ["{ x = 1 }", '(x -> ["x",x]) 1', '["x", 1]'],
+    ["fact n = n == 0 ? 1 : n * fact (n - 1)\nfact 5",
+        '[fix] <- import "std/combinator"\nfact = fix (fact -> n -> n == 0 ? 1 : n * fact (n - 1))\nfact 5', "120"],
+    ["fact n = n == 0 ? 1 : n * fact (n - 1)\nfact 5",
+        '[yCombinator] <- import "std/combinator"\nfact = yCombinator (f -> n -> n == 0 ? 1 : n * f (n - 1))\nfact 5', "120"],
+    ["even n = n == 0 ? True : odd (n - 1)\nodd n = n == 0 ? False : even (n - 1)\n[even 4, odd 4]",
+        '[fix] <- import "std/combinator"\n[even,odd] = fix (r -> [\n' +
+        "    even = n -> n == 0 ? True : r.odd (n - 1)\n    odd = n -> n == 0 ? False : r.even (n - 1)\n])\n[even 4, odd 4]",
+        "[True,False]"],
+    // Data: a constructed value applied to one function per constructor.
+    ["Box x = _\nunbox (Box x) = x\nunbox (Box 5)", "box = x -> k -> k x\nunbox b = b (x -> x)\nunbox (box 5)", "5"],
+    ["Box x = _\nBox 5 (x -> x + 1)", "box = x -> k -> k x\nbox 5 (x -> x + 1)", "6"],
+    [option + "o = Some 2\no ~ [Some y -> y + 1, None -> 0]", option + "o = Some 2\no (y -> y + 1) 0", "3"],
+    [option + "o : Option Int = None\no ~ [Some y -> y + 1, None -> 0]", option + "o : Option Int = None\no (y -> y + 1) 0", "0"],
+    [option + "[Some 2 (y -> y + 1) 0, None (y -> y + 1) 0]",
+        "some = x -> s -> n -> s x\nnone = s -> n -> n\n[some 2 (y -> y + 1) 0, none (y -> y + 1) 0]", "[3,0]"],
+    ["Pair a b = _\nPair 1 2 (a -> b -> a + b)", "pair = a -> b -> k -> k a b\npair 1 2 (a -> b -> a + b)", "3"],
+    [option + "Ok 20 (x -> x) (e -> 0)", "ok = x -> o -> e -> o x\nok 20 (x -> x) (e -> 0)", "20"],
+    ["[True 1 2, False 1 2]", "t = a -> b -> a\nf = a -> b -> b\n[t 1 2, f 1 2]", "[1,2]"],
+    ["1 < 2 ? 1 : 2", "truthy (1 < 2) 1 2", "1"],
+] as const) {
+    Deno.test(`lambdas: ${form.replaceAll("\n", "; ")}`, () => {
+        for (const checked of [true, false]) {
+            const [a, b] = [result(form, checked), result(lambdas, checked)];
+            if (a !== b || a !== expected) throw new Error(`${checked ? "checked" : "unchecked"}: ${a} vs ${b}, wanted ${expected}`);
+        }
+    });
+}
+
+// A handler of the wrong type is an error, as the match it translates is.
+for (const source of [option + 'Some 1 (y -> y ++ "a") 0', "Grid (cells : List Int) = _\nGrid [1] 0"]) {
+    Deno.test(`lambdas reject: ${source.replaceAll("\n", "; ")}`, () => {
+        const got = result(source, true);
+        if (!got.startsWith("error: ")) throw new Error(got);
+    });
+}
+
+// Only functions join with |, and only written as clauses taking as many arguments.
+for (const [source, message] of [
+    ["f = x -> x\nf & f", "cannot apply '&'"],
+    ["f = x -> x\nf <= f", "cannot compare"],
+    ["((x -> x) | (x, y -> x)) 1", "as many arguments"],
+] as const) {
+    Deno.test(`lambdas reject: ${source.replaceAll("\n", "; ")}`, () => {
+        for (const checked of [true, false]) {
+            const got = result(source, checked);
+            if (!got.includes(message)) throw new Error(`${checked ? "checked" : "unchecked"}: ${got}`);
+        }
+    });
+}

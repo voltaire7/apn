@@ -2539,14 +2539,15 @@ export class Interpreter {
                 const d = y.clauses[i], names = new Map<string, string>();
                 if (c.params.length !== d.params.length) return false;
                 c.params.forEach((p, n) => this.renamed(p, d.params[n], names));
-                return c.params.every((p, n) => this.sameCode(p, d.params[n], names, x.env, y.env))
-                    && this.sameCode(c.guard, d.guard, names, x.env, y.env) && this.sameCode(c.body, d.body, names, x.env, y.env);
+                const ea = c.env ?? x.env, eb = d.env ?? y.env;
+                return c.params.every((p, n) => this.sameCode(p, d.params[n], names, ea, eb))
+                    && this.sameCode(c.guard, d.guard, names, ea, eb) && this.sameCode(c.body, d.body, names, ea, eb);
             });
         } finally { pairs.delete(b); }
     }
     // A function as written: its clauses, where its names are bound, and the
     // arguments given it so far (a lambda is the one clause of its parameters).
-    private writtenFunction(f: Value): { clauses: { params: Pattern[]; body: Expr; guard?: Expr }[]; env: Env; applied: Value[] } | undefined {
+    private writtenFunction(f: Value): { clauses: DefClause[]; env: Env; applied: Value[] } | undefined {
         if (f.kind === "clauseFn") return { clauses: f.clauses, env: f.env, applied: f.applied };
         if (f.kind !== "closure" || !f.env || !(f.whole ?? f.params).length) return undefined;
         return { clauses: [{ params: (f.whole ?? f.params).map((name): Pattern => ({ p: "var", name })), body: f.body }], env: f.env, applied: f.applied ?? [] };
@@ -2819,8 +2820,10 @@ export class Interpreter {
     // one parameter): the most specific whose patterns and guard fit (see
     // clausePlaces), and the scope its body runs in. Patterns are ranked
     // and matched in the scope they were written in.
-    private choose<C extends { params: Pattern[]; guard?: Expr }>(clauses: C[], args: Value[], scope: Env, self?: [string, Value], ranked?: C[]): { clause: C; child: Env } | undefined {
-        for (const clause of clauses) this.typesAfterValues(clause.params, scope, clause);
+    private choose<C extends { params: Pattern[]; guard?: Expr; env?: Env }>(clauses: C[], args: Value[], scope: Env, self?: [string, Value], ranked?: C[]): { clause: C; child: Env } | undefined {
+        // (A clause of functions joined by | reads its names where it was written.)
+        const home = (clause: C) => clause.env ?? scope;
+        for (const clause of clauses) this.typesAfterValues(clause.params, home(clause), clause);
         const caller = this.env;
         this.env = scope;
         try {
@@ -2832,14 +2835,14 @@ export class Interpreter {
                     : this.ranked(clauses, c => c.params.reduce((score, p) => score + (LITERAL_PATTERNS.has(p.p) ? 1 : 0), 0), clausePlaces(clauses, this.containsPattern));
                 this.fixedRanks.set(clauses, fixed);
             }
-            const order = fixed ?? this.ranked(clauses, c => c.params.reduce((score, p, i) => score + this.patternScore(p, args[i]), 0), clausePlaces(clauses, this.containsPattern));
+            const order = fixed ?? this.ranked(clauses, c => { this.env = home(c); return c.params.reduce((score, p, i) => score + this.patternScore(p, args[i]), 0); }, clausePlaces(clauses, this.containsPattern));
             for (const clause of order) {
-                this.env = scope;
+                this.env = home(clause);
                 const binds = new Map<string, Value>(self ? [self] : []);
                 let fits = true;
                 for (let i = 0; fits && i < clause.params.length; i++) fits = this.matchPattern(clause.params[i], args[i], binds);
                 if (!fits) continue;
-                const child = binds.size ? new Env(scope) : scope;
+                const child = binds.size ? new Env(home(clause)) : home(clause);
                 for (const [k, v] of binds) child.setLocal(k, v);
                 this.env = child;
                 if (clause.guard && !this.truthy(this.eval(clause.guard))) continue;
@@ -2890,6 +2893,17 @@ export class Interpreter {
     // The builtin get: indexing a list (by position, a list or record of
     // positions, or an association key), a record (by key or position; given
     // fields, a copy with them) or a HashMap.
+    // A constructed value is the function taking one handler for each
+    // constructor of its type, in the order they are declared, which calls
+    // its own with its fields (as Box x = _ is Box = x -> k -> k x):
+    // Some 1 (y -> y) 0 is 1, None (y -> y) 0 is 0.
+    private cases(v: Extract<Value, { kind: "variant" }>, handlers: Value[]): Value {
+        const tags = [...v.family!.fields!.keys()];
+        if (handlers.length < tags.length) {
+            return { kind: "native", name: "<cases>", arity: tags.length - handlers.length, applied: [], invoke: more => this.cases(v, [...handlers, ...more]) };
+        }
+        return v.v.reduce((f: Value, field) => this.apply(f, field), handlers[tags.indexOf(v.tag)]);
+    }
     builtinGet(f: Value, arg: Value): Value {
         if (isNumeric(f)) throw new APNError("runtime", "cannot apply a number", {
             hint: "use a type constructor such as `Int`, or replace a default inside a template",
@@ -2900,6 +2914,7 @@ export class Interpreter {
         if (CALLABLE_KINDS.has(f.kind)) throw new APNError("runtime", "get takes a value, not a function");
         // A named subtype's value is indexed as its base is (Name "hi" 1).
         if (f.kind === "variant" && f.family?.base) return this.builtinGet(this.dataValue(f.v[0]), arg);
+        if (f.kind === "variant" && f.family?.fields?.has(f.tag)) return this.cases(f, [arg]);
         switch (f.kind) {
             case "hashmap": return this.mapLookup(f, this.demand(arg));
             // (A String is its characters: "hi" 1 is 'i'.)
@@ -6659,7 +6674,7 @@ export class Interpreter {
     // below it), so they are ordered (a Bool is 0 or 1, a Char its code point);
     // a list or a string its (position, element) pairs, so <= is being a
     // prefix; a record or a HashMap its (key, value) pairs.
-    private setOf(v: Value): "type" | "ordered" | "sequence" | "graph" | undefined {
+    private setOf(v: Value): "type" | "ordered" | "sequence" | "graph" | "function" | undefined {
         // A list or record is a value; it is read as a type where one is
         // expected (beside a type, or written where a type goes).
         if (this.isList(v)) return "sequence";
@@ -6668,6 +6683,8 @@ export class Interpreter {
         if (isNumeric(v) || v.kind === "bool" || v.kind === "char") return "ordered";
         if (v.kind === "string") return "sequence";
         if (v.kind === "hashmap") return "graph";
+        // A function is its (argument, result) pairs.
+        if (v.kind === "closure" && (v.whole ?? v.params).length || v.kind === "clauseFn") return "function";
         return undefined;
     }
     // Inside a | or & written where a type is expected (see typeOperators).
@@ -6677,11 +6694,12 @@ export class Interpreter {
         const kinds = values.map(v => this.setOf(this.dataValue(v)));
         return values.length > 0 && !kinds.includes("type") && kinds.every(Boolean);
     }
-    private setKinds(a: Value, b: Value, op: string): "ordered" | "sequence" | "graph" {
+    private setKinds(a: Value, b: Value, op: string): "ordered" | "sequence" | "graph" | "function" {
         const x = this.setOf(a), y = this.setOf(b);
-        const same = x === y && x !== "type" && x && (x !== "sequence" || (a.kind === "string") === (b.kind === "string"));
-        if (!same) throw new APNError("runtime", `${op === "<=" ? "cannot compare" : `cannot apply '${op}' to`} ${this.renderString(a)} and ${this.renderString(b)}`, { hint: "both are numbers, lists, strings, records or types" });
-        return x as "ordered" | "sequence" | "graph";
+        // (Functions only join: which pairs two functions share is not computable.)
+        const same = x === y && x !== "type" && x && (x !== "sequence" || (a.kind === "string") === (b.kind === "string")) && (x !== "function" || op === "|");
+        if (!same) throw new APNError("runtime", `${op === "<=" ? "cannot compare" : `cannot apply '${op}' to`} ${this.renderString(a)} and ${this.renderString(b)}`, { hint: `both are numbers, lists, strings, records${op === "|" ? ", functions" : ""} or types` });
+        return x as "ordered" | "sequence" | "graph" | "function";
     }
     // An ordered value's place (False 0, True 1, a Char its code point).
     private rank(v: Value): Value { return v.kind === "bool" ? mkInt(v.v ? 1n : 0n) : v.kind === "char" ? mkInt(BigInt(v.v.codePointAt(0)!)) : v; }
@@ -6780,6 +6798,7 @@ export class Interpreter {
     // prefix; a record or HashMap agreeing on the keys both have).
     private joined(a: Value, b: Value): Value {
         const kind = this.setKinds(a, b, "|");
+        if (kind === "function") return this.joinedFunctions(a, b);
         if (kind === "ordered") return this.compare(this.rank(a), this.rank(b)) >= 0 ? a : b;
         if (kind === "sequence") {
             if (this.subset(a, b)) return b;
@@ -6793,6 +6812,22 @@ export class Interpreter {
         if (a.kind === "record" && b.kind === "record") return { kind: "record", v: [...a.v, ...b.v.filter(([key]) => !a.v.some(([k]) => k === key))] };
         if (a.kind === "hashmap" && b.kind === "hashmap") return { kind: "hashmap", entries: new Map([...b.entries, ...a.entries]) };
         throw new APNError("runtime", `cannot apply '|' to ${this.renderString(a)} and ${this.renderString(b)}`);
+    }
+    // f | g: the function taking what either takes, the more specific pattern
+    // first where both do, as a definition's clauses are tried; so
+    // f p = a; f q = b is f = (p -> a) | (q -> b). Each clause keeps the scope
+    // it was written in. Functions given arguments already, or none written
+    // as clauses, join nothing.
+    private joinedFunctions(a: Value, b: Value): Value {
+        const x = this.writtenFunction(a), y = this.writtenFunction(b);
+        const plain = (f: Value) => f.kind !== "clauseFn" || !f.fallback;
+        if (!x || !y || !plain(a) || !plain(b) || x.applied.length || y.applied.length) {
+            throw new APNError("runtime", `'|' joins functions written as clauses, given no arguments yet: not ${this.renderString(x ? b : a)}`);
+        }
+        const arity = x.clauses[0].params.length;
+        if (y.clauses[0].params.length !== arity) throw new APNError("runtime", `'|' joins functions taking as many arguments: ${arity} and ${y.clauses[0].params.length}`);
+        const clauses = [...x.clauses.map(c => ({ ...c, env: c.env ?? x.env })), ...y.clauses.map(c => ({ ...c, env: c.env ?? y.env }))];
+        return { kind: "clauseFn", name: "<lambda>", clauses, arity, env: x.env, applied: [] };
     }
     // What a name in X = A | B is bound to here (see unionKind).
     private alternative(name: string, declared: string): Alternative {

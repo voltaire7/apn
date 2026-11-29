@@ -200,7 +200,9 @@ len (x::rest) = 1 + len rest
 
 A function's clauses are a match (`~`) on its arguments: `len` is
 `len xs = xs ~ [[] -> 0, x::rest -> 1 + len rest]`, and with two parameters
-`f a b = [a,b] ~ [[p,q] -> ...]`; either spelling runs and checks the same
+`f a b = [a,b] ~ [[p,q] -> ...]`, and a match is the
+[union](#values-are-sets) of its alternatives applied, so `len` is also
+`len = ([] -> 0) | (x::rest -> 1 + len rest)`; each spelling runs and checks the same
 (the one exception: clauses with equivalent patterns and different result types
 are an overload the context chooses: [overloading on the result type](#overloading-on-the-result-type)).
 As an alternative takes a guard (`n | n > 0 -> n`), so does a clause, after its
@@ -1322,7 +1324,20 @@ MyBox = view Box (untag Box)    # MyBox x matches Box 5, as Box x does
 ```
 
 A nullary constructor (`None = _`) is the value it tags, which no view of
-itself can build; `untag None None` is `[]`. The checker types a view over
+itself can build; `untag None None` is `[]`.
+
+A constructed value applied to a function is taken apart by functions: it
+takes one function per constructor of its type, in the order they are
+declared, and gives its own constructor's applied to its fields (as in the
+[lambda calculus](lambda.md#data)). It is `get`'s meaning for such a value, so
+clauses of `get` a program adds for its type come first:
+
+```apn
+Some 123 (y -> y) 0             # 123
+None (y -> y) 0                 # 0
+Pair a b = _
+Pair 1 2 (a -> b -> a + b)      # 3
+``` The checker types a view over
 `untag C` as `C`'s pattern, and one tagging and untagging itself as the
 constructor it spells.
 
@@ -2073,6 +2088,7 @@ union (the prelude's `a | b = intrinsics.union [a,b]` and
 | A number (a `Char` its code point, `False` 0 and `True` 1) | the numbers below it (a cut) | order | the lesser | the greater |
 | A list or string | its (position, item) pairs | `a` is a prefix of `b` | the longest common prefix | the longer, one being a prefix of the other |
 | A record or `HashMap` | its (key, value) pairs | every field of `a` is in `b`, equal | the fields equal in both | both, agreeing on shared keys |
+| A function | its (argument, result) pairs | an error | an error | either's clauses, most specific first |
 
 ```apn
 [1] <= [1,2]                    # True: a prefix
@@ -2102,6 +2118,21 @@ both sides, and the arguments given so far equal: `(+ 1) == x -> x + 1`, as
 `f x = x + 1` is `f = x -> x + 1`, while `(+ 1) == (+ 2)` and
 `(x -> x + n) == x -> x + m` (for `n = 1`, `m = 2`) are `False`. A builtin is
 its name and arguments.
+
+`f | g` of two functions joins their clauses into one function, tried most
+specific first as a definition's are ([ranking](#clause-ranking)): a clause of
+either takes the arguments it fits. A lambda right of `|` is parenthesized,
+since `p | g -> e` is a guarded lambda:
+
+```apn
+g = (0 -> "zero") | (n -> "many")   # as g 0 = "zero" then g n = "many"
+g 3                                 # "many"
+((_ -> 0) | (1 -> 1)) 1             # 1: the literal is more specific
+```
+
+Both are functions written as clauses (lambdas or definitions) given no
+arguments yet and taking as many, or `|` is an error. The checker types the
+result as the choice of both, as it types a definition's clauses.
 
 A list or record is a value, whatever it holds: `[Int] <= [Int,Int]` is `True`
 (a prefix) and `[Int] | [Int,Int]` is `[Int,Int]`. It is read as a type where a

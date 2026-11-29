@@ -19,6 +19,8 @@ every value comes apart the same way.**
 Two rules keep it small: every other form is sugar that behaves exactly as its
 expansion ([sugar](semantics.md#sugar), [equivalence](equivalence.md)), and every
 built-in behaves exactly as its APN definition ([intrinsics](intrinsics.md)).
+[Lambda calculus](lambda.md) writes the primitives that are functions (1–5)
+as lambdas, and lists the ones that are not.
 
 ## The primitives
 
@@ -54,7 +56,9 @@ needs.
 `tag` makes a constructor's values and `untag` reads their fields back. A
 **view** is a builder and a matcher, given by functions rather than a keyword
 ([views](semantics.md#patterns-variants-and-scope)), and it is the one way to
-take data apart: a constructor is the view of `tag` and `untag`
+take data apart by a pattern (a value is also taken apart by applying it to a
+function per constructor, [in lambdas](lambda.md#data)): a constructor is the
+view of `tag` and `untag`
 (`Box x = _` is `Box = view (x -> tag Box Box [x]) (untag Box)`), and a value
 not stored that way is taken apart by a matcher of its own: a number is not
 stored as `S (S Z)`, nor a function as `Takes`. The built-in views are the
