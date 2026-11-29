@@ -541,8 +541,9 @@ function moreSpecific(a: { params: Pattern[]; guard?: Expr }, b: { params: Patte
 // side's reading of types (contains).
 const placesBy = new WeakMap<object, WeakMap<object, number[]>>(), untyped = {};
 export function clausePlaces(clauses: readonly { params: Pattern[]; guard?: Expr }[], contains?: Contains): number[] {
-    const key = contains ?? untyped, placesOf = placesBy.get(key) ?? new WeakMap<object, number[]>();
-    placesBy.set(key, placesOf);
+    const key = contains ?? untyped;
+    let placesOf = placesBy.get(key);
+    if (!placesOf) placesBy.set(key, placesOf = new WeakMap<object, number[]>());
     const known = placesOf.get(clauses);
     if (known && known.length === clauses.length) return known;
     const places = new Array<number>(clauses.length), left = new Set(clauses.keys());
