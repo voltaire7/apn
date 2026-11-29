@@ -5517,7 +5517,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     if (l || r) {
                         const other = l ? infer(e.r, scope) : infer(e.l, scope);
                         const t = resolve(other);
-                        if (l && r || t.k === "type" || t.k === "atom" && t.name === "Type") {
+                        if (t.k === "type" || t.k === "atom" && t.name === "Type") {
                             if (l) lambdaType(l, scope, new Map());
                             if (r) lambdaType(r, scope, new Map());
                             return atom("Bool");

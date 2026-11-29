@@ -506,6 +506,12 @@ v -1 = ["z", 30]
 print [v 0, v -1]`, ["[x1 = 22, y = 2, z = 3]", '[["x1", 22], ["z", 30]]']);
 failure("a record's entry is a pair", "v = [x = 1]\nv 0 = [x1 = 22]", "an entry is a [key,value] pair");
 failure("a record's entry keeps keys distinct", 'v = [x = 1, y = 2]\nv 0 = ["y", 22]', "the record already has a field 'y'");
+// Two functions written in place compare as values, as at runtime; a lambda
+// is read as a type only against one.
+example("functions compare as values, a lambda against a type as one", `
+f = x -> x + 1
+g n = n
+print [(+ 1) == x -> x + 1, f == f, (a -> a) == typeOf g]`, ["[False,True,True]"]);
 // A binding item is its field, [key, value], as a record's is, beside other
 // items too.
 example("a field is its pair wherever it stands", `
