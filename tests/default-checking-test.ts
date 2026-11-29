@@ -138,8 +138,8 @@ for (const [source, expected] of [
     // A record its type made takes updates to its fields, and a literal copy new ones.
     ['Quote = [quote : String, year : Int]\nq = [] : Quote\nq.year = 3\nq "quote" = "x"\n[[..] = q, more = 1]', '[quote = "x", year = 3, more = 1]'],
     // A list item may take a value apart with a constructor, as a block's statement may.
-    ['std <- import "std"; [..] = std.option\n[Some v = Some 3, v + 1]', '[4]'],
-    ['std <- import "std"; [..] = std.option\ncode = [Some v = Some 3] ++ [v]\ncode 0 = (Some v = Some 5)\ncode', '[5]'],
+    ['std <- import "std"; [..] = std.option\n[Some v = Some 3, v + 1]', '[["v", 3], 4]'],
+    ['std <- import "std"; [..] = std.option\ncode = [Some v = Some 3] ++ [v]\ncode 0 = (Some v = Some 5)\ncode', '[["v", 5], 5]'],
     // use opens a module, however the program got it: a name, a field, a call.
     ['numbers <- import "std/number"\n[..] = numbers\nsq 3', '9'],
     ['numbers <- import "std/number"\nalias = numbers\n{ [..] = alias; cube 2 }', '8'],

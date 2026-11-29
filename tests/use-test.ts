@@ -19,7 +19,7 @@ for (const [source, expected] of [
     ['cell = Mutable 1\n[..] = [alias = cell]\nset alias 2\ncell', '2'],
     ['outer = 10\nf x = outer + x\n[..] = [outer = 20, add = f]\nadd 1', '11'],
     // In code, [..] = binds and yields nothing, as = does.
-    ['[[..] = [a = 1], a + 1]', '[2]'],
+    ['[[..] = [a = 1], a + 1]', '[["a", 1], 2]'],
     ['code = [[..] = [a = 1], a + 1]\n[length code, do code, code.a]', '[2,2,1]'],
     // In a record, its names are fields: a module passes them on.
     ['r = [a = 1]\n[[..] = r, b = 2]', '[a = 1, b = 2]'],

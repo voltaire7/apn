@@ -5,8 +5,8 @@
 # A block is that chain ({ e; ss } is e >> { ss }), [] (the unit) aside, so
 # do (e :: es) is { e; do es }. An x <- m
 # item's value is m: do runs it and joins x = its result before the items
-# after it. A binding has already put its name in scope for them, and yields
-# nothing.
+# after it. A binding has already put its name in scope for them: do runs
+# nothing of it.
 do [] = {}
 do [e] = e
 do (e :: es) = intrinsics.runs e ? e >>= r -> do (intrinsics.bound e r ++ es)

@@ -1698,7 +1698,13 @@ export class Interpreter {
     // v with the names a type gives it (shape), read as v is: a String's,
     // a Name's (as it is in scope), or its items' (a List String's). A tail
     // named so already (a recursive call's result) is kept as it is.
+    // (A named value is the item it names, written as it was: code keeps it.)
     private namedBy(v: Value, shape: NameShape, env: Env): Value {
+        const named = this.namedValueOf(v, shape, env), written = named !== v && this.writtenItems.get(v);
+        if (written) this.writtenItems.set(named, written);
+        return named;
+    }
+    private namedValueOf(v: Value, shape: NameShape, env: Env): Value {
         const made = v.kind === "thunk" || v.kind === "deferred" ? v.value : v;
         const settled = !!made && made.kind !== "thunk" && made.kind !== "deferred" && made.kind !== "lazyList";
         if (shape.name) {
@@ -3163,7 +3169,9 @@ export class Interpreter {
             state.scope = this.env;
             const binds = new Map((pattern ? patternVariables(pattern) : [(expr as Extract<Expr, { t: "stmDef" }>).name]).map(name => [name, this.env.get(name)!]));
             for (const [name, bound] of binds) { state.before.set(name, bound); state.changed.add(name); }
-            return this.writtenAs(mkDeferred(() => value), { expr, env: item.env, binds, joined });
+            // (A field is its [key, value] pair, as a record's is.)
+            const field = binds.size === 1 ? [...binds][0] : undefined;
+            return this.writtenAs(field ? mkList([mkStr(field[0]), field[1]]) : mkDeferred(() => value), { expr, env: item.env, binds, joined });
         } finally { this.env = old; }
     }
     // A pattern binding's item, matched when a name it binds is first used
@@ -3207,10 +3215,12 @@ export class Interpreter {
             return mkCons(head, this.rerun(cell.tail, next));
         });
     }
-    // What code yields, item by item (print, reduce): a binding yields nothing,
-    // and an item after an x <- m item is the block of the bindings before it
-    // ending in it ([x <- m, f x] yields { x <- m; f x }; run if undecided).
-    // An item's own value stays its statement's, which do runs once.
+    // What code yields, item by item (print, reduce): a binding the field of
+    // each name it binds, [name, value], as a record's are (one name's is the
+    // item itself), an x <- m item nothing, and an item after one the block of
+    // the bindings before it ending in it ([x <- m, f x] yields
+    // { x <- m; f x }; run if undecided). An item's own value stays its
+    // statement's, which do runs once.
     private yielded(item: Value, bindings: Value[]): Value {
         const written = this.written(item);
         if (!written || !bindings.some(b => this.written(b)?.runs)) return item;
@@ -3236,7 +3246,15 @@ export class Interpreter {
                 const cell = this.cell(rest);
                 if (cell === null) return mkList([]);
                 rest = cell.tail;
-                if (this.written(cell.head)?.binds) { bindings = [...bindings, cell.head]; continue; }
+                const written = this.written(cell.head);
+                if (written?.binds) {
+                    bindings = [...bindings, cell.head];
+                    const fields = written.runs ? [] : written.binds.size === 1 && (written.expr.t === "stmDef" || written.expr.t === "patDef") ? [cell.head]
+                        : [...written.binds].map(([name, bound]) => mkList([mkStr(name), bound]));
+                    if (!fields.length) continue;
+                    const after = this.yields(rest, bindings);
+                    return fields.reduceRight((tail: Value, field) => mkCons(field, tail), after);
+                }
                 return mkCons(this.yielded(cell.head, bindings), this.yields(rest, bindings));
             }
         });
@@ -4077,10 +4095,7 @@ export class Interpreter {
                     if ((heldLength += text.length) > 4096) decide(spacedItem(item));
                 };
                 // A list shows what its code yields (see yields).
-                const bindings: Value[] = [];
-                for (const entry of this.elements(v)) {
-                    if (this.written(entry)?.binds) { bindings.push(entry); continue; }
-                    const element = this.yielded(entry, bindings);
+                for (const element of this.elements(this.yields(v))) {
                     if (count++) separator === undefined ? held.push(null) : emit(separator);
                     item = "";
                     this.render(element, out, false, ancestors);

@@ -506,6 +506,14 @@ v -1 = ["z", 30]
 print [v 0, v -1]`, ["[x1 = 22, y = 2, z = 3]", '[["x1", 22], ["z", 30]]']);
 failure("a record's entry is a pair", "v = [x = 1]\nv 0 = [x1 = 22]", "an entry is a [key,value] pair");
 failure("a record's entry keeps keys distinct", 'v = [x = 1, y = 2]\nv 0 = ["y", 22]', "the record already has a field 'y'");
+// A binding item is its field, [key, value], as a record's is, beside other
+// items too.
+example("a field is its pair wherever it stands", `
+[x = 1, y = 2, z = 3] * debug
+[x = 1, y = 2, z = 3, 123] * debug
+print ([x = 1, 123] == [["x", 1], 123])
+print [length [x = 1, 123], length [x = 1, y = 2]]`, ['["x", 1]', '["y", 2]', '["z", 3]', '["x", 1]', '["y", 2]', '["z", 3]',
+    "123", "True", "[2,2]"]);
 example("a list item may be a binding, in scope for the items after it", `
 print [x = 1, x + 1]
 print (do [x = 1, x + 1])
@@ -514,8 +522,8 @@ print [[a,b] = [1,2], a + b]
 x = 7
 print [x + 1, x = 1, x]
 print x
-debug [x = 1, x + 1]`, ["[2]", "2", "[6]", "[3]", "[8,1]", "7",
-    "[x = 1, x + 1]"]);
+debug [x = 1, x + 1]`, ['[["x", 1], 2]', "2", '[["f", n -> n * 2], 6]', '[["a", 1], ["b", 2], 3]',
+    '[8, ["x", 1], 1]', "7", "[x = 1, x + 1]"]);
 // x <- m is a list item as a block's statement: do runs m and binds x for the
 // items after it, in any monad; it yields nothing, and x is bound only then.
 example("an x <- m item binds when do runs the code", `
@@ -671,8 +679,8 @@ print (take 1 edited ++ [x * 5])
 cycle xs = xs ++ cycle xs
 print (take 5 (cycle [1,2]))
 debug (reduce [1 + 1])
-print (length edited)`, ["[x = 1, x + 1]", "[2]", "[11,5]", "[x = 10, x + 1, 5]", "[30,5]", "[2]",
-    "[x = 10, x * 5]", "[50]", "[1,2,1,2,1]", "[2]", "3"]);
+print (length edited)`, ["[x = 1, x + 1]", '[["x", 1], 2]', '[["x", 10], 11, 5]', "[x = 10, x + 1, 5]",
+    '[["x", 10], 30, 5]', '[["y", 1], 2]', "[x = 10, x * 5]", '[["x", 10], 50]', "[1,2,1,2,1]", "[2]", "3"]);
 failure("an open list's values need its names", "print [x + 1]", "unbound variable 'x'");
 // A list of definition heads = a list of bodies defines each by its own.
 example("[f x, g y] = [x, y] defines f and g", `
@@ -701,7 +709,7 @@ r.c.n = 4
 print r.c
 twice = [x = 1, x = x + 1, x]
 print twice.x
-print ([1] : [Int])`, ["1", "[x = 10, x + 1]", "[11]", "[1,2]", "[16]", "2", "[1]"]);
+print ([1] : [Int])`, ["1", "[x = 10, x + 1]", '[["x", 10], 11]', "[1,2]", '[["n", 4], 16]', "2", "[1]"]);
 failure("an x <- m item binds when the code runs", "w = [x <- [1,2], return (x * 10)]\nprint w.x",
     "only when it runs");
 failure("a binding by a pattern is replaced as an item", "pc = [[a,b] = [3,4], a + b]\npc.a = 9",
@@ -784,7 +792,7 @@ print (do code)
 code [1,2] = [5,0]
 print code
 f k = { c = [a = 1, a * 2]; c 0 = (a = k); c 1 }
-print (f 4)`, ["[[3],[12]]", "12", "[5,0]", "8"]);
+print (f 4)`, ['[[["x", 1], ["y", 2], 3], [["x", 10], ["y", 2], 12]]', "12", '[["x", 10], 5, 0]', "8"]);
 example("a typed pattern headed by a free name takes a type apart", `
 (t1 1 t2 -> print [t1,t2]) (Vect 1 Int)
 (t1 n t2 -> print [t1,n,t2]) (Vect 3 Float)

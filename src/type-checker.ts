@@ -2510,6 +2510,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 : item.expr.t === "stmDef" ? [item.expr.name] : [];
             const binds = names.length ? new Map(names.flatMap(name => { const entry = here.get(name); return entry ? [[name, entry] as const] : []; })) : undefined;
             for (const [name, entry] of binds ?? []) { before.set(name, entry); changed.add(name); }
+            // (A field is its [key, value] pair, as a record's is.)
+            const field = binds?.size === 1 && (item.expr.t === "stmDef" || item.expr.t === "patDef" && !item.expr.eager) ? [...binds][0] : undefined;
+            if (field) type = pair(atom("String"), field[1].type);
             return { ...item, type, binds, open: open.size ? open : undefined };
         });
         const types = out.map(item => item.type ?? variable());

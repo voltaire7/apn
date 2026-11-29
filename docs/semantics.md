@@ -471,9 +471,12 @@ print [1 + 1, 2]            # [2,2]
 ```
 
 A list item may be a binding, as a group's statement may: it binds for the
-items after it and, as in a block, yields no value of its own (`print [x = 1,
-x + 1]` prints `[2]`, and `do [x = 1, x + 1]` is 2). A `[..] = r` item is one,
-binding `r`'s fields (`print [[..] = [a = 1], a]` prints `[1]`); one whose record
+items after it, as in a block, and is its field, `[key, value]`, as a record's
+is: `[x = 1, 123] == [["x", 1], 123]`, `print [x = 1, x + 1]` prints
+`[["x", 1], 2]`, and `do [x = 1, x + 1]`, which runs it as code, is 2. An item
+binding several names yields the field of each (`print [[a,b] = [1,2], a + b]`
+prints `[["a", 1], ["b", 2], 3]`), so a `[..] = r` item, binding `r`'s fields,
+yields them (`print [[..] = [a = 1], a]` prints `[["a", 1], 1]`); one whose record
 an `x <- m` item before it binds opens it when the code runs. A list of bindings alone
 is a [record](#records), which keeps them as its code. An `x <- m` item is a
 statement too: its value is the action `m`, and `do` runs it, binding `x` for
@@ -487,7 +490,7 @@ A block whose monad nothing decides is run, as the REPL runs it, so `print
 when the code runs: `[x <- m, x] 1` is an error. The
 list is still its code, the binding one of its items: `length` counts it,
 indexing and updates reach it, and `print`, `to String` and `reduce` give what
-the code yields, fewer items, as `filter` may. A pattern
+the code yields, an `x <- m` item none, as `filter` may. A pattern
 binding's item matches when a name it binds is first used. An item may read a
 name bound nowhere where it is written: the list is open code, which code
 joined before it may complete. `++` joins code: the items after a binding see
@@ -496,9 +499,9 @@ it, wherever they were written, and it wins over a name visible there:
 ```apn
 code = [x = 1] ++ [x + 1]
 debug code                  # [x = 1, x + 1]
-print code                  # [2]
+print code                  # [["x", 1], 2]
 y = 100
-print ([y = 1] ++ [y + 1])  # [2]
+print ([y = 1] ++ [y + 1])  # [["y", 1], 2]
 ```
 
 An item update replaces the item with the code on its right, run in the list
@@ -509,8 +512,8 @@ copy is a new list; one read from the old keeps its old items:
 ```apn
 code = [x = 1, x + 1] ++ [5]
 code 0 = (x = 10)
-print code                  # [11,5]
-code 1 = x * 3              # x is the list's: [30,5]
+print code                  # [["x", 10], 11, 5]
+code 1 = x * 3              # x is the list's: [["x", 10], 30, 5]
 ```
 
 Code's bindings are its fields, as a record's are: `code.x` is the value
@@ -527,11 +530,11 @@ code = [x = 1, x + 1]
 code.x                      # 1
 code.x = 10
 debug code                  # [x = 10, x + 1]
-print code                  # [11]
+print code                  # [["x", 10], 11]
 ```
 
 A list function passes the items it keeps on as written, with their values
-(`take 1 code ++ [x * 5]` prints `[50]`); only `++` and an update run items
+(`take 1 code ++ [x * 5]` prints `[["x", 10], 50]`); only `++` and an update run items
 again. One that makes new items (`map f xs`) makes values. Using an open
 list's values (`print [x + 1]`) is an error naming the unbound name where it
 is written; the static check reports it, except after code it cannot follow
@@ -741,7 +744,8 @@ error; ordinary recursive list spines such as `x = 1::x` still stream.
 
 ## Records
 
-A list literal whose items are all fields is a record. A field is a binding
+A list literal whose items are all fields is a record: as any list's, each
+field is its `[key, value]` pair (see [code](#code)). A field is a binding
 (`x = 1`, or a function, `f n = n * 2`), a declaration (`x : Float`, a field
 holding the type, or `x : Float = 1`, a typed value), a type declaration (its
 type and constructors are fields), or `[..] = r`, which spreads `r`'s fields.
