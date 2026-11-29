@@ -1678,15 +1678,7 @@ export class Interpreter {
             const bound = this.env.get(e.name), shown = bound?.kind === "thunk" && bound.value ? bound.value : bound;
             if (shown && shown.kind !== "pending") return bound!;
         }
-        const value = this.evaluate(e, tailLoad);
-        // A list or variant an expression makes keeps the type the checker
-        // gave it, for typed patterns (see staticTypeOf).
-        if (!this.types?.bridge) return value;
-        if (e.t === "list" || e.t === "app" || e.t === "binop") {
-            const type = this.recordedType(e, this.types.valueTypes);
-            if (type && !this.staticTypes.has(value)) this.staticTypes.set(value, type);
-        }
-        return value;
+        return this.evaluate(e, tailLoad);
     }
     // The names an expression's type gives its value (see NameShape): none
     // where no check typed it, or typed it only for one call of a function
@@ -3484,7 +3476,6 @@ export class Interpreter {
     // argument's own expression and the names it was passed by. Without one
     // (code no check reached: Dynamic, or after a type error), the value
     // matches and converts as used.
-    private staticTypes = new WeakMap<Value, unknown>();
     private recordedTypes = new WeakMap<Expr, unknown>();
     private recordedType(e: Expr, types: Map<string, unknown>): unknown {
         const recorded = this.recordedTypes.get(e);
@@ -3507,7 +3498,6 @@ export class Interpreter {
             return false;
         };
         for (let depth = 0; depth < 64; depth++) {
-            if (consider(this.staticTypes.get(v))) return this.staticTypes.get(v);
             if (v.kind === "thunk") {
                 const type = this.recordedType(v.body, session.valueTypes);
                 if (consider(type)) return type;
