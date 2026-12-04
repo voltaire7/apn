@@ -135,6 +135,76 @@ Run the whole workflow (AGENTS.md) after each step and commit it on its own.
 Deno may be missing in a fresh container: install Deno 2.8 or newer and put
 it on `PATH` before `./apn` or `deno test`.
 
+### Next: data is lambdas (decided; one conflict to confirm)
+
+Decided by the user: data is functions (the Scott encoding), so `tag`, `untag`
+and `view` go, and features come from syntax over `->`. What stays primitive:
+`->` (binding a name in code's scope), reading a function's code (`Lambda`'s
+matcher, the quote), and the identity of a constructor's values (below).
+
+**1. `_` is the handler call.** In a constructor's body, `_` is the value that
+hands its fields to the function for its constructor, one function per
+constructor of its type in declaration order:
+
+```apn
+Box x = _                    # Box x = k -> k x
+Option a = Some a | None     # Some x = s -> n -> s x; None = s -> n -> n
+```
+
+A constructor with logic (`Percent (Float x) = x > 100 ? Percent 100.0 : _`)
+keeps its meaning, `_` being that lambda. The run keeps storing values as
+`variant` objects, as the intrinsics rule allows ("may only store or compute
+it faster"); they must behave exactly as these lambdas. `Interpreter.cases`
+(a value applied to handlers) is already that behavior; it becomes the
+definition rather than a rule beside patterns.
+
+**2. A pattern is the value applied.** A constructor pattern is the value
+applied to one function per constructor, its own taking the fields and every
+other one the next clause:
+
+```apn
+f (Some y) = y + 1
+f None = 0
+# is: f o = o (y -> y + 1) 0
+```
+
+Nested and literal patterns (`Some 1`, `Some (Some x)`) fall to the next
+clause from inside their handler; ranking (`clausePlaces`) and exhaustiveness
+are unchanged. Implement as the meaning of constructor patterns in
+`matchPattern` (and the checker's), deleting the `tag`/`untag` path, never as a
+second path beside it.
+
+**3. Numbers and functions.** `UInt = Z | S UInt` is declared data, so `Z` and
+`S k` are ordinary constructors (the run storing them as `bigint`); the `Z`
+and `S` views go. Functions keep `Lambda` (its matcher is the quote). A
+program's own views over values that are not data (`Nat` in
+`docs/semantics.md`) have no pattern spelling left: they become functions
+applied to handlers. Decide with the user what happens to `view` for them.
+
+**4. Identity: where code was written.** `Box 1` and `Wrapper 1` (for
+`Wrapper x = _`) are both `k -> k 1`. The user chose to tell them apart by
+where their code was written: Box's `_` and Wrapper's are different places in
+the program. **Conflict, to confirm before any code:** the rule cannot apply to
+constructors alone (AGENTS.md rule 6), and applied to every function it
+reverses two earlier decisions of the user's: `(+ 1) == x -> x + 1` (True,
+written alike) and `Lambda [x] [Lambda [y] [x]] == x -> y -> x` (True, the
+user said it has to be) would both become `False`, their code being written in
+different places. An alternative that keeps "written alike" as the one rule:
+hand a constructed value a record of functions by constructor name instead of
+a list by position, so the code names its constructor:
+
+```apn
+Box x = _                    # Box x = h -> h.Box x
+f (Some y) = y + 1
+f None = 0
+# is: f o = o [Some = y -> y + 1, None = 0]
+```
+
+`Box 1` and `Wrapper 1` then differ as written (`h.Box`, `h.Wrapper`), the
+handlers need no order, and `==` stays as it is. It changes today's
+positional form (`Some 123 (y -> y) 0` would be
+`Some 123 [Some = y -> y, None = 0]`). Ask which.
+
 ### Lambda: what it does not take apart yet
 
 Each needs a decision; the user leaned as noted.
