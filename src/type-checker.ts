@@ -6,7 +6,7 @@ import { objectFields, type P5Field, sketchFields } from "./p5.ts";
 import { IMPORT_ONE, standardModule } from "./modules.ts";
 // The natives that show a value, which no action has.
 import { parseLiteral, textNatives } from "./text-natives.ts";
-import { builtinContains, castNumeric, CONSTRUCTING_TYPES, matchesType, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCALAR_TYPES, numericWithin, mixedWidths, numericType, SCALAR_TYPES, sizedInteger, TYPE_NAMES, typedArithmetic, typedPower } from "./type-system.ts";
+import { builtinContains, castNumeric, CONSTRUCTING_TYPES, FLOAT_TYPES, matchesType, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCALAR_TYPES, numericWithin, mixedWidths, numericType, SCALAR_TYPES, sizedInteger, TYPE_NAMES, typedArithmetic, typedPower } from "./type-system.ts";
 import { compareNumbers, equalNumbers, floating, integer, negate, NUMBER_ARITIES, NUMBER_NATIVES, numberText, numericNative, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, formatFileReadError, missingTypeParameters, placeholderError, typeApplied, withArticle } from "./errors.ts";
 import { bindingItem, DEFAULT_FIXITY, exprToSource, itemComparisonHint, getPreludeUsed, type Fixity, fixitiesOf, parse, parseDocument, patternSource, preludeFixity, PRIMITIVE_OPERATORS, regroup } from "./parser.ts";
@@ -1961,7 +1961,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (binary64(x) && y.name === "Int" && lossless[1]) return x;
         if (binary64(y) && x.name === "Int" && lossless[0]) return y;
         // Floats divide to the same float; other quotients may be exact fractions.
-        if (op === "/") return x.name === y.name && ["Float", "Float32", "Float64"].includes(x.name) ? x : atom("Number");
+        if (op === "/") return x.name === y.name && FLOAT_TYPES.has(x.name) ? x : atom("Number");
         return x.name === y.name ? x : integerResult(x, y) ?? atom("Number");
     }
     function index(e: Expr, scope: Scope): Index | undefined {
@@ -3195,7 +3195,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     castNumeric(
                         t.name,
                         literal,
-                        explicitFloat && ["Float", "Float32", "Float64"].includes(t.name),
+                        explicitFloat && FLOAT_TYPES.has(t.name),
                     );
                 } catch (error) {
                     problem((error as Error).message, e);
@@ -3444,7 +3444,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             if (NUMERIC_TYPES.includes(x.name) && NUMERIC_TYPES.includes(y.name)) {
                 const mixed = mixedTypes(x, y);
                 if (mixed) return problem(mixed.message, e, mixed.hint);
-                if (["Float", "Float32", "Float64"].includes(x.name) && ["Float", "Float32", "Float64"].includes(y.name)) return x.name === "Float" ? y : x;
+                if (FLOAT_TYPES.has(x.name) && FLOAT_TYPES.has(y.name)) return x.name === "Float" ? y : x;
                 return arithmeticResult(op, x, y, lossless);
             }
             return problem(`operator '${op}' cannot combine ${text(x)} and ${text(y)}`, e);
@@ -6083,13 +6083,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         let head: Expr = e;
         while (head.t === "app") { args.unshift(head.a); head = head.f; }
         if (head.t !== "var") return;
-        // An overloaded prelude operator falls back to its builtin (1 + 1 = 3
-        // leaves 1 + 2 to +), so no clause matching is no failure.
-        if (PRELUDE_OPERATORS.has(head.name)) return;
         const entry = scope.get(head.name);
         if (!entry || !trustsShape(entry)) return;
-        // So does any function extending a previous meaning (sin (Dual a b) =
-        // ... leaves sin 0.0 to the builtin).
+        // A function extending a previous meaning falls back to it, so no
+        // clause matching is no failure (1 + 1 = 3 leaves 1 + 2 to +, and sin
+        // (Dual a b) = ... leaves sin 0.0 to the builtin).
         const own = resolve(entry.type);
         if (own.k === "overload" && own.choices.length > 1) return;
         const summary = summaryAt(entry.type, args.length);
@@ -7818,7 +7816,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // convert losslessly or fail, as at runtime.
         if (NUMERIC_TYPES.includes(head.name) && builtin && args.length === 1) {
             const n = numericOf(readMutable(value(args[0])));
-            return n === undefined ? undefined : attempt(() => castNumeric(head.name, n, ["Float", "Float32", "Float64"].includes(head.name)));
+            return n === undefined ? undefined : attempt(() => castNumeric(head.name, n, FLOAT_TYPES.has(head.name)));
         }
         if (/^[A-Z]/.test(head.name)) {
             let t = resolve(entry?.type ?? dynamic);

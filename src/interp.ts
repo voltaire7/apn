@@ -15,7 +15,7 @@ import { standardNative } from "./standard-natives.ts";
 import { ACTIONS, CONSTRUCTOR_NATIVES, MODELED, NATIVE_EXPORTS, NATIVES, RETIRED_NATIVES, STANDARD_NAMES, STANDARD_NATIVES, TAKES_UNDECIDED } from "./natives.ts";
 import { parseLiteral, textNatives } from "./text-natives.ts";
 import { bundledText, IMPORT_ONE, loadPath, type ModuleFile, readLoad, resolveModule, sourcePath, unknownModule } from "./modules.ts";
-import { CONSTRUCTING_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCALAR_TYPES, SCALAR_TYPES, numericWithin, numericType, numericPayload, matchesType, castNumeric, implicitOperands, typedArithmetic, typedPower, numericHash } from "./type-system.ts";
+import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCALAR_TYPES, SCALAR_TYPES, numericWithin, numericType, numericPayload, matchesType, castNumeric, implicitOperands, typedArithmetic, typedPower, numericHash } from "./type-system.ts";
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
@@ -7219,7 +7219,7 @@ export class Interpreter {
         let value = this.demand(arg);
         // A base type's member made from a named value unwraps it: (Money 1.2 : Float).
         if (!f.family && !f.alias && OWN_SCALAR_TYPES.has(f.name)) value = this.baseValue(value);
-        if (!f.family && ["Float", "Float32", "Float64"].includes(f.name)) {
+        if (!f.family && FLOAT_TYPES.has(f.name)) {
             if (!isNumeric(value)) throw new APNError("runtime", `${f.name} expects a number`);
             return castNumeric(f.name, value, true);
         }

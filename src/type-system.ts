@@ -9,6 +9,8 @@ export const NUMERIC_CLASSES = new Set(["Number", "Real", "Integer", "Exact", "I
 export const NUMERIC_TYPES = ["Int", "UInt", ...[8, 16, 32, 64, 128].flatMap((n) => [`Int${n}`, `UInt${n}`]), "Char", "Float", "Float32", "Float64", "Fraction", "Complex", "ComplexExact", ...NUMERIC_CLASSES];
 // The built-in types a value of a type the program defines converts to through
 // its to instance where one is needed: an index, arithmetic, a typed pattern.
+// The floating types, which round where the exact ones convert losslessly.
+export const FLOAT_TYPES: ReadonlySet<string> = new Set(["Float", "Float32", "Float64"]);
 export const SCALAR_TYPES = new Set([...NUMERIC_TYPES, "String", "Char", "Bool"]);
 // The scalar types a value has as its own (not a class).
 export const OWN_SCALAR_TYPES = new Set([...SCALAR_TYPES].filter(t => !NUMERIC_CLASSES.has(t)));
@@ -176,7 +178,7 @@ export function typedArithmetic(op: string, a: Numeric, b: Numeric): Numeric {
     } else target = undefined;
     const [l, r] = implicitOperands(a, b), result = arithmetic(op, l, r);
     if (target && /^U?Int/.test(target) && result.kind !== "int") return integerQuotient(result);
-    return target ? castNumeric(target, result, ["Float", "Float32", "Float64"].includes(target)) : result;
+    return target ? castNumeric(target, result, FLOAT_TYPES.has(target)) : result;
 }
 export function numericHash(v: Numeric): string {
     const x = toExact(v);

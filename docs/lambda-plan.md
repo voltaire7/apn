@@ -287,6 +287,16 @@ each handle every surface form. The checker then is "the program over the
 program", and could in time be written in APN over code as data. The written
 design is [one core](one-core.md); nothing is built until the user agrees.
 
+### 6. Last: convert the interpreter to Rust
+
+Asked for by the user, once everything above is done. Port the run (and the
+checker) to Rust, keeping the language as it is then and the test suite as
+its definition. Two things go with it: AGENTS.md describes a dependency-free
+Deno/TypeScript interpreter, so that rule and the workflow change when this
+step starts; and the one core (step 5), if built first, is what makes the
+port small, since only the core's evaluator and checker would need porting,
+the surface translating to the core as it does now.
+
 ## How to work with this user
 
 - Make no semantic change they did not ask for; when a request implies one
