@@ -36,11 +36,15 @@ const fixityKind = (f: Fixity) => `infix${f.assoc === "none" ? "" : f.assoc[0]} 
 // Operators of one level and two associativities group only as parentheses
 // say: (Int | String) == t, as Int | String == t is neither grouping.
 function mixable(first: { op: string; fixity: Fixity }, second: Extract<Token, { k: "sym" }>): void {
-    if (!declaredFixity(first.op) || !declaredFixity(second.v)) return;
-    const next = fixityOf(second.v), kind = fixityKind;
-    if (next.prec !== first.fixity.prec || next.assoc === first.fixity.assoc) return;
-    throw new APNError("parse", `'${first.op}' (${kind(first.fixity)}) and '${second.v}' (${kind(next)}) share a level but not an associativity`,
+    if (!clashes(first, second.v)) return;
+    const kind = fixityKind;
+    throw new APNError("parse", `'${first.op}' (${kind(first.fixity)}) and '${second.v}' (${kind(fixityOf(second.v))}) share a level but not an associativity`,
         { pos: second.pos, hint: "add parentheses" });
+}
+function clashes(first: { op: string; fixity: Fixity }, op: string): boolean {
+    if (!declaredFixity(first.op) || !declaredFixity(op)) return false;
+    const next = fixityOf(op);
+    return next.prec === first.fixity.prec && next.assoc !== first.fixity.assoc;
 }
 // Tokens that are syntax, not operators, though made of operator characters.
 // ":" writes a record field and separates a ternary; "::" is cons. "|" is
@@ -800,8 +804,9 @@ class Parser {
         const start = this.peek().pos, unknownBefore = this.unknownOperators;
         const at = this.nextToken();
         let left = this.parseOperand();
-        // (A lambda right of | needs them: bare, p | q -> e is a guarded lambda.)
-        this.judge(left, e => level(e) >= minPrec && this.fitsBefore(e) &&
+        // (A lambda right of | needs them: bare, p | q -> e is a guarded lambda;
+        // so does an operator of its level that cannot mix with it: n | (n > 0).)
+        this.judge(left, e => level(e) >= minPrec && this.fitsBefore(e) && !(outer && e.t === "binop" && clashes(outer, e.op)) &&
             !(isLambda(e) && (this.noLambda || this.listedParams(left) || outer?.op === "|")) && !(e.t === "unop" && this.afterPrefix(left)) &&
             !(e.t === "ternary" && this.branches.has(at)));
         for (;;) {

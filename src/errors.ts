@@ -41,6 +41,13 @@ export class APNError extends Error {
     }
 }
 
+// A name used where nothing binds it: code naming it has no value there.
+export class UnboundName extends APNError {
+    constructor(readonly unbound: string, hint?: string) {
+        super("runtime", `unbound variable '${unbound}'`, { hint });
+    }
+}
+
 // Width of a token's source text (for the caret span).
 export function tokLen(t: Token): number {
     switch (t.k) {

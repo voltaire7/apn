@@ -477,6 +477,13 @@ debug [1 + 1, 2]            # [1 + 1, 2]
 print [1 + 1, 2]            # [2,2]
 ```
 
+Code that has no value, because evaluating it needs a name it uses that is
+unbound where it was written (a parameter, in the code of a function's body),
+compares as written: two such pieces are `==` when written alike, names
+unbound on both sides compared by spelling. Code that has a value compares by
+that value, so `[x + 1] == [2]` is `True` where `x` is 1. Showing values still
+needs them (`print [x + 1]` with `x` unbound is an error); `debug` shows code.
+
 A list item may be a binding, as a group's statement may: it binds for the
 items after it, as in a block, and is its field, `[key, value]`, as a record's
 is: `[x = 1, 123] == [["x", 1], 123]`, `print [x = 1, x + 1]` prints
@@ -1614,10 +1621,17 @@ written either way is the same code, compared and taken apart alike:
 taken apart), with `Lambda` what it means where written, as a written list is
 `::` where it is written. A body not written as a lambda is a body: `x -> f x`
 is `Lambda [x] [f x]`, not `f`. A function given some of its arguments is what remains (`add 1`
-for `add x y = x + y` is `Lambda [y] [x + y]`, `x` being 1). A function of
-several clauses, one guarded after its last pattern, and a builtin match
-nothing yet ([plan](lambda-plan.md)). Building what `Lambda` took apart gives
-the function back, and functions that are the same take apart alike:
+for `add x y = x + y` is `Lambda [y] [x + y]`, `x` being 1). A builtin is the
+APN definition the prelude gives it, where there is one: `$` is
+`f, x -> f x`, so `($) == (f, x -> f x)` is `True` and `Lambda` takes it
+apart; one with none matches nothing. So does a function of several clauses,
+a union of `Lambda`s, which no pattern takes apart, as none takes `Int |
+String` apart, and one guarded after its last pattern, a guard being part of
+its clause, not a pattern. The parameters in what `Lambda` gives are code with
+no value, which compares as written ([code](#code)): `Lambda [x] [x]` takes
+`a -> a`, its two `x` the same code, and not `a -> b`. Building what `Lambda`
+took apart gives the function back, and functions that are the same take
+apart alike:
 
 ```apn
 inc = Lambda [x] [x + 1]

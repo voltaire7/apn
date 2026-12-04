@@ -2604,6 +2604,43 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const entry = scope.get(e.name);
         return entry?.builtin ? e.name : entry?.denotes;
     }
+    // Whether a call of this head reads its arguments as code (toAST [_],
+    // Lambda [x] [x]), by what the head is, never by its name: a native that
+    // reads code (READS_CODE), a view building with one (Lambda = view
+    // intrinsics.lambda ...), or a definition handing a parameter to a call
+    // that reads code (toAST code = intrinsics.syntax code).
+    const codeReaders = new WeakMap<Entry, boolean>();
+    function readsCode(head: Expr, scope: Scope): boolean {
+        const native = denotes(head, scope);
+        if (native && READS_CODE.has(native)) return true;
+        const entry = head.t === "var" ? scope.get(head.name) : undefined;
+        if (!entry) return false;
+        let known = codeReaders.get(entry);
+        if (known !== undefined) return known;
+        codeReaders.set(entry, false);
+        const t = resolve(entry.type), inner = t.k === "fn" && t.summary ? t.summary.scope : scope;
+        const hands = (body: Expr, params: Set<string>): boolean => {
+            let found = false;
+            const walk = (x: unknown): void => {
+                if (found || !x || typeof x !== "object" || "p" in (x as object)) return;
+                if (Array.isArray(x)) { x.forEach(walk); return; }
+                const n = x as Expr;
+                if (n.t === "app") {
+                    let h: Expr = n;
+                    const args: Expr[] = [];
+                    for (; h.t === "app"; h = h.f) args.push(h.a);
+                    if (args.some(a => a.t === "var" && params.has(a.name)) && readsCode(h, inner)) { found = true; return; }
+                }
+                for (const v of Object.values(n)) if (v && typeof v === "object") walk(v);
+            };
+            walk(body);
+            return found;
+        };
+        known = entry.viewParts ? readsCode(entry.viewParts.build, entry.viewParts.scope)
+            : !!entry.clauses?.some(c => hands(c.body, new Set(c.params.flatMap(patternNames))));
+        codeReaders.set(entry, known);
+        return known;
+    }
     // The builtin an intrinsics.name stands for (the intrinsics record unbound
     // by the program), as written: intrinsics.seq is "intrinsics.seq".
     function intrinsicName(e: Expr, scope: Scope, env?: Map<string, Known>): string | undefined {
@@ -5057,7 +5094,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 // A call reading code (toAST [_], Lambda [x] [x]) reads its arguments as code.
                 let reader: Expr = e.f;
                 while (reader.t === "app") reader = reader.f;
-                if (reader.t === "var" && READS_CODE.has(reader.name) && !readingCalls.has(e)) {
+                if (!readingCalls.has(e) && readsCode(reader, scope)) {
                     readingCalls.add(e);
                     readingCode++;
                     // (The names the code it reads leaves open are not read here.)
@@ -5182,7 +5219,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     const holder = resolve(inferred.get(head.rec) ?? dynamic);
                     return holder.k === "record" && !!holder.open;
                 })()) argumentType = withoutLengths(copy(argumentType, new Map([...variables(argumentType)].map(v => [v, v]))), true);
-                if (head.t === "var" && READS_CODE.has(head.name)) argumentType = asCode(resolve(argumentType));
+                if (readsCode(head, scope)) argumentType = asCode(resolve(argumentType));
                 else closed(argumentType);
                 closed(callee);
                 // A refinement's condition, written as a function, is kept to decide

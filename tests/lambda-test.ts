@@ -105,6 +105,25 @@ for (const value of ["(x : Int) -> x + 1", "x -> x", "x, y -> x", "(+)", "5"]) {
     });
 }
 
+// Code with no value (a parameter in a function's body) compares as written; a builtin is its APN definition where the prelude gives one; a
+// function handing a parameter to a call reading code reads it as code too.
+for (const [source, expected] of [
+    ['(a -> a) ~ [Lambda [x] [x] -> "same", _ -> "other"]', '"same"'],
+    ['b = 5\n(a -> b) ~ [Lambda [x] [x] -> "same", _ -> "other"]', '"other"'],
+    ["[Lambda [x] [x] == x -> x]", "[True]"],
+    ["($) ~ [Lambda [f,x] _ -> 2, _ -> 0]", "2"],
+    ["[($) == (f, x -> f x), ($) == (\\)]", "[True,False]"],
+    ["mine code = toAST code\nmine [q + 1]", '["[]", ["+", "q", 1]]'],
+    ["f n = [n | (n > 0)]\nlength (f 1)", "1"],
+] as const) {
+    Deno.test(`code as code: ${source.replaceAll("\n", "; ")}`, () => {
+        for (const checked of [true, false]) {
+            const got = result(source, checked);
+            if (got !== expected) throw new Error(`${checked ? "checked" : "unchecked"}: ${got}`);
+        }
+    });
+}
+
 // A handler of the wrong type is an error, as the match it translates is.
 for (const source of [option + 'Some 1 [Some = y -> y ++ "a", None = 0]', "Grid (cells : List Int) = _\nGrid [1] 0", "True 1",
     "[10,20] [a = 0]", "5 [Cons = x -> xs -> x]"]) {

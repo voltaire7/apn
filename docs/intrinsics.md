@@ -10,6 +10,9 @@ the prelude already; for the others the definitions here are the model, written
 as a program would write them. A built-in type's name is a name like any other:
 a program that defines `Int` shadows the built-in one, as it can shadow `map`,
 and from then on `Int` in its patterns, ascriptions and `typeOf` is its own.
+Where the prelude writes a native's definition (`f $ x = f x`; `MODELED` in
+`src/natives.ts`), that definition is the native's code as well: `==` and
+`Lambda` read it (`($) == (f, x -> f x)` is `True`).
 
 Each definition uses only the language's own forms: a constructor is a
 definition whose body is `_`, a union of types is `(A | B)`, a family of types

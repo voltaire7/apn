@@ -5,8 +5,9 @@ says what programs mean. It records what was decided, what was rejected, and
 the steps left, so work can resume without the conversation that led here.
 Delete each step from this page when it is done, and the page when all are.
 
-Last state: `master` at `0fbd4df` ("Functions join with |; a constructed value
-takes one function per constructor; docs/lambda.md"), all checks green.
+Last state: `master` after "Lambda's gaps settled" (the commit after
+`d16cbdb`), all checks green. What is left is the potential directions, the
+rules left to merge (each needs the user's yes) and step 5.
 
 ## Decided and done
 
@@ -163,9 +164,19 @@ list (`xs [a = 0]` and its assignment are gone). Lists are data the same way:
 `intrinsics.cons` is a constructor native (`CONSTRUCTOR_NATIVES`), `[]` the
 value of the constructor of none, and a name bound to a constructor is spelled
 in a pattern as the constructor is (`constructorPattern`: `Cons x xs` is
-`x :: xs`, `Nil` is `[]`), so the cons and nil roles are gone. Left: what
-becomes of `view` (`Lambda`, `Z` and `S` are views); and whether a
-hand-written `h -> h.Circle 1` may be `==` to `Circle 1`.
+`x :: xs`, `Nil` is `[]`), so the cons and nil roles are gone.
+
+Decided on the user's "just do the rest" (say so if any is wrong):
+
+- **`view` stays.** It is the one primitive that lets the prelude define `Z`,
+  `S` and `Lambda` in APN; removing it would move all three into the
+  interpreter, against "define as much of the language as possible in APN
+  itself", and against the user's earlier choice to keep numbers as APN
+  views. A program's own views keep their pattern spelling.
+- **`h -> h.Circle 1` is not `Circle 1`** (`==` is `False`, as now). A
+  constructor's value belongs to its type (`typeOf`), and a pattern takes it
+  apart; a lambda handing the same fields to the same handler acts alike
+  given handlers but is a function, which `Circle r` does not take apart.
 
 Decided by the user: data is functions (the Scott encoding), so `tag`, `untag`
 and `view` go, and features come from syntax over `->`. What stays primitive:
@@ -223,48 +234,32 @@ where code was written (it would make those two `False`) and purely
 structural data (`Some 1 == Ok 1`, `None == False`, named types like `UserId`
 no longer distinct, values printed without names).
 
-### Lambda: what it does not take apart yet
+### Lambda: what was left, and how it was settled
 
-Each needs a decision; the user leaned as noted.
-
-- **Code compared as code.** In `Lambda [x] [x]` the two `x` are one name, so
-  they must be equal, and today that compares the two pieces of code by value,
-  which fails (`a` in `a -> a` has no value: "unbound variable"). The user
-  wants a repeated name in a pattern over code to mean the same code, written
-  alike, and a literal pattern (`Lambda _ [0]`) the literal written. Do it
-  only as a rule for all code (how two pieces of code compare everywhere),
-  never as a branch for `Lambda`: the user rejected that special case.
-- **A checker quirk.** `[Lambda [x] [x] == x -> x]` is rejected ("unbound
-  variable x") although `Lambda [x] [x] == x -> x` alone and
-  `k = Lambda [x] [x]` then `[k == x -> x]` are fine: the names `Lambda`
-  reads as code leak out of an `==` inside a list item. Find where, and fix it
-  for every call that reads code.
-- **`READS_CODE` is a list of names** (`src/natives.ts`: `debug`, `toAST`,
-  `Lambda`, ...) whose arguments the checker reads as code: a set of names
-  treated apart, which AGENTS.md rule 6 forbids. The general rule: a call
-  reads an argument as code when the function's parameter takes code, a fact
-  of the function's type, not of its name.
-
-- **Guards.** The user wants `p | g -> e` to be sugar over a function
-  (`p -> guard g e`, a failed guard giving the value a non-matching clause
-  gives, the interpreter's `nomatch`, named in the prelude). Three problems
-  found: the prelude already has a monadic `guard condition` (one argument),
-  so `guard c e` would give the name two arities (reuse the monadic one, a
-  clause body then being in a monad where a failed guard is no match, or
-  pick another name); a guard moved into the body loses its ranking (today a
-  guarded clause is tried before an unguarded one with the same pattern, and
-  in a definition an equivalent pattern replaces the earlier clause); and the
-  parser rejects both `[n | n > 0]` (`|` and `>` share a level) and
-  `[n | (n > 0)]` ("unnecessary parentheses"), an inconsistency to fix in
-  any case. Until then a clause guarded after its last pattern matches no
-  `Lambda`.
-- **Several clauses.** A function of several is `Lambda .. | Lambda ..`, but
-  in a pattern `|` is the guard, so `(g | h)` cannot take it apart. Today it
-  matches no `Lambda`.
-- **Builtins.** The user expects a builtin's pattern too: its `Lambda` should
-  be the definition `docs/intrinsics.md` gives it (those definitions would
-  have to be where the run can read them, in `lib/`). Today a builtin matches
-  no `Lambda`.
+- **Code compared as code** (built): code with no value, because evaluating it
+  needs a name it uses that is unbound where it was written, compares as
+  written (`Interpreter.valueless`, `UnboundName`), for all code (`print`
+  still needs values: `debug` shows code); code with a value compares by value. So `Lambda [x] [x]`
+  takes `a -> a` and not `a -> b`.
+- **The checker quirk** `[Lambda [x] [x] == x -> x]` was already gone; it is
+  tested.
+- **`READS_CODE`** now lists natives only (`debug`, `intrinsics.written`,
+  `intrinsics.syntax`, `intrinsics.lambda`); a function reads an argument as
+  code when it hands that parameter to a call that does, or is a view
+  building with one (the checker's `readsCode`), so `toAST`, `toLambda`,
+  `Lambda` and a program's own wrappers follow from their definitions.
+- **Builtins** (built): a native the prelude defines (`MODELED`) is that
+  definition for `==`, `<=`, `&`, `|` and `Lambda` (`definitionOf`); one with
+  no APN definition still matches no `Lambda`.
+- **Several clauses** (decided, no change): a function of several clauses is
+  a union of `Lambda`s, and no pattern takes a union apart (none takes
+  `Int | String` apart), so it matches no `Lambda`.
+- **Guards** (decided, no change): a guard stays part of its clause, not
+  sugar over a function. As sugar it would lose its ranking (a guarded
+  clause before an unguarded one of the same pattern) and give `guard` two
+  arities. The parser inconsistency found is fixed: `[n | (n > 0)]` is no
+  longer "unnecessary parentheses", since `n | n > 0` mixes `|` and `>` at
+  one level. A clause guarded after its last pattern matches no `Lambda`.
 
 ### Potential direction: foreign code as a function's body
 

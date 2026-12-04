@@ -17,7 +17,7 @@ import { parseLiteral, textNatives } from "./text-natives.ts";
 import { bundledText, IMPORT_ONE, loadPath, type ModuleFile, readLoad, resolveModule, sourcePath, unknownModule } from "./modules.ts";
 import { CONSTRUCTING_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCALAR_TYPES, SCALAR_TYPES, numericWithin, numericType, numericPayload, matchesType, castNumeric, implicitOperands, typedArithmetic, typedPower, numericHash } from "./type-system.ts";
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
-import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, withArticle } from "./errors.ts";
+import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
 import { type Alternative, type Binding, clausePlaces, keyPattern, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
@@ -1790,9 +1790,7 @@ export class Interpreter {
                         const v = this.env.get(e.name);
                         if (v === undefined) {
                             const near = didYouMean(e.name, envNames(this.env));
-                            throw new APNError("runtime", `unbound variable '${e.name}'`, {
-                                hint: near ? `did you mean '${near}'?` : undefined,
-                            });
+                            throw new UnboundName(e.name, near ? `did you mean '${near}'?` : undefined);
                         }
                         r = v;
                         break;
@@ -1810,7 +1808,7 @@ export class Interpreter {
                         // -x is negate x and !x is not x, with what those mean
                         // here; the prelude's run in place.
                         const name = e.op === "neg" ? "negate" : "not", bound = this.env.get(name);
-                        if (bound === undefined) throw new APNError("runtime", `unbound variable '${name}'`);
+                        if (bound === undefined) throw new UnboundName(name);
                         const f = this.reference(bound);
                         if (f !== this.preludeBindings.get(name) || this.joins(f)) {
                             const result = this.apply(f, mkThunk(e.e, this.env), false, true, tailLoad);
@@ -2140,8 +2138,7 @@ export class Interpreter {
         if (e.op === "::" && ["int", "float", "bool", "char", "record", "lambda"].includes(e.r.t)) {
             // Reject a definitely non-list tail without evaluating either side.
             // Unknown tails stay lazy, so head (1:missing) remains productive.
-            const cons = this.env.get("::");
-            if (cons?.kind === "native" && cons.name === "intrinsics.cons" && !cons.applied.length) {
+            if (this.isListCons(this.env.get("::"))) {
                 throw new APNError("runtime", `cons tail expected a list, got ${e.r.t}`);
             }
         }
@@ -2427,6 +2424,11 @@ export class Interpreter {
     }
 
     equals(a: Value, b: Value): boolean {
+        // Code with no value, naming what is unbound where it was written (a
+        // parameter in a function's body: the x of x -> x), compares as code,
+        // written alike: Lambda [x] [x] takes x -> x, its two x one name.
+        const x = this.written(a), y = this.written(b);
+        if (x && y && (this.valueless(a, x) || this.valueless(b, y))) return this.sameCode(x.expr, y.expr, new Map(), x.env, y.env);
         a = this.demand(a); b = this.demand(b);
         // Against a type, the other side is read as a type too ((a -> a) ==
         // typeOf (x -> x)); types differing only in variable names are equal.
@@ -2520,12 +2522,13 @@ export class Interpreter {
         if (!pairs) this.comparing.set(a, pairs = new Set());
         pairs.add(b);
         try {
+            const x = this.writtenFunction(a), y = this.writtenFunction(b);
+            if (x && y) return this.clausesWithin(x, y) && this.clausesWithin(y, x);
             if (a.kind === "native" || b.kind === "native") {
                 return a.kind === "native" && b.kind === "native" && a.name === b.name && a.tag === b.tag && !a.invoke && !b.invoke
                     && a.applied.length === b.applied.length && a.applied.every((x, i) => this.equals(x, b.applied[i]));
             }
-            const x = this.writtenFunction(a), y = this.writtenFunction(b);
-            return !!x && !!y && this.clausesWithin(x, y) && this.clausesWithin(y, x);
+            return false;
         } finally { pairs.delete(b); }
     }
     // Whether every clause of x is one of y's, written alike, both given equal
@@ -2573,12 +2576,19 @@ export class Interpreter {
     // A definition taking nothing gives its value (l = Lambda [x] [x] is a
     // function), as a record's field shows it; one whose call runs statements
     // (a block, f = { print "hi" }) stays a function.
+    // A builtin as its APN definition, where the prelude gives one (see
+    // MODELED): the native runs faster, the definition is what it is.
+    private definitionOf(v: Value): Value {
+        const definition = v.kind === "native" ? this.modeledDefinitions.get(v.name) : undefined;
+        return definition?.kind === "clauseFn" ? { ...definition, applied: [...definition.applied, ...(v as Extract<Value, { kind: "native" }>).applied] } : v;
+    }
     private settled(v: Value): Value {
         return v.kind === "closure" && !v.params.length && v.body.t !== "block" ? this.force(this.callBlockFn(v)) : v;
     }
     // A function as written: its clauses, where its names are bound, and the
     // arguments given it so far (a lambda is the one clause of its parameters).
     private writtenFunction(f: Value): WrittenFunction | undefined {
+        f = this.definitionOf(f);
         if (f.kind === "clauseFn") return { clauses: f.clauses, env: f.env, applied: f.applied };
         if (f.kind !== "closure" || !f.env || !(f.whole ?? f.params).length) return undefined;
         return { clauses: [{ params: (f.whole ?? f.params).map((name): Pattern => ({ p: "var", name })), body: f.body }], env: f.env, applied: f.applied ?? [] };
@@ -2591,6 +2601,15 @@ export class Interpreter {
     // Whether two pieces of code are written alike, a name bound in them
     // (names) renamed alike, and one from outside bound to equal values in
     // each one's scope (an operator too).
+    // Whether code has no value: evaluating it needs a name it uses that is
+    // unbound where it was written (any other failure is the code's own).
+    private valueless(v: Value, code: Written): boolean {
+        try { this.demand(v); return false; }
+        catch (error) {
+            if (error instanceof UnboundName && code.env.get(error.unbound) === undefined && mentions(code.expr, new Set([error.unbound]))) return true;
+            throw error;
+        }
+    }
     private sameCode(a: unknown, b: unknown, names: Map<string, string>, envA: Env, envB: Env): boolean {
         if (a === b) return true;
         if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return a === b;
@@ -4829,7 +4848,7 @@ export class Interpreter {
     // Anything else matches nothing, a clause guarded after its last pattern
     // too (a guard is no pattern; see docs/lambda-plan.md).
     private clauseOf(f: Value): Value {
-        const v = this.settled(this.reference(f));
+        const v = this.definitionOf(this.settled(this.reference(f)));
         let params: Pattern[], body: Expr, guard: Expr | undefined, env: Env;
         if (v.kind === "closure" && v.params.length && v.env) {
             params = v.params.map((name): Pattern => ({ p: "var", name }));
@@ -5448,7 +5467,12 @@ export class Interpreter {
         const cons = this.loadingPrelude ? undefined : this.env.get("::");
         if (cons === undefined) return true;
         const own = this.reference(cons);
-        return own === this.preludeBindings.get("::") || own.kind === "native" && own.name === "intrinsics.cons" && !own.applied.length;
+        return own === this.preludeBindings.get("::") || this.isListCons(own);
+    }
+    // Whether a value is the constructor of list cells (construction's ::),
+    // given no fields yet.
+    private isListCons(v: Value | undefined): boolean {
+        return v?.kind === "native" && v.tag === "::" && !v.applied.length;
     }
     // [T..], a range of a type: T repeated, a list that is its own tail.
     // Told without evaluating the tail: a computed one, or a name for one

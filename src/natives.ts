@@ -87,8 +87,9 @@ export const MODELED = new Map<string, string>([
 export const SHOWS = new Set(["print", "emit", "toString"]);
 // Natives that take an undecided value as it is: they show it or pass it on.
 export const TAKES_UNDECIDED = new Set([...SHOWS, "debug", "format", "typeOf", "isType", "intrinsics.seq", "Dynamic"]);
-// Natives that read their argument as code (debug [print "hi"]).
-export const READS_CODE = new Set(["debug", "toAST", "toLambda", "intrinsics.written", "intrinsics.syntax", "Lambda"]);
+// Natives that read their argument as code (debug [print "hi"]); a function
+// handing a parameter to one reads it too (toAST, Lambda: see readsCode).
+export const READS_CODE = new Set(["debug", "intrinsics.written", "intrinsics.syntax", "intrinsics.lambda"]);
 // Natives the checker evaluates on values it knows; the strict ones demand
 // their arguments first.
 export const STRICT_NATIVES = new Set([
