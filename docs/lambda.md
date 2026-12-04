@@ -120,22 +120,38 @@ seq 5 "ok"                      # "ok"
 seq (head []) "ok"              # error: head of empty list
 ```
 
-## Combinators
+## Combinators: what a program means
 
-`->` is itself sugar, over two constants:
+Below lambdas there are two constants, and they are what an APN program
+means:
 
 ```
 K x y   = x
-S x y z = x z (y z)
+S f g x = f x (g x)
 ```
 
-Every lambda becomes `S` and `K` by three rules (bracket abstraction, `[x] e`
-read as "`x -> e` without `->`"): `[x] x` is `S K K`; `[x] e` is `K e` where
-`e` has no `x`; `[x] (f g)` is `S ([x] f) ([x] g)`. So `x -> x` is `S K K`,
-since `S K K x = K x (K x) = x`. A term is then data, a tree of `S`, `K` and
-applications, as a number is `S` and `Z` (no relation: the prelude's `S` is
-the successor). Two rules rewrite it. APN does not run programs this way:
-terms grow large, and printing and errors would lose the names written.
+Every lambda is sugar for `S`, `K` and application, by three rules (bracket
+abstraction, `[x] e` read as "`x -> e` without `->`"): `[x] x` is `S K K`;
+`[x] e` is `K e` where `e` has no `x`; `[x] (f g)` is `S ([x] f) ([x] g)`. So
+`x -> x` is `S K K`, since `S K K x = K x (K x) = x`, and `x -> 5` is `K 5`.
+A program is then a tree of `S`, `K`, applications and what the host supplies
+(below), and running it rewrites the tree by the two rules.
+
+So nothing binds a name: `->` is syntax, and a name is only where an argument
+goes. What follows from it:
+
+- **Equality.** Functions written alike are the same tree, whatever their
+  parameters are called, so `==` comparing code written alike, parameters
+  renamed alike, is equality of trees: `(+ 1) == x -> x + 1`, and
+  `Lambda [x] [Lambda [y] [x]] == x -> y -> x`.
+- **Code as data.** A function is its tree, so taking one apart needs no
+  primitive of its own. `Lambda ps b` shows it as written, its patterns and
+  body, rather than as the tree: every function keeps the source it was
+  written from, which is the same function told readably.
+- **How it runs.** The interpreter does not rewrite trees: it runs lambdas as
+  closures, a faster way to compute the same thing, as it stores numbers as
+  integers rather than as `S (S Z)` (the prelude's `S`, the successor, is
+  unrelated to this one). Whatever it computes must be what the tree computes.
 
 ## What the host supplies
 
@@ -146,4 +162,8 @@ What no lambda defines, as names a program is given:
 - telling kinds of value apart: which constructor made a value (`tag`), and
   whether a value is a function (`intrinsics.isFunction`);
 - the world: the effects (`print`, `Mutable`, files);
-- the quote, and `fail`, which stops with a message.
+- `fail`, which stops with a message.
+
+The binder (`->`) is not among them: it is sugar for `S` and `K`. Reading a
+function's code (`Lambda`'s matcher) is reading its tree, shown as the source
+it was written from.

@@ -271,7 +271,15 @@ on values it cannot run to a solver, which proves them or names a
 counterexample, with no proofs written by the program. Not started; a
 project of its own.
 
-### Open option: functions as SK terms, taken apart
+### Functions as SK terms (decided as the meaning, not the run)
+
+Decided by the user: `S` and `K` are what a program means (`docs/lambda.md`,
+"Combinators: what a program means"); `->` is their sugar, and the
+interpreter keeps running closures as the faster way to compute the same.
+Running on trees for real was not chosen. What follows below was the option
+as first written; the pattern form of taking a tree apart is not built.
+
+#### The option as first written
 
 If a function is an SK term, it is its own code, and a program takes it apart
 as data. Terms are a tree of three constructors, one arity each (writing
