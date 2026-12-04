@@ -92,15 +92,22 @@ export const TAKES_UNDECIDED = new Set([...SHOWS, "debug", "format", "typeOf", "
 // Natives that read their argument as code (debug [print "hi"]); a function
 // handing a parameter to one reads it too (toAST, Lambda: see readsCode).
 export const READS_CODE = new Set(["debug", "intrinsics.written", "intrinsics.syntax", "intrinsics.lambda"]);
-// Natives the checker evaluates on values it knows; the strict ones demand
-// their arguments first.
-export const STRICT_NATIVES = new Set([
+// Natives the checker evaluates on values it knows that demand their
+// arguments first.
+const EVALUATED_STRICT = [
     "head", "tail", "null", "length", "chars", "fromChars", "upper", "lower", "toString", "intToString",
     "parse", "print", "debug", "emit", "assert", "set", "intrinsics.seq", "intrinsics.negate", "readFile", "[..]",
-]);
+];
+// Natives that demand their arguments (each it takes): a call of one
+// evaluates them (truthy's condition too, computed by a rule of its own).
+export const STRICT_NATIVES = new Set([...EVALUATED_STRICT, "intrinsics.truthy"]);
+// Natives the checker evaluates on values it knows.
 export const EVALUATED_NATIVES = new Set([
-    ...STRICT_NATIVES, "filter", "map", "take", "drop", "zipWith", "foldl", "foldr", "iterate", "enumerate",
+    ...EVALUATED_STRICT, "filter", "map", "take", "drop", "zipWith", "foldl", "foldr", "iterate", "enumerate",
 ]);
+// Builtins whose calls the checker computes on what it knows: the evaluated
+// natives, and those its evaluator has a rule of its own for.
+export const COMPUTED_BUILTINS = new Set([...EVALUATED_NATIVES, "truthy", "Mutable", "to", "from"]);
 // The standard natives each standard module exports, by module: a program
 // reaches them only through that import (import "std/function" for seq).
 export const NATIVE_EXPORTS: Record<string, string[]> = {

@@ -1,12 +1,12 @@
 import { fieldSource } from "./record-keys.ts";
 import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
-import { CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
+import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
 import { IMPORT_ONE, standardModule } from "./modules.ts";
 // The natives that show a value, which no action has.
 import { parseLiteral, textNatives } from "./text-natives.ts";
-import { builtinContains, castNumeric, CONSTRUCTING_TYPES, FLOAT_TYPES, matchesType, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCALAR_TYPES, numericWithin, mixedWidths, numericType, SCALAR_TYPES, sizedInteger, TYPE_NAMES, typedArithmetic, typedPower } from "./type-system.ts";
+import { builtinContains, castNumeric, CONSTRUCTING_TYPES, FLOAT_TYPES, TEXT_TYPES, matchesType, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCALAR_TYPES, numericWithin, mixedWidths, numericType, SCALAR_TYPES, sizedInteger, TYPE_NAMES, typedArithmetic, typedPower } from "./type-system.ts";
 import { compareNumbers, equalNumbers, floating, integer, negate, NUMBER_ARITIES, NUMBER_NATIVES, numberText, numericNative, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, formatFileReadError, missingTypeParameters, placeholderError, typeApplied, withArticle } from "./errors.ts";
 import { bindingItem, DEFAULT_FIXITY, exprToSource, itemComparisonHint, getPreludeUsed, type Fixity, fixitiesOf, parse, parseDocument, patternSource, preludeFixity, PRIMITIVE_OPERATORS, regroup } from "./parser.ts";
@@ -1566,7 +1566,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (t.op === "compare") {
             // Values compare as sets (Interpreter.setOf): numbers, Chars and
             // Bools by order, lists, strings and records by their pairs.
-            if (numeric(a) && numeric(b) || isBool(a) && isBool(b) || a.k === "atom" && b.k === "atom" && a.name === b.name && ["String", "Char"].includes(a.name)) return atom("Bool");
+            if (numeric(a) && numeric(b) || isBool(a) && isBool(b) || a.k === "atom" && b.k === "atom" && a.name === b.name && TEXT_TYPES.has(a.name)) return atom("Bool");
             if (a.k === "list" && b.k === "list" || a.k === "record" && b.k === "record") return atom("Bool");
             // Functions compare by their clauses.
             const isFunction = (x: Ty) => x.k === "fn" || x.k === "overload" || x.k === "intrinsic";
@@ -1579,7 +1579,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // A list and one value, as written ([1,2,3] < 2): what is meant is
             // its items, each or every one, compared with the value.
             const written = t.written?.t === "binop" && ["<", ">", "<=", ">="].includes(t.written.op) ? t.written : undefined;
-            const single = (x: Ty) => numeric(x) || isBool(x) || x.k === "atom" && ["String", "Char"].includes(x.name);
+            const single = (x: Ty) => numeric(x) || isBool(x) || x.k === "atom" && TEXT_TYPES.has(x.name);
             const listLeft = a.k === "list" && single(b), listRight = b.k === "list" && single(a);
             const hint = written && (listLeft || listRight)
                 ? itemComparisonHint(written.op, listLeft ? written.r : written.l, listLeft)
@@ -5821,7 +5821,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             return NUMERIC_CLASSES.has(t.name) ? undefined : { numeric: t.name === "Float64" ? "Float" : t.name };
         }
         if (isBool(t)) return { kind: "Bool" };
-        if (t.k === "atom" && ["String", "Char"].includes(t.name)) return { kind: t.name };
+        if (t.k === "atom" && TEXT_TYPES.has(t.name)) return { kind: t.name };
         if (t.k === "list") return { kind: "List" };
         if (t.k === "record") return { kind: "Record" };
         if (t.k === "map") return { kind: "HashMap" };
@@ -6040,9 +6040,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const entry = scope.get(name);
         if (!entry) return [];
         // (A name for a native is that native: negate = intrinsics.negate.)
+        // (A strict native demands its own arguments, as many as it takes.)
         const native = entry.denotes ?? name;
-        if (entry.builtin && STRICT_NATIVES.has(native) && !READS_CODE.has(native)) return [true, true, true];
-        if (name === "truthy" && namesTruthy(scope)) return [true];
+        if (entry.builtin && STRICT_NATIVES.has(native) && !READS_CODE.has(native)) return Array(nativeArity(native) ?? 1).fill(true);
         const clauses = entry.clauses as { params: Pattern[]; body: Expr; guard?: Expr }[] | undefined;
         if (!clauses?.length) return [];
         // (A recursive call does not count: f x = f x demands nothing.)
@@ -6804,7 +6804,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // computed, as its other spellings are.
             if (head.t !== "var") return computed(e, scope);
             const entry = scope.get(head.name);
-            if ((NUMERIC_TYPES.includes(head.name) || EVALUATED_NATIVES.has(head.name) || ["truthy", "Mutable", "to", "from"].includes(head.name)) && entry?.builtin || entry?.ownTag && !isConstructor(entry)) return computed(e, scope);
+            if ((NUMERIC_TYPES.includes(head.name) || COMPUTED_BUILTINS.has(head.name)) && entry?.builtin || entry?.ownTag && !isConstructor(entry)) return computed(e, scope);
             if (/^[A-Z]/.test(head.name)) {
                 // A constructor applied to all its fields.
                 let t = resolve(entry?.type ?? dynamic);

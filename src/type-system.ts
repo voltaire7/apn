@@ -11,6 +11,8 @@ export const NUMERIC_TYPES = ["Int", "UInt", ...[8, 16, 32, 64, 128].flatMap((n)
 // its to instance where one is needed: an index, arithmetic, a typed pattern.
 // The floating types, which round where the exact ones convert losslessly.
 export const FLOAT_TYPES: ReadonlySet<string> = new Set(["Float", "Float32", "Float64"]);
+// The text types: a String and the Chars it is made of.
+export const TEXT_TYPES: ReadonlySet<string> = new Set(["String", "Char"]);
 export const SCALAR_TYPES = new Set([...NUMERIC_TYPES, "String", "Char", "Bool"]);
 // The scalar types a value has as its own (not a class).
 export const OWN_SCALAR_TYPES = new Set([...SCALAR_TYPES].filter(t => !NUMERIC_CLASSES.has(t)));
