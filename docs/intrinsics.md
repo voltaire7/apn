@@ -40,32 +40,32 @@ error, as only a `Bool` is one.
 ## Natural numbers: `UInt`
 
 ```apn
-UInt = Z | S UInt              # S (S Z) is 2, the model
-Z = view (0 : UInt) ((n : UInt) | n == 0 -> [])                  # the prelude's
-S = view ((k : UInt) -> k + 1) ((n : UInt) | n > 0 -> [n - 1])
+UInt = Z | S UInt              # S (S Z) is 2
 add Z m = m
 add (S n) m = S (add n m)
 ```
 
-A `UInt` is stored as a bigint, and `Z` and `S` are its constructors as
-[views](semantics.md#patterns-variants-and-scope):
-`f (S k) = k` takes `5` apart as `S 4`, and `S (S Z)` prints `2`. A natural is
+A `UInt` is stored as a bigint, and `Z` and `S` are its constructors
+(`Z : UInt = 0` and `S = intrinsics.successor` in the prelude):
+`f (S k) = k` takes `5` apart as `S 4`, `S (S Z)` prints `2`, and a pattern
+takes a number as `(n : UInt)` converts it. A natural is
 a list of units, `List []`, its length the only thing it keeps: the two have
 the same shape (`Z` is `Nil`, `S n` is `Cons [] n`).
 
 ## Functions: `Lambda`
 
 ```apn
-Lambda = view intrinsics.lambda intrinsics.clause                   # the prelude's
+Function = Lambda (patterns : List _) (body : List _)   # one clause, as code
+# f | g joins clauses: a function of several is a union of Lambdas.
 ```
 
-A function is its code, as a [view](semantics.md#patterns-variants-and-scope),
-the way a number is a `UInt`: `Lambda ps b` matches a function of one clause,
-`ps` its patterns (all its parameters) and `b` its body, as
-[code](semantics.md#code) written in the function's scope, and `Lambda ps [e]`
-builds the lambda of those patterns, written where `e` was (`Lambda [x,y] [e]`
-is `x, y -> e`). `intrinsics.lambda` and `intrinsics.clause` are the two
-directions, which only the interpreter can read code for.
+A function is its code, the way a number is a `UInt`: `Lambda ps b` matches a
+function of one clause, `ps` its patterns (all its parameters) and `b` its
+body, as [code](semantics.md#code) written in the function's scope, and
+`Lambda ps [e]` builds the lambda of those patterns, written where `e` was
+(`Lambda [x,y] [e]` is `x, y -> e`). The prelude's `Lambda` is
+`intrinsics.lambda`, a constructor whose values the interpreter stores as
+closures, as it stores a `UInt` as a bigint; only it can read a closure's code.
 
 ## Lists
 

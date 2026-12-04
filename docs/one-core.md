@@ -1,0 +1,108 @@
+# Design: one core, read by the run and the checker
+
+A design, not a description of the language: [semantics](semantics.md) says
+what programs mean. This is step 5 of the [plan](lambda-plan.md), written
+before any code as the plan asks.
+
+## The problem
+
+`src/interp.ts` (about 7,900 lines) and `src/type-checker.ts` (about 9,700)
+each handle every surface form: 26 kinds of expression node (`src/ast.ts`,
+`Expr`), 14 kinds of pattern, and the rules each form carries. Every rule of
+the language is written twice, once to run it and once to type it
+(`cases` and `handlersType`, `matchPattern` and `bind`, `binding` and
+`boundAs`, `construction` and `knownNatural`), and the two copies drift: a
+run and a check can disagree on what a program means, and every change pays
+twice.
+
+## The goal
+
+Translate the surface once into a small core, and have the run and the
+checker each read only the core. A form is then written once, as its
+expansion; the run evaluates the core, the checker types it, and printing and
+error messages read the written form, which stays beside its expansion.
+
+## The core
+
+| Node | Is | Surface forms it carries |
+| --- | --- | --- |
+| `var x` | a name | names, operators (`+` is the prelude's `(+)`) |
+| `app f a` | application | calls, operators, sections, `$`, pipes |
+| `fn clauses` | clauses: patterns, a guard, a body, most specific first | lambdas, definitions, matches (`~`), `?:` (as `truthy c [True = a, False = b]`) |
+| `scope bindings body` | names bound for the whole scope (recursion) | blocks, records written as bindings, the top level |
+| `lit v` | a literal value | numbers, characters, strings |
+| `con tag` | a constructor | declarations (`Box x = _`), `_` |
+| `quote e env` | code as written, in its scope | list items as code (`[x + 1]`), `Lambda`'s fields |
+| `host name` | a native | what [intrinsics](intrinsics.md) cannot define in APN |
+
+Patterns in the core: a name, `_`, a literal, a constructor's (`con tag`
+given patterns: lists, `S k`, `Lambda ps b` and declared data alike), and a
+typed pattern (membership). Lists, records, ranges, `x :: xs` and `[a, b]`
+patterns are constructors' patterns already (`constructorPattern`), so they
+reach the core as such.
+
+Everything else is an expansion into these: a written list is `::` and `[]`,
+a range `intrinsics.range`, record access `get`, update `with`, a do-block
+`>>=`, a data declaration constructors plus a union, `x : T` membership (and
+the declared conversion, while `:` has one), a statement's action its run.
+
+## How the two read it
+
+- **The run** evaluates core nodes, nothing else. Its fast paths stay, as
+  representations, not forms: a list is cells, a number a bigint, a function
+  a closure, as [intrinsics](intrinsics.md) allows ("may only store or
+  compute it faster").
+- **The checker** types core nodes and evaluates the pure ones it needs with
+  the same evaluator, bounded; its `Known` values are the run's values read
+  partially, so `knownNatural` and its kind disappear into the one
+  `construction`.
+- **Tools** (printing, errors, the linter, the language server) read the
+  written form through the side table `ast.ts` already keeps (`sugar`,
+  `sourceLocations`), so messages still name what the program wrote.
+
+## The way there
+
+One form at a time, each a commit that leaves every check green, the way
+`?:`, written lists and matches already went: give the form its expansion in
+`ast.ts`, make the run and the checker read the expansion, delete each one's
+own code for the form. Order, least risk first:
+
+1. Operators and sections, pipes, `$`: applications already (`regroup`).
+2. Record access and update: `get` and `with` (they mean that today); the
+   obstacle below decides `v.(e)`.
+3. Data declarations: constructors and a union, `declare` in the checker and
+   `evalTypeDef` in the run becoming one expansion.
+4. Do-blocks and statements: `>>=` and the run of an action.
+5. Typed patterns and ascription: membership, and the declared conversion.
+6. Last, the remaining checker-only rules (strictness, cells read in order),
+   which become analyses of the core rather than of each form.
+
+Each step is measured by the lines it deletes from both files; a step that
+adds more than it deletes is wrong and is reconsidered.
+
+## Obstacles, known now
+
+- **`v.(e)`** binds a record's names in `e`, and needs them before the run;
+  a `Dynamic` record's are known only during it. The expansion
+  `{ [..] = v; e }` needs either names known statically (a `Dynamic` record
+  then refused in `v.(e)`), or a core node for a scope whose names arrive at
+  run time. A decision for the user.
+- **Typed patterns choose by inferred types** (`(xs : List Int)` takes
+  `[1,2.5]`), so the run depends on the checker's inference. In a shared
+  core the checker would hand the run its choice (elaboration, as Haskell
+  passes type classes), and a run without checking would infer the same.
+  A decision for the user.
+- **The checker's cell tracking** (reading `Mutable` cells in statement
+  order) is a rule the run has no counterpart for; it stays an analysis.
+- **Error messages** name surface forms; the side table must reach every
+  error site, or messages regress.
+- **Speed**: the run's per-form shortcuts (written lists kept native,
+  strings, ranges) must survive as representations; each step is timed on
+  the test suite.
+
+## Size
+
+The expansions are a few hundred lines in `ast.ts`. The deletions are most
+of each file's per-form code: by the count of `case` arms over node kinds,
+on the order of half of each, several thousand lines in all. It is weeks of
+steps, each small, none started until the user agrees to this design.

@@ -62,7 +62,6 @@ const builtins = new Map<string, string>([
     ["JSON", "JSON — JSON text, a named String: to JSON x encodes, from JSON text decodes."],
     ["Z", "Z — the natural number zero, UInt 0; the pattern Z matches 0."],
     ["S", "S n — the natural number after n (n + 1, a UInt); the pattern S k matches 1 and up, binding k to one less."],
-    ["view", "view build match — a constructor building with build, whose pattern takes a value apart by match: the list of its fields, or no match."],
     ["Lambda", "Lambda [p] [e] — the function p -> e; the pattern Lambda p b matches a function of one clause, binding its pattern and body as code."],
     ["return", "return x — x in the monad the context decides (an annotation, a >>=, or IO when run)."],
     ["sequence", "sequence actions — action running each, yielding the list of results."],

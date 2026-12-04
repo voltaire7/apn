@@ -18,10 +18,9 @@ export const NATIVES: Array<[string, number]> = [
     // seq a b: b, once a is evaluated (std/function's seq; foldl's strictness).
     ["intrinsics.seq", 2],
     ["intrinsics.bind", 2], ["intrinsics.negate", 1], ["intrinsics.range", 3], ["intrinsics.ap", 2], ["intrinsics.return", 1], ["intrinsics.throw", 1], ["intrinsics.source", 1],
-    // view build match: a pattern defined by a function taking values apart.
-    ["view", 2],
-    // Whether a value is a function; a function from code and back (the prelude's Lambda).
-    ["intrinsics.isFunction", 1], ["intrinsics.lambda", 2], ["intrinsics.clause", 1],
+    // Whether a value is a function; the function code writes (the prelude's
+    // Lambda); the natural after one (the prelude's S).
+    ["intrinsics.isFunction", 1], ["intrinsics.lambda", 2], ["intrinsics.successor", 1],
     // to T x writes x as a T; from T x reads it back (methods, like map).
     ["to", 2], ["from", 2],
     // The raw value a constructor's _ is (the parser writes it there).
@@ -58,9 +57,12 @@ export const STANDARD_NATIVES: Array<[string, number]> = [
     ["sendRequest", 5], ["toJson", 1], ["prettyJson", 1], ["fromJson", 1],
     ["entropy", 0], ["currentTime", 0], ["zoneOffset", 0], ["p5Object", 2], ["p5SketchType", 0],
 ];
-// The natives that are constructors, each tagging its values with its
-// operator: the list's cons makes x :: xs, a list being [] or x :: xs data.
-export const CONSTRUCTOR_NATIVES = new Map(["intrinsics.cons"].map(name => [name, PRIMITIVE_OPERATORS.get(name)!]));
+// The natives that are constructors, by the tag their values carry (the
+// interpreter's construction): a list is [] or x :: xs, a natural Z or S k,
+// a function of one clause Lambda ps b (docs/intrinsics.md).
+export const CONSTRUCTOR_NATIVES = new Map([
+    ["intrinsics.cons", PRIMITIVE_OPERATORS.get("intrinsics.cons")!], ["intrinsics.successor", "S"], ["intrinsics.lambda", "Lambda"],
+]);
 const ARITIES = new Map([...NATIVES, ...STANDARD_NATIVES]);
 export const STANDARD_NAMES = new Set(STANDARD_NATIVES.map(([name]) => name));
 export const FFI_NAMES = new Set(FFI_NATIVES.map(([name]) => name));

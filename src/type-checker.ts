@@ -17,9 +17,7 @@ import preludeSource from "../lib/prelude.apn" with { type: "text" };
 // The operators that are intrinsics, and those the prelude binds to them (one
 // it defines, f $ x = f x, is a function like any other).
 const INTRINSIC_OPERATORS = new Set(PRIMITIVE_OPERATORS.values());
-// The natives that are constructors, by the operator each is known as here
-// (::, the list's cons), and how many fields each takes.
-const CONSTRUCTOR_OPERATORS = new Map([...CONSTRUCTOR_NATIVES].map(([name, tag]) => [tag, nativeArity(name)!]));
+
 const PRELUDE_OPERATORS = new Set([...INTRINSIC_OPERATORS].filter(op => !MODELED.has(op)));
 // What evaluateBuiltinApp gives an application of no builtin.
 const NOT_BUILTIN = Symbol("not a builtin");
@@ -163,14 +161,8 @@ interface Known {
 // ra f seed = my (v, _ -> f v) seed xs is the call's f); origin is the summary
 // it copies, which calls are cached by, and substituted the names it maps.
 interface Summary { clauses: (ClauseOrder & { body: Expr; guard?: Expr })[]; scope: Scope; captured?: string[]; origin?: Summary; substituted?: string[] }
-type ViewParts = { build: Expr; match: Expr; scope: Scope };
 interface Entry {
     type: Ty;
-    // A view's matcher (Nat = view build match): its pattern's fields are what
-    // the matcher gives. Its builder and matcher as written, which the static
-    // evaluator runs: the name is what build is, its pattern what match gives.
-    view?: Ty;
-    viewParts?: ViewParts;
     // A constructor whose rules give values of other types (sin 0 = 0 before
     // sin x = _): what applying it gives, its type or one of theirs.
     widened?: Ty;
@@ -909,9 +901,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // The program's top-level scope, and the names defined in any other (see CheckOptions).
     let topScope: Scope | undefined;
     const localNames = options.localNames ?? new Map<string, LocalName | undefined>();
-    // The views by name: a known value is taken apart by running the matcher.
-    const views = new Map<string, ViewParts>();
-    for (const [name, entry] of options.initial ?? []) if (entry.viewParts) views.set(name, entry.viewParts);
     // The scopes of record literals, whose names are fields.
     const recordScopes = new WeakSet<Scope>();
     // The names bound nowhere that the list item being inferred reads, by
@@ -2606,15 +2595,16 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     }
     // Whether a call of this head reads its arguments as code (toAST [_],
     // Lambda [x] [x]), by what the head is, never by its name: a native that
-    // reads code (READS_CODE), a view building with one (Lambda = view
-    // intrinsics.lambda ...), or a definition handing a parameter to a call
-    // that reads code (toAST code = intrinsics.syntax code).
+    // reads code (READS_CODE), a name for one (Lambda = intrinsics.lambda),
+    // or a definition handing a parameter to a call that reads code (toAST
+    // code = intrinsics.syntax code).
     const codeReaders = new WeakMap<Entry, boolean>();
     function readsCode(head: Expr, scope: Scope): boolean {
         const native = denotes(head, scope);
         if (native && READS_CODE.has(native)) return true;
         const entry = head.t === "var" ? scope.get(head.name) : undefined;
         if (!entry) return false;
+        if (entry.denotes && READS_CODE.has(entry.denotes)) return true;
         let known = codeReaders.get(entry);
         if (known !== undefined) return known;
         codeReaders.set(entry, false);
@@ -2636,8 +2626,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             walk(body);
             return found;
         };
-        known = entry.viewParts ? readsCode(entry.viewParts.build, entry.viewParts.scope)
-            : !!entry.clauses?.some(c => hands(c.body, new Set(c.params.flatMap(patternNames))));
+        // (A name for a reader reads code: Lambda = intrinsics.lambda.)
+        known = !!entry.clauses?.some(c => !c.params.length ? readsCode(c.body, inner) : hands(c.body, new Set(c.params.flatMap(patternNames))));
         codeReaders.set(entry, known);
         return known;
     }
@@ -2901,17 +2891,19 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     problem(`'${p.tag}' in a pattern takes ${parameters} type${parameters === 1 ? "" : "s"}, or ${parameters + 1} patterns for a value`, e,
                         `write (${p.tag} ${"_ ".repeat(parameters)}${value})`);
                 }
-                // A view's pattern: its fields are what its matcher gives. Which
-                // values it takes apart only the matcher decides, as it runs.
-                if (entry?.view) {
-                    // The matcher takes the value matched: its fields' types
-                    // follow from the value's (MyBox = view Box (Box x -> [x])).
-                    const matcher = resolve(copy(entry.view));
-                    if (matcher.k === "fn" && succeeds(() => unify(copy(matcher.input), copy(expected), e))) unify(matcher.input, expected, e);
-                    const given = matcher.k === "fn" ? resolve(matcher.output) : undefined;
-                    const fields = given?.k === "list" ? given.items ?? p.args.map(() => given.element) : p.args.map(() => variable());
-                    if (fields.length !== p.args.length) problem(`${p.tag} takes ${fields.length} field${fields.length === 1 ? "" : "s"}, not ${p.args.length}`, e);
-                    p.args.forEach((q, n) => bind(q, fields[n] ?? variable(), scope, e, bound));
+                // A constructor the run stores natively (S k, Lambda ps b), or the
+                // value of one of none (Z): its fields are its inputs, and the
+                // value matched is what it makes where it can be (S k takes 2.0,
+                // converting as (n : UInt) does).
+                const stored = entry && !isConstructor(entry) ? boundAs(p.tag, scope) : undefined;
+                if (stored?.kind === "data") {
+                    let made = resolve(copy(entry!.type));
+                    const fields: Ty[] = [];
+                    for (; made.k === "fn"; made = resolve(made.output)) fields.push(made.input);
+                    if (stored.made) { made = resolve(entry!.type); fields.length = 0; }
+                    if (fields.length !== p.args.length) return problem(`${p.tag} takes ${fields.length} field${fields.length === 1 ? "" : "s"}, not ${p.args.length}`, e);
+                    if (succeeds(() => unify(copy(made), copy(expected), e))) unify(made, expected, e);
+                    p.args.forEach((q, n) => bind(q, fields[n], scope, e, bound));
                     return;
                 }
                 // The built-in Type (a program's own constructor named Type is its own).
@@ -5925,7 +5917,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // Whether only a value's shape decides a pattern: literals, constructors,
     // list shapes. A typed pattern (Int n) is left to its conversion.
     function decidedByShape(p: Pattern, scope: Scope): boolean {
-        return p.p === "constr" ? (isConstructor(scope.get(p.tag)) || !!scope.get(p.tag)?.viewParts) && p.args.every(q => decidedByShape(q, scope))
+        return p.p === "constr" ? boundAs(p.tag, scope).kind === "data" && p.args.every(q => decidedByShape(q, scope))
             : p.p === "list" ? p.v.every(q => decidedByShape(q, scope)) : p.p === "cons" ? decidedByShape(p.head, scope) && decidedByShape(p.tail, scope)
             : p.p !== "schema" && p.p !== "typeBind" && p.p !== "as";
     }
@@ -6061,10 +6053,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (PRELUDE_OPERATORS.has(head.name)) return;
         const entry = scope.get(head.name);
         if (!entry || !trustsShape(entry)) return;
+        // So does any function extending a previous meaning (sin (Dual a b) =
+        // ... leaves sin 0.0 to the builtin).
+        const own = resolve(entry.type);
+        if (own.k === "overload" && own.choices.length > 1) return;
         const summary = summaryAt(entry.type, args.length);
         if (!summary) return;
         const entries = args.map(a => ({ type: inferred.get(a) ?? dynamic, ...needed(valueEntry(a, scope)) }));
-        const fails = (c: ClauseOrder) => peek(() => c.params.some((p, n) => decidedByShape(p, scope) && definitelyFails(p, entries[n], 0, 0)), false);
+        const fails = (c: ClauseOrder) => peek(() => c.params.some((p, n) => decidedByShape(p, scope) && definitelyFails(p, entries[n], 0, 0, scope)), false);
         if (!entry.builtin && summary.clauses.length && summary.clauses.every(fails)) failsHere(e, `no clause of '${head.name}' matches these arguments`, runs, "the definition's patterns don't cover this input");
         const failing = certainFail(summary, entries);
         if (failing) failsHere(e, failing, runs);
@@ -6130,8 +6126,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         c.params.forEach((p, n) => {
             const [a, b] = patternScore(p, args[n], c.scope);
             low += a; high += b;
-            if (!definitelyMatches(p, args[n], c.refutable, a)) matches = false;
-            if (definitelyFails(p, args[n], a, b)) fails = true;
+            if (!definitelyMatches(p, args[n], c.refutable, a, c.scope)) matches = false;
+            if (definitelyFails(p, args[n], a, b, c.scope)) fails = true;
         });
         return { low, high, matches, fails };
     }
@@ -6761,7 +6757,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             const entry = scope.get(e.name);
             if (!entry) return {};
             if (/^[A-Z]/.test(e.name) && resolve(entry.type).k === "variant") return { tag: constructorNames.get(e.name) ?? e.name };
-            if (entry.viewParts) return computed(e, scope);
             // A name bound to a known function (a typed call's argument) is it.
             if (entry.fn) return { fn: entry.fn };
             if (!entry.mono && isFunction(entry.type)) return { fn: { e, env: [], scope } };
@@ -6776,7 +6771,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // computed, as its other spellings are.
             if (head.t !== "var") return computed(e, scope);
             const entry = scope.get(head.name);
-            if ((NUMERIC_TYPES.includes(head.name) || EVALUATED_NATIVES.has(head.name) || ["truthy", "Mutable", "to", "from"].includes(head.name)) && entry?.builtin || entry?.viewParts) return computed(e, scope);
+            if ((NUMERIC_TYPES.includes(head.name) || EVALUATED_NATIVES.has(head.name) || ["truthy", "Mutable", "to", "from"].includes(head.name)) && entry?.builtin || entry?.ownTag && !isConstructor(entry)) return computed(e, scope);
             if (/^[A-Z]/.test(head.name)) {
                 // A constructor applied to all its fields.
                 let t = resolve(entry?.type ?? dynamic);
@@ -6847,16 +6842,16 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const entry = scope.get(name);
         if (!entry) return { kind: "free" };
         const t = resolve(entry.type);
-        // (A view is a constructor whose pattern its matcher reads: S k.)
-        if (isConstructor(entry) || entry.view) {
-            let fields = 0;
+        const tag = constructorNames.get(name) ?? entry.ownTag;
+        if (isConstructor(entry) || tag) {
+            let fields = t.k === "intrinsic" ? t.arity ?? 0 : 0;
             for (let f = t; f.k === "fn"; f = resolve(f.output)) fields++;
-            return { kind: "data", tag: entry.view ? name : constructorNames.get(name) ?? entry.ownTag ?? name, fields, made: false };
+            return { kind: "data", tag: tag ?? name, fields, made: false };
         }
-        const op = builtinOperator(t);
-        if (op && CONSTRUCTOR_OPERATORS.has(op)) return { kind: "data", tag: op, fields: CONSTRUCTOR_OPERATORS.get(op)!, made: false };
-        // The empty list is the value of its constructor, [] (Nil = []).
+        // The value of a constructor of none is that constructor (Nil = [], Z = 0).
         if (t.k === "list" && t.items?.length === 0) return { kind: "data", tag: "[]", fields: 0, made: true };
+        const natural = knownNatural(entry);
+        if (natural && !natural.fields.length) return { kind: "data", tag: natural.name, fields: 0, made: true };
         // A lambda read as the function type it spells (Handler = a -> Int).
         if (t.k === "fn" || t.k === "type" && resolve(t.value).k === "fn") return { kind: "written" };
         if (t.k === "factory") return { kind: "type", arity: 2, computed: false };
@@ -7082,10 +7077,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         } else if (p.p === "constr" && value.tag === p.tag && value.payload?.length === p.args.length) {
             // A constructor's fields, as the value was built (rest in Cons x rest).
             p.args.forEach((q, n) => bindKnown(q, demand(value.payload![n]) ?? {}, env, refutable));
-        } else if (p.p === "constr" && views.has(p.tag)) {
-            // A view's fields, as its matcher gives them.
-            const fields = viewFields(p.tag, value);
-            if (fields) p.args.forEach((q, n) => bindKnown(q, fields[n] ?? {}, env, refutable));
+        } else if (p.p === "constr" && knownNatural(value)?.name === p.tag) {
+            // A natural's fields, as its construction gives them (S k: k).
+            const fields = knownNatural(value)!.fields;
+            p.args.forEach((q, n) => bindKnown(q, fields[n] ?? {}, env, refutable));
         } else if (p.p === "schema" && p.type.t === "app" && p.type.f.t === "app" && p.type.f.f.t === "var" && p.type.f.f.name === "Vect"
             && [p.type.f.a, p.type.a].every(x => x.t === "placeholder" || x.t === "var" && /^[a-z]/.test(x.name) && !refutable.has(x.name))) {
             // (xs : Vect n a), n and a free: the whole list, n its length if known.
@@ -7354,8 +7349,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (!entry) return undefined;
                 if (/^[A-Z]/.test(e.name) && resolve(entry.type).k === "variant") return { tag: constructorNames.get(e.name) ?? e.name };
                 if (entry.lazyTop) return forceLazyTop(entry.lazyTop, depth);
-                // A view's name is what its builder is.
-                if (entry.viewParts) return evaluateKnown(entry.viewParts.build, new Map(), entry.viewParts.scope, depth + 1);
                 const type = /^[A-Z]/.test(e.name) && resolve(entry.type).k === "type" ? { type: entry.type } : {};
                 if (!entry.mono && isFunction(entry.type)) return { fn: { e, env: [], scope }, ...type };
                 if (type.type) return type;
@@ -7780,8 +7773,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             const element = value(args[0])?.type, t = element && resolve(element);
             return t?.k === "type" ? { type: { k: "type", value: list(t.value) } } : undefined;
         }
-        // view build match is what build is (its pattern runs match: see viewFields).
-        if (head.name === "view" && builtin && args.length === 2) return value(args[0]);
+        // S k: the natural after k, as the run's intrinsics.successor gives it.
+        if ((entry?.denotes ?? denotes(head, scope)) === "intrinsics.successor" && args.length === 1) {
+            const given = readMutable(value(args[0])) ?? {}, n = numericOf(given);
+            return n === undefined || !knownNatural(given) ? undefined : attempt(() => typedArithmetic("+", castNumeric("UInt", n), integer(1n)));
+        }
         if (head.name === "truthy" && (builtin || namesTruthy(scope)) && args.length === 1) {
             const b = truth(value(args[0]));
             return b === undefined ? undefined : { boolean: b };
@@ -7792,7 +7788,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             const n = numericOf(readMutable(value(args[0])));
             return n === undefined ? undefined : attempt(() => castNumeric(head.name, n, ["Float", "Float32", "Float64"].includes(head.name)));
         }
-        if (/^[A-Z]/.test(head.name) && !entry?.viewParts) {
+        if (/^[A-Z]/.test(head.name)) {
             let t = resolve(entry?.type ?? dynamic);
             for (let n = 0; n < args.length && t.k === "fn"; n++) t = resolve(t.output);
             return t.k === "variant" ? { tag: constructorNames.get(head.name) ?? head.name, ...args.length ? { payload: args.map(a => value(a) ?? {}) } : {} } : undefined;
@@ -7809,8 +7805,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // A named function applied: its clauses, or its result's shape.
     function evaluateNamedCall(head: Extract<Expr, { t: "var" }>, args: Expr[], entry: Entry | undefined, env: Map<string, Known>, scope: Scope, depth: number, apply: (f: Known | undefined, given: Known[]) => Known | undefined): Known | Tail | undefined {
         const value = (x: Expr) => evaluateKnown(x, env, scope, depth);
-        // A view applied: its builder applied.
-        if (entry?.viewParts) return apply(value(head), args.map(a => value(a) ?? {}));
         if (entry && args.length === 1 && gotten(resolve(entry.type))) return apply(value(head), [value(args[0]) ?? {}]);
         if (!trustsShape(entry)) return undefined;
         const values = args.map(a => lazyValue(() => value(a), { exprs: [a], env }));
@@ -8033,35 +8027,25 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (n.kind === "float") return { float: n.v };
         return { number: n };
     }
-    // What a view's matcher takes from a known value, run as the run runs it:
-    // the fields it gives, null when it certainly takes nothing, undefined when
-    // that is not known here (a matcher of several clauses is left to the run).
-    function viewFields(tag: string, argument: Known): Known[] | null | undefined {
-        const parts = views.get(tag);
-        let match = parts?.match;
-        while (match?.t === "block" && match.style === "(" && match.stmts.length === 1) match = match.stmts[0];
-        if (!parts || match?.t !== "patternLambda" && match?.t !== "lambda" || match.params.length !== 1) return undefined;
-        const [param] = match.t === "lambda" ? [{ p: "var", name: match.params[0] } as Pattern] : match.params;
-        const names = patternNames(param), refutable = new Set(names.filter((x, i) => names.indexOf(x) !== i));
-        const value = demand(argument) ?? {};
-        const rank = peek(() => rankClause({ index: 0, place: 0, params: [param], refutable, scope: parts.scope }, [{ type: knownType(value), ...value }]), undefined);
-        if (!rank) return undefined;
-        if (rank.fails) return null;
-        if (!rank.matches) return undefined;
-        const env = new Map<string, Known>();
-        bindKnown(param, value, env, refutable);
-        const guard = match.t === "patternLambda" ? match.guard : undefined;
-        if (guard) {
-            const holds = truth(evaluateKnown(guard, env, parts.scope, 0));
-            if (holds === undefined) return undefined;
-            if (!holds) return null;
-        }
-        const given = evaluateKnown(match.body, env, parts.scope, 0);
-        return given?.items ?? undefined;
+    // A known number as the natural it converts to, as the run's construction
+    // reads it (Z, or S and its predecessor): null when it is no natural,
+    // undefined when it is no known number (one not computed yet stays so).
+    function knownNatural(argument: Known): { name: string; fields: Known[] } | null | undefined {
+        const n = numericOf(argument);
+        if (n === undefined) return undefined;
+        let u: Numeric;
+        try { u = castNumeric("UInt", n); } catch { return null; }
+        if (u.kind !== "int") return null;
+        return u.v === 0n ? { name: "Z", fields: [] } : { name: "S", fields: [knownNumber(castNumeric("UInt", integer(u.v - 1n))) ?? {}] };
     }
     // Does this argument always match p? Only what the checker knows exactly
     // qualifies (list lengths, literal values, exact types); repeated names never do.
-    function definitelyMatches(p: Pattern, argument: Entry, refutable: Set<string>, score: number): boolean {
+    // (A constructor the run stores natively, S or Lambda, in scope: one a
+    // known number's construction is decided by; see knownNatural.)
+    function storedNatively(p: Pattern, scope?: Scope): boolean {
+        return !!scope && p.p === "constr" && !p.typed && boundAs(p.tag, scope).kind === "data" && !isConstructor(scope.get(p.tag));
+    }
+    function definitelyMatches(p: Pattern, argument: Entry, refutable: Set<string>, score: number, scope?: Scope): boolean {
         const irrefutable = (q: Pattern) => q.p === "wildcard" || q.p === "var" && !refutable.has(q.name);
         if (irrefutable(p)) return true;
         if (p.p === "int" || p.p === "float") return equalsNumber(argument, p.v) === true;
@@ -8069,8 +8053,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (p.p === "string") return argument.string === p.v;
         if (p.p === "char") return argument.char === p.v;
         if (p.p === "range") return !!argument.index && !argument.index.terms.size && argument.index.constant >= p.lo && argument.index.constant <= p.hi;
-        // A view's: the fields its matcher certainly gives.
-        if (p.p === "constr" && views.has(p.tag)) return !!viewFields(p.tag, argument) && p.args.every(irrefutable);
+        // A natural's: Z or S, as its number is.
+        if (storedNatively(p, scope) && knownNatural(argument)?.name === (p as Extract<Pattern, { p: "constr" }>).tag) return (p as Extract<Pattern, { p: "constr" }>).args.every(irrefutable);
         // A value of a program's own type, as it is, binding it whole.
         if (p.p === "constr" && p.typed && p.args.length === 1 && !TYPE_NAMES.has(p.tag)) return score === 1 && irrefutable(p.args[0]);
         // A constructor the argument was visibly built with, its fields bound plainly.
@@ -8106,15 +8090,15 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     }
     // Can this argument never match p? Literal mismatches, known lengths, and
     // typed patterns that the argument's type cannot satisfy.
-    function definitelyFails(p: Pattern, argument: Entry, low: number, high: number): boolean {
+    function definitelyFails(p: Pattern, argument: Entry, low: number, high: number, scope?: Scope): boolean {
         if (p.p === "int" || p.p === "float") return equalsNumber(argument, p.v) === false;
         if (p.p === "bool") return boolOf(argument) !== undefined && boolOf(argument) !== p.v;
         if (p.p === "string") return argument.string !== undefined && argument.string !== p.v;
         if (p.p === "char") return argument.char !== undefined && argument.char !== p.v;
         if (p.p === "range") return !!argument.index && !argument.index.terms.size && (argument.index.constant < p.lo || argument.index.constant > p.hi);
         if (p.p === "constr" && TYPE_NAMES.has(p.tag)) return low === -1000 && high === -1000;
-        // A view's whose matcher certainly takes nothing from the value.
-        if (p.p === "constr" && views.has(p.tag)) return viewFields(p.tag, argument) === null;
+        // A known number takes only the constructor its natural is (Z, S).
+        if (storedNatively(p, scope) && knownNatural(argument) !== undefined) return knownNatural(argument)?.name !== (p as Extract<Pattern, { p: "constr" }>).tag;
         // A typed pattern names a type, not a constructor: (s : Shape) takes Circle 1.
         if (p.p === "constr") return !p.typed && argument.tag !== undefined && argument.tag !== p.tag;
         if (p.p === "list") return listLength(argument, p.v.length) === false || p.v.some((q, n) => itemFails(q, argument, n));
@@ -8321,8 +8305,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             case "schema": return !freeListType(p.type, scope);
             case "int": return true;
             case "constr": {
-                // A view's matcher may convert (S k binds a UInt).
-                if (scope.get(p.tag)?.viewParts) return true;
+                // A constructor the run stores natively may convert (S k binds a UInt).
+                if (boundAs(p.tag, scope).kind === "data" && !isConstructor(scope.get(p.tag))) return true;
                 const constructor = resolve(scope.get(p.tag)?.type ?? dynamic);
                 if (constructor.k === "type" && !variables(constructor.value).size || constructor.k === "record" || constructor.k === "list") return true;
                 // A variant whose payload patterns convert (Some (Float x)).
@@ -8669,19 +8653,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (scope !== topScope && !localNames.has(name)) localNames.set(name, owner ? { owner, field: recordScopes.has(scope) } : undefined);
         try {
             defineIn(name, clauses, scope, location);
-            const defined = scope.get(name);
-            // A view's definition (X = view build match) keeps its matcher's
-            // type for its pattern.
-            const [clause] = clauses;
-            let body = clause?.body;
-            while (body?.t === "block" && body.style === "(" && body.stmts.length === 1) body = body.stmts[0];
-            const entry = scope.get(name);
-            if (clauses.length === 1 && !clause.params.length && body?.t === "app" && body.f.t === "app" && body.f.f.t === "var" && body.f.f.name === "view"
-                && scope.get("view")?.builtin && entry) {
-                entry.view = infer(body.a, scope);
-                entry.viewParts = { build: body.f.a, match: body.a, scope };
-                views.set(name, entry.viewParts);
-            } else views.delete(name);
         }
         finally { if (ownDefinitions.has(scope)) ownDefinitions.get(scope)!.add(name); else ownDefinitions.set(scope, new Set([name])); }
     }
@@ -8776,8 +8747,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         defineBinding(name, clauses, scope, location, scope.get(name));
         // A name for a constructor is that constructor (NewBox = Box), as for
         // an operator (constructorOperators).
-        const [only] = clauses, to = clauses.length === 1 && !only.params.length && only.body.t === "var" ? constructorNames.get(only.body.name) ?? scope.get(only.body.name)?.ownTag : undefined;
-        if (to) constructorNames.set(name, to); else constructorNames.delete(name);
+        // (So is a name for a constructor the run stores natively: S =
+        // intrinsics.successor, its tag a fact of the native.)
+        const [only] = clauses, native = clauses.length === 1 && !only.params.length ? intrinsicName(only.body, scope) : undefined;
+        const to = clauses.length === 1 && !only.params.length && only.body.t === "var" ? constructorNames.get(only.body.name) ?? scope.get(only.body.name)?.ownTag
+            : native && CONSTRUCTOR_NATIVES.get(native);
+        if (to) { constructorNames.set(name, to); const entry = scope.get(name); if (entry) entry.ownTag = to; } else constructorNames.delete(name);
         const defined = scope.get(name), named = defined && namedSubtype(name, defined.type);
         // A scalar type's refinement is a named type of its own (Pos = (n :
         // Int) | n > 0), as at runtime; any refinement is known by its name in
@@ -9306,17 +9281,13 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // Prefix - is the prelude's negate (toAST writes -x as ["negate","x"]).
     scope.set("intrinsics.negate", { type: { k: "intrinsic", name: "negate", arity: 1 } });
     native("while", [list(variable()), variable()], io(empty));
-    // view build match: what build makes, its pattern taking values apart by match.
-    {
-        const built = variable();
-        scope.set("view", { type: fn(built, fn(fn(variable(), variable()), built)) });
-    }
     native("for", [list(variable()), variable()], io(empty));
     // Whether a value is a function; a function from code and back (the
     // prelude's Lambda): what a function is, the checker leaves to the run.
     scope.set("intrinsics.isFunction", { type: fn(variable(), atom("Bool")) });
     scope.set("intrinsics.lambda", { type: fn(variable(), fn(variable(), explicitDynamic)) });
-    scope.set("intrinsics.clause", { type: fn(variable(), list(variable())) });
+    // (Its parameter converts, as (k : UInt) does: S 4.)
+    scope.set("intrinsics.successor", { type: fn(atom("UInt"), atom("UInt"), undefined, true) });
     scope.set("do", { type: { k: "intrinsic", name: "do" } });
     scope.set("intrinsics.match", { type: { k: "intrinsic", name: "match", arity: 2 } });
     // The raw value a constructor's _ is (Percent x = ... : _).
@@ -9346,7 +9317,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         scope.set(name, rule ? { ...entry, type: { k: "intrinsic", name: rule[0], arity: rule[1] } } : entry);
     }
     for (const entry of scope.values()) { entry.inherited = true; entry.builtin = true; }
-    for (const [name, entry] of scope) if (entry.viewParts) views.set(name, entry.viewParts);
     if (options.initial) for (const [name, entry] of copyTypeScope(options.initial)) scope.set(name, entry);
     // The prelude's own instances (lists' >>=) are its own: the intrinsics
     // the checker types already cover them.
@@ -9458,7 +9428,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             if (v.tag === d.name) t = { ...t, shared: true } as Ty;
             scope.set(v.tag, { type: t, declaration: d, ownTag: v.tag });
-            views.delete(v.tag);
         }
         constructors = d.variants.map(v => ({ tag: v.tag, type: scope.get(v.tag)!.type }));
         // A constructor's logic is a clause of its fields giving a value
@@ -9687,6 +9656,12 @@ export function builtinSignature(name: string): string | undefined {
             for (const [key, entry] of scope) {
                 const written = entry.builtin && resolve(entry.type).k === "fn" ? signatureText(entry.type) : undefined;
                 if (written) found.set(key, written);
+                // (The intrinsics are the fields of one record: intrinsics.successor.)
+                const record = key === "intrinsics" && entry.builtin ? resolve(entry.type) : undefined;
+                if (record?.k === "record") for (const [field, t] of record.fields) {
+                    const text = resolve(t).k === "fn" ? signatureText(t) : undefined;
+                    if (text) found.set(`intrinsics.${field}`, text);
+                }
             }
         } });
     }

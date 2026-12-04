@@ -256,12 +256,14 @@ export function lex(src: string): Token[] {
     }
     toks.push({ k: "eof", pos: src.length });
     // True or False starting a statement or an item, before =, is the name it
-    // defines, as any capitalized name there is (Bool's constructors are
-    // names: [True = a, False = b]); in a pattern (f True = 1) it is the value.
+    // defines, as any capitalized name there is, and after . the field it
+    // names (Bool's constructors are names: [True = a, False = b], h.True);
+    // in a pattern (f True = 1) it is the value.
     toks.forEach((t, n) => {
         const before = toks[n - 1], after = toks[n + 1];
         const starts = !before || ["newline", "indent", "dedent"].includes(before.k) || before.k === "sym" && ["[", ",", "{", ";"].includes(before.v);
-        if (t.k === "kw" && (t.v === "True" || t.v === "False") && starts && after?.k === "sym" && after.v === "=") toks[n] = { k: "ident", v: t.v, pos: t.pos };
+        const field = before?.k === "sym" && before.v === "." && before.pos + 1 === t.pos;
+        if (t.k === "kw" && (t.v === "True" || t.v === "False") && (starts && after?.k === "sym" && after.v === "=" || field)) toks[n] = { k: "ident", v: t.v, pos: t.pos };
     });
     return toks;
 }

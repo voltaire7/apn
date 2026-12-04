@@ -30,18 +30,17 @@ as lambdas, and lists the ones that are not.
 | 2 | Clauses: lambdas with patterns and guards, tried most specific first | `p \| g -> e` | present |
 | 3 | A scope binding its names for all of itself | `{ xs = 1 :: xs; ... }` | present |
 | 4 | Data: a constructor's value, and its pattern, the value applied | `Box x = _`, `v [Box = f]` | present |
-| 5 | Views: a pattern defined by a function that takes a value apart | `view build match` | present |
-| 6 | Sets: types as values, union, intersection, refinement, membership | `A \| B`, `x : T` | present |
-| 7 | Actions as values, run only by statements and `<-` | `x <- m` | present |
-| 8 | Code as data: a list keeps its items as written | `[x + 1]` | present |
-| 9 | Evaluation order: laziness by default, `intrinsics.seq` to force, `fail` to stop | `seq a b` | present |
+| 5 | Sets: types as values, union, intersection, refinement, membership | `A \| B`, `x : T` | present |
+| 6 | Actions as values, run only by statements and `<-` | `x <- m` | present |
+| 7 | Code as data: a list keeps its items as written | `[x + 1]` | present |
+| 8 | Evaluation order: laziness by default, `intrinsics.seq` to force, `fail` to stop | `seq a b` | present |
 
 Literals (numbers, characters, strings) are spellings of values whose models
 are in [intrinsics](intrinsics.md). The natives no APN definition can replace
 are grouped there, under
 [what only the interpreter can do](intrinsics.md#what-only-the-interpreter-can-do):
-they are effects (7), evaluation order (9), reading values as data (6) and
-code as data (8).
+they are effects (6), evaluation order (8), reading values as data (5) and
+code as data (7).
 
 ### 1–3. Functions
 
@@ -51,34 +50,22 @@ functions. A block's bindings are the one thing a lambda does not express: a
 name new to the block is bound for the whole block, which is what recursion
 needs.
 
-### 4–5. Data and views
+### 4. Data
 
 A constructor's value is a function of a record of functions by constructor
-([in lambdas](lambda.md#data): `Box x = _` is `h -> h.Box x`), and its
-pattern is that application, so data needs no primitive to be taken apart. A
-**view** is a builder and a matcher, given by functions rather than a keyword
-([views](semantics.md#patterns-variants-and-scope)): a value not stored as
-data is taken apart by a matcher of its own: a number is not
-stored as `S (S Z)`, nor a function as `Lambda` data. The built-in views are
-the prelude's: `Lambda` ([intrinsics](intrinsics.md#functions-lambda)), and
-`Z` and `S`:
+([in lambdas](lambda.md#data): `Box x = _` is `h -> h.Box x`, and a function
+written so is equal to it), and its pattern is that application, so data
+needs no primitive to be taken apart. Some values are stored natively and are
+data all the same, each with its APN definition in
+[intrinsics](intrinsics.md): a list is `[]` or `x :: xs`, a natural `Z` or
+`S k`, a function of one clause `Lambda ps b`. The interpreter stores a
+constructor's value as its constructor and fields, a number as a bigint and a
+function as a closure, faster ways to compute the same application; a
+nullary constructor (`None = _`, `Z`) is its value. The checker computes
+through them on what it knows, as it runs any pure code, so `Vect (S k) a`
+and `factorial 3` in a type are computed.
 
-```apn
-Z = view (0 : UInt) ((n : UInt) | n == 0 -> [])
-S = view ((k : UInt) -> k + 1) ((n : UInt) | n > 0 -> [n - 1])
-```
-
-The checker runs a view's builder and matcher on what it knows, as it runs any
-pure code, so `Vect (S k) a` and `factorial 3` in a type are computed through
-them.
-
-The matcher gives the fields or does not match. One arity per name holds for
-free: the builder takes as many arguments as the matcher gives fields. The
-interpreter stores a constructor's value as its constructor and fields, a
-faster way to compute the application; a nullary constructor (`None = _`) is
-its value, as a nullary view is the value it builds.
-
-### 6. Sets
+### 5. Sets
 
 A type is the set of its values: `|` and `&` are union and intersection,
 `intrinsics.refine` is a refinement (`(n : Int) | n > 0`), and `x : T` asks
@@ -87,9 +74,9 @@ for membership, converting where `T` declares a conversion
 same sets decided early: what it cannot decide is checked as the program runs.
 
 A typed pattern `(x : T)` is membership read as a pattern, as `[a, b] = xs` is
-a list read as one ([symmetry](symmetry.md)), not a view. A view takes a value
-apart by a function of the value; a typed pattern asks which set the value is
-in, which the value alone does not say:
+a list read as one ([symmetry](symmetry.md)), not a constructor's: a
+constructor's pattern takes the value apart by what made it; a typed pattern
+asks which set the value is in, which the value alone does not say:
 
 ```apn
 f (xs : List Int) = "ints"
@@ -101,7 +88,7 @@ kind (b : Box t) = t      # kind (Box 1.5) is Float: t is a type, no part of b
 `(b : Box t)` binds a type variable; a matcher sees neither, and the checker
 would still need a rule to give the binding the type `T`.
 
-### 7–9. Effects, code, order
+### 6–8. Effects, code, order
 
 An action is a function of the world ([intrinsics](intrinsics.md#effects-and-references)),
 so applying one runs nothing. A list literal is code: its items keep the scope
@@ -137,7 +124,8 @@ during it ([record-scoped expressions](semantics.md#record-scoped-expressions)).
 The next steps toward one rule for functions and types, and a lambda core,
 are in the [plan](lambda-plan.md).
 
-1. Views as a primitive; `S`/`Z` and the view of functions (`Lambda`) move to the prelude (done).
+1. `S`, `Z` and `Lambda` are constructors of values stored natively, with APN
+   definitions; the `view` primitive is gone (done).
 2. Natives with a definition move to the prelude, which the checker types and
    evaluates as it does any prelude function; the interpreter (and the
    checker's evaluator) keep the native only as a faster way to compute.

@@ -152,12 +152,10 @@ names (the lexer's last pass), and a backticked name that is a name is an
 error. Patterns as application (2) is built too: a constructor pattern
 matches through `construction`, the definition `cases` applies handlers by;
 `tag` and `untag` left the language (`intrinsics.tag` remains as what a
-constructor's `_` is, written by the parser), and a view's matcher takes a
-constructor's values apart by its pattern (`view Box (Box x -> [x])`), the
-checker typing its fields from the value matched. Numbers as data (3) is
-built by one rule rather than by moving `Z` and `S` into the interpreter:
+constructor's `_` is, written by the parser). Numbers as data (3) is
+built by one rule:
 any value but a record or map, given a record of functions, is taken apart by
-the first key whose pattern (the constructor or view it names, given a field
+the first key whose pattern (the constructor it names, given a field
 for each it takes: `keyPattern`) matches it, so `5 [Z = 0, S = k -> k]` is 4
 and `[1,2] [Cons = x -> xs -> x, Nil = 0]` is 1; a record no longer indexes a
 list (`xs [a = 0]` and its assignment are gone). Lists are data the same way:
@@ -168,71 +166,17 @@ in a pattern as the constructor is (`constructorPattern`: `Cons x xs` is
 
 Decided on the user's "just do the rest" (say so if any is wrong):
 
-- **`view` stays.** It is the one primitive that lets the prelude define `Z`,
-  `S` and `Lambda` in APN; removing it would move all three into the
-  interpreter, against "define as much of the language as possible in APN
-  itself", and against the user's earlier choice to keep numbers as APN
-  views. A program's own views keep their pattern spelling.
-- **`h -> h.Circle 1` is not `Circle 1`** (`==` is `False`, as now). A
-  constructor's value belongs to its type (`typeOf`), and a pattern takes it
-  apart; a lambda handing the same fields to the same handler acts alike
-  given handlers but is a function, which `Circle r` does not take apart.
-
-Decided by the user: data is functions (the Scott encoding), so `tag`, `untag`
-and `view` go, and features come from syntax over `->`. What stays primitive:
-`->` (binding a name in code's scope), reading a function's code (`Lambda`'s
-matcher, the quote), and the identity of a constructor's values (below).
-
-**1. `_` is the handler call.** In a constructor's body, `_` is the value that
-hands its fields to the function its constructor names in a record of
-functions (the decision in 4):
-
-```apn
-Box x = _                    # Box x = h -> h.Box x
-Option a = Some a | None     # Some x = h -> h.Some x; None = h -> h.None
-```
-
-A constructor with logic (`Percent (Float x) = x > 100 ? Percent 100.0 : _`)
-keeps its meaning, `_` being that lambda. The run keeps storing values as
-`variant` objects, as the intrinsics rule allows ("may only store or compute
-it faster"); they must behave exactly as these lambdas. `Interpreter.cases`
-(a value applied to handlers) is that behavior today, by position
-(`Some 123 (y -> y) 0`); it becomes the record form
-(`Some 123 [Some = y -> y, None = 0]`) and the definition of patterns rather
-than a rule beside them.
-
-**2. A pattern is the value applied.** A constructor pattern is the value
-applied to a record of functions, its constructor's taking the fields and
-every other one the next clause:
-
-```apn
-f (Some y) = y + 1
-f None = 0
-# is: f o = o [Some = y -> y + 1, None = 0]
-```
-
-Nested and literal patterns (`Some 1`, `Some (Some x)`) fall to the next
-clause from inside their handler; ranking (`clausePlaces`) and exhaustiveness
-are unchanged. Implement as the meaning of constructor patterns in
-`matchPattern` (and the checker's), deleting the `tag`/`untag` path, never as a
-second path beside it.
-
-**3. Numbers and functions.** A number is `Z | S UInt` data: `Z` and `S k`
-take it apart as constructors do, given a record of functions or in a pattern
-(built, with `Z` and `S` kept as the prelude's views, the run storing numbers
-as `bigint`). Functions keep `Lambda` (its matcher is the quote). A
-program's own views over values that are not data (`Nat` in
-`docs/semantics.md`) have no pattern spelling left: they become functions
-applied to handlers. Decide with the user what happens to `view` for them.
-
-**4. Identity: names in the code.** Decided by the user (option B): a
-constructed value's code names its constructor (`h -> h.Box x`), so
-`Box 1 != Wrapper 1` because they are written differently, and `==` keeps one
-rule, "written alike": `(+ 1) == x -> x + 1` and
-`Lambda [x] [Lambda [y] [x]] == x -> y -> x` stay `True`. Rejected: identity by
-where code was written (it would make those two `False`) and purely
-structural data (`Some 1 == Ok 1`, `None == False`, named types like `UserId`
-no longer distinct, values printed without names).
+- **`view` is gone** (the user's call): `Z`, `S` and `Lambda` are
+  constructors of values the interpreter stores natively (a bigint, a
+  closure), as lists and `Bool` are, each with its APN definition in
+  `docs/intrinsics.md`: `construction` reads a natural as `Z`/`S` (through
+  the `UInt` conversion) and a one-clause function as `Lambda`, and
+  `CONSTRUCTOR_NATIVES` names their constructors (`intrinsics.successor`,
+  `intrinsics.lambda`). A program's own view has no spelling left.
+- **`h -> h.Circle 1 == Circle 1`** (the user's call): a constructed value is
+  its Scott form, so a function written `h -> h.C fields` equals the value C
+  made of equal fields (`scottForm`); the field names its constructor as a
+  record's key does (`h.Cons` is `::`).
 
 ### Lambda: what was left, and how it was settled
 
@@ -245,8 +189,8 @@ no longer distinct, values printed without names).
   tested.
 - **`READS_CODE`** now lists natives only (`debug`, `intrinsics.written`,
   `intrinsics.syntax`, `intrinsics.lambda`); a function reads an argument as
-  code when it hands that parameter to a call that does, or is a view
-  building with one (the checker's `readsCode`), so `toAST`, `toLambda`,
+  code when it hands that parameter to a call that does, or is a name for
+  one (the checker's `readsCode`), so `toAST`, `toLambda`,
   `Lambda` and a program's own wrappers follow from their definitions.
 - **Builtins** (built): a native the prelude defines (`MODELED`) is that
   definition for `==`, `<=`, `&`, `|` and `Lambda` (`definitionOf`); one with
@@ -335,8 +279,8 @@ A project, not a step: translate the surface once to a small core (lambdas,
 clauses, `tag`, host names) and have the run and the checker each read only
 the core. Today `src/interp.ts` and `src/type-checker.ts` (about 9,500 lines)
 each handle every surface form. The checker then is "the program over the
-program", and could in time be written in APN over code as data. Propose it
-with a written design before any code.
+program", and could in time be written in APN over code as data. The written
+design is [one core](one-core.md); nothing is built until the user agrees.
 
 ## How to work with this user
 

@@ -1303,36 +1303,28 @@ Box 5                           # Box 5; typeOf (Box 5) is Box Int
 unbox (Box x) = x               # unbox (Box 5) is 5: Box 5 [Box = x -> x]
 ```
 
-A **view** is a pattern defined by a function: `view build match` is a
-constructor that builds with `build`, and whose pattern takes a value apart by
-`match`, a function giving the list of its fields, or matching nothing (no
-clause of it fits). The pattern takes as many fields as `build` takes
-arguments; a matcher giving another count is an error. A nullary view (`build`
-a value, not a function) is that value wherever it is used:
+Some values the interpreter stores natively are constructors' values all the
+same, each with its APN definition in [intrinsics](intrinsics.md): a list is
+`[]` or `x :: xs` (`Nil` and `Cons`), a natural `Z` or `S k` (`UInt = Z | S
+UInt`), a `Bool` `True` or `False`, and a function of one clause
+`Lambda ps b` (its code: see `Lambda` below). Their constructors
+build and take apart as any constructor does: `S 4` is 5, `S k = 5` binds `k`
+to 4, `5 [Z = 0, S = k -> k]` is 4, and `S k` takes a number as `(n : UInt)`
+converts it (`2.0` is `S 1`; `-1` is neither `Z` nor `S`):
 
 ```apn
-Nat = view (k -> k + 1) (n | n > 0 -> [n - 1])
-Zero = view 0 (0 -> [])
-fact Zero = 1
-fact (Nat k) = (k + 1) * fact k
+fact Z = 1
+fact (S k) = (k + 1) * fact k
 fact 5                          # 120
-Nat 4                           # 5
 ```
 
-The fields' types are what the matcher gives. Which values a view's pattern
-matches only the matcher decides, so the checker leaves it to the run. A view
-is a constructor in every other respect: given fields on the left of `=` it
-destructures (`S k = 5` binds `k` to 4, as `Some x = Some 1` binds `x`), and
-as a record's key it takes a value apart (`5 [Z = 0, S = k -> k]`).
+A constructed value is its Scott form, `h -> h.C fields` ([lambda
+calculus](lambda.md#data)), so a function written that way is equal to it:
+`(h -> h.Box 1) == Box 1` is `True`, and so are `(h -> h.S 4) == 5` and
+`(h -> h.Cons 1 []) == [1]`, the field naming its constructor as a record's
+key does.
 
-A view's matcher takes a constructor's values apart by the constructor's own
-pattern, and the checker types the fields from the value matched:
-
-```apn
-MyBox = view Box (Box x -> [x]) # MyBox x matches Box 5, as Box x does
-```
-
-A nullary constructor (`None = _`) is its value, which no view can build.
+A nullary constructor (`None = _`) is its value.
 
 A constructed value applied to a record of functions by constructor is
 taken apart by them, and a constructor's pattern is that application (`f
@@ -1356,7 +1348,7 @@ True [True = 1, False = 2]          # 1
 ```
 
 Any value but a record or map is taken apart the same way: each key of the
-record names a constructor or view, the key's pattern is that name given a
+record names a constructor, the key's pattern is that name given a
 field for each it takes (`Some x`, `Cons x xs`, `S k`, `None`), and the value
 gives the function of the first key whose pattern matches it, applied to the
 fields; one no key takes apart is an error. So a number is taken apart by the
@@ -1609,8 +1601,8 @@ factorial 20                     # 2432902008176640000, a UInt
 S (S Z)                          # 2, a UInt
 ```
 
-A function is taken apart into its code by `Lambda`, the prelude's
-[view](#patterns-variants-and-scope): `Lambda ps b` matches a function of one
+A function is taken apart into its code by `Lambda`, its
+[constructor](#patterns-variants-and-scope): `Lambda ps b` matches a function of one
 clause, binding `ps` to its patterns and `b` to its body, as [code](#code)
 written in the function's scope; built, `Lambda ps [e]` is the lambda of those
 patterns, written where `e` was. The patterns are all its parameters, as

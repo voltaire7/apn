@@ -643,9 +643,12 @@ Array helpers belong in `lib/std/array.apn`. Tests: `tests/array-test.ts`.
 - A constructor's `_` is `intrinsics.tag`, which the parser writes: a
   `variant` of the constructor's family (`ownerFamily`), typed by its shape
   (`taggedType`). A constructor pattern is the value applied: `matchPattern`
-  and `cases` share `construction` (a value's constructor and fields). A view
-  pattern's matcher takes the value matched, so the checker unifies its input
-  with the value's type and types the fields from it.
+  and `cases` share `construction` (a value's constructor and fields), which
+  also reads values stored natively: a list's `[]`/`::`, a natural's `Z`/`S`
+  (through the `UInt` conversion), a one-clause function's `Lambda`
+  (`clauseOf`). Their constructor natives are `CONSTRUCTOR_NATIVES`; the
+  checker keeps a name bound to one as `ownTag` and reads known numbers with
+  `knownNatural`, its pattern typing its fields from the native's inputs.
   Tests: `tests/core-test.ts`.
 - A capitalized function is a `type` value with `alias`: its clauses as a
   `clauseFn` (`run`), so choosing among them is a function's; `construct`

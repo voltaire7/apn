@@ -352,7 +352,7 @@ function helpText(): string {
         `  'a' + 1 is 'b' (a Char is its code point); "hi" 1 is 'i' (String = List Char)`,
         `  f Z = 1; f (S k) = ... (UInt as naturals: Z is 0, S k matches k + 1)`,
         `  f (Lambda p b) = ... (a function as code: Lambda [x] [x + 1] is x -> x + 1)`,
-        `  Nat = view (k -> k + 1) (n | n > 0 -> [n - 1]) (a pattern defined by a function)`,
+        `  (h -> h.Box 1) == Box 1 (a constructed value is its Scott form)`,
         `  Vec n a = Nil -> Vec Z a | Cons a (Vec k a) -> Vec (S k) a (indexed family)`,
         `  to String x; from String "42"; to JSON x; from JSON text; (cs : String) joins Chars`,
         `  describe Int = ...  (a bare type name in a pattern matches that type)`,

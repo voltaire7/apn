@@ -143,9 +143,6 @@ for (const checked of [true, false]) {
         ["Pos (x : Int) : Num = x < 0 ? Pos (0 - x) : _\n[Pos -2, typeOf (Pos 1)]", "[Pos 2, Num]"],
         ["N : V Z a = _\nC a (xs : V k a) : V (S k) a = _\ntypeOf (C 1 (C 2 N))", "V 2 Int"],
         ["f = {\n    Lo : Lvl = _\n    Hi : Lvl = _\n    [Lo, typeOf Hi]\n}\nf", "[Lo,Lvl]"],
-        // A view's matcher takes a constructor's values apart by its pattern.
-        [CTOR + "MyBox = view Box (Box x -> [x])\nmine (MyBox x) = x\nkind (Box _) = 1\nkind _ = 0\n[mine (Box 7), kind (MyBox 1)]", "[7,1]"],
-        ["f n = {\n    VB = view (a -> a) (a -> [a])\n    g (VB x) = x\n    g (VB n)\n}\nf 3", "3"],
     ] as const) Deno.test(`core (checked=${checked}): ${source}`, () => {
         const actual = run(source, checked);
         if (actual !== expected) throw new Error(`${actual} != ${expected}`);
@@ -153,8 +150,6 @@ for (const checked of [true, false]) {
     for (const [source, message] of [
         [BOX + "unbox (Box x) = x\nunbox 5", checked ? "cannot use Int where Box a is required" : "no clause"],
         [BOX + "Box 5 + 1", checked ? "cannot combine Box Int and Int" : "cannot apply '+'"],
-        // The fields' types are the constructor's, through a view too.
-        [CTOR + "MyBox = view Box (Box x -> [x])\nmine (MyBox x) = x\nmine (Box True) + 1", checked ? "cannot combine Bool and Int" : "cannot apply '+'"],
         [CTOR + 'Rect "a" 2', checked ? "cannot use String where Float is required" : "Float expects a number"],
         [CTOR + "Box 5 + 1", checked ? "cannot combine Box Int and Int" : "cannot apply '+'"],
         ["Bad [x] = _\n1", "a constructor's field is a name, a typed name or a record of typed fields"],

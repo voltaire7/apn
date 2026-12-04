@@ -513,7 +513,7 @@ export class Interpreter {
         // A type is declared for its whole scope, as a new name is.
         for (const name of [def.name, ...def.variants.map(v => v.tag)]) {
             const previous = this.scopeBinding(name);
-            if (previous && ((previous.kind === "native" && previous.tag) || previous.kind === "variant") && previous.family?.name !== def.name) {
+            if (previous && ((previous.kind === "native" && previous.tag) || previous.kind === "variant") && previous.family && previous.family.name !== def.name) {
                 throw new APNError("runtime", `cannot redeclare value constructor ${name}; it belongs to ${previous.family?.name}`);
             }
         }
@@ -2479,6 +2479,7 @@ export class Interpreter {
         }
         // (Functions are equal by their clauses, however each is stored.)
         if (this.isFunction(a) && this.isFunction(b)) return this.sameFunction(a, b);
+        if (this.isFunction(a) !== this.isFunction(b)) return this.isFunction(a) ? this.scottForm(a, b) : this.scottForm(b, a);
         if (a.kind !== b.kind) return false;
         switch (a.kind) {
             case "int": return a.v === (b as any).v;
@@ -2601,6 +2602,23 @@ export class Interpreter {
     // Whether two pieces of code are written alike, a name bound in them
     // (names) renamed alike, and one from outside bound to equal values in
     // each one's scope (an operator too).
+    // Whether f is v's Scott form, h -> h.C fields, written as a function: a
+    // constructed value is that function (docs/lambda.md), so the two are equal
+    // when C made v and the fields are equal: (h -> h.Box 1) == Box 1.
+    private scottForm(f: Value, v: Value): boolean {
+        const made = this.construction(v), w = this.writtenFunction(this.settled(this.reference(f)));
+        if (!made || !w || w.clauses.length !== 1 || w.applied.length) return false;
+        const [c] = w.clauses, [h] = c.params;
+        if (c.params.length !== 1 || h.p !== "var" || c.guard) return false;
+        const args: Expr[] = [];
+        let head = c.body;
+        for (; head.t === "app"; head = head.f) args.unshift(head.a);
+        // (The field names its constructor as a record's key does: h.Cons is ::.)
+        const named = head.t === "recordAccess" ? this.binding(head.field) : undefined;
+        return head.t === "recordAccess" && head.rec.t === "var" && head.rec.name === h.name && (named?.kind === "data" ? named.tag : head.field) === made.name
+            && args.length === made.fields.length
+            && args.every((a, i) => !mentions(a, new Set([h.name])) && this.equals(mkThunk(a, c.env ?? w.env), made.fields[i]));
+    }
     // Whether code has no value: evaluating it needs a name it uses that is
     // unbound where it was written (any other failure is the code's own).
     private valueless(v: Value, code: Written): boolean {
@@ -2941,9 +2959,27 @@ export class Interpreter {
     private construction(v: Value): { name: string; fields: Value[] } | undefined {
         if (v.kind === "bool") return { name: v.v ? "True" : "False", fields: [] };
         if (v.kind === "variant") return { name: v.tag, fields: v.v };
+        // A natural is Z or S k, read as (n : UInt) converts (2.0 is S 1).
+        const natural = this.natural(v);
+        if (natural) return natural.v.v ? { name: "S", fields: [this.natural(mkInt(natural.v.v - 1n))!.v] } : { name: "Z", fields: [] };
+        // A function of one clause is Lambda ps b (see clauseOf).
+        if (this.isFunction(v)) {
+            const parts = this.clauseOf(v);
+            return parts.kind === "nomatch" ? undefined : { name: "Lambda", fields: this.items(parts) };
+        }
         if (!this.sequence(v)) return undefined;
         const cell = this.cell(v);
         return cell ? { name: "::", fields: [cell.head, cell.tail] } : { name: "[]", fields: [] };
+    }
+    // A value as the natural it converts to, as (n : UInt) converts it.
+    private natural(v: Value): { v: Extract<Value, { kind: "int" }> } | undefined {
+        if (v.kind === "variant" || !isNumeric(v)) return undefined;
+        const number = this.numberOf(v);
+        if (!isNumeric(number)) return undefined;
+        try {
+            const n = this.charOf(castNumeric("UInt", number));
+            return n.kind === "int" ? { v: n } : undefined;
+        } catch { return undefined; }
     }
     // The fields of v as the constructor tag made it, if it did: a named
     // subtype's value is its base's too (Sorted [1,2] matches x :: xs).
@@ -4774,37 +4810,10 @@ export class Interpreter {
         }
         return undefined;
     }
-    // The view a name is bound to, if it is one: the binding read only as far
-    // as the view itself (a nullary view, used as a value, is what it builds).
-    private viewNamed(name: string): Extract<Value, { kind: "native" }> | undefined {
-        let v = this.env.get(name);
-        if (!v) return undefined;
-        v = this.force(v);
-        while (v.kind === "closure" && v.params.length === 0 && !v.applied?.length) v = this.force(this.callBlockFn(v));
-        if (v.kind === "native" && v.arity === 0 && !v.view) v = this.force(this.reference(v));
-        const view = v.kind === "native" && v.view ? v : this.nullaryViews.get(v);
-        return view?.kind === "native" ? view : undefined;
-    }
     // The prelude's definition of each native it models (see MODELED): what
     // typeOf describes the native as.
     private modeledDefinitions = new Map<string, Value>();
     private describingModeled = new Set<string>();
-    // The value each nullary view builds, and the view (see view).
-    private nullaryViews = new WeakMap<Value, Value>();
-    // A view's pattern, its fields matched against what its matcher gives.
-    private matchView(view: Extract<Value, { kind: "native" }>, p: Extract<Pattern, { p: "constr" }>, v: Value, binds: Map<string, Value>): boolean {
-        if (p.args.length !== view.arity) {
-            throw new APNError("runtime", `${p.tag} takes ${view.arity} field${view.arity === 1 ? "" : "s"}, not ${p.args.length}`);
-        }
-        const given = this.force(this.apply(view.view!, v, true));
-        if (given.kind === "nomatch") return false;
-        const fields = this.isList(this.demand(given)) ? this.items(this.demand(given)) : undefined;
-        if (!fields || fields.length !== view.arity) {
-            throw new APNError("runtime", `${p.tag}'s matcher gives ${fields ? `${fields.length} field${fields.length === 1 ? "" : "s"}` : "no list of fields"}, and ${p.tag} takes ${view.arity}`,
-                { hint: "a view's matcher gives a list of the fields its builder takes" });
-        }
-        return p.args.every((q, i) => this.matchPattern(q, fields[i], binds));
-    }
     // Whether a value is a function, as typeOf tells (a type, which converts
     // what it is applied to, is none).
     private isFunction(v: Value): boolean {
@@ -4873,8 +4882,10 @@ export class Interpreter {
     private clauseParts(written: Pattern[], expr: Expr, last: Expr | undefined, env: Env): [Value, Value] | undefined {
         const { params, body, guard } = this.flatLambda({ params: written, body: expr, ...last ? { guard: last } : {} }, env);
         if (!params.length || guard) return undefined;
-        const [list] = this.readSource(`[${params.map(p => wholePatternSource(p)).join(", ")}]`, "<Lambda>");
-        const items = (list as Extract<Expr, { t: "list" }>).v, code = (exprs: Expr[]) => mkList(exprs.map(expr => this.writtenAs(mkThunk(expr, env), { expr, env })));
+        // (A name is that name's code, a section's own included: (+ 1) is
+        // Lambda [$S] [$S + 1]; another pattern is read from its source.)
+        const items = params.map((p): Expr => p.p === "var" ? { t: "var", name: p.name } : this.readSource(wholePatternSource(p), "<Lambda>")[0]);
+        const code = (exprs: Expr[]) => mkList(exprs.map(expr => this.writtenAs(mkThunk(expr, env), { expr, env })));
         return [code(items), code([body])];
     }
     // The type a function accepts: its contract's, or the input
@@ -5427,9 +5438,6 @@ export class Interpreter {
         if (bound === undefined) return { kind: "free" };
         const value = this.reference(bound);
         if (value.kind === "native" && value.tag) return { kind: "data", tag: value.tag, fields: value.arity - value.applied.length, made: false };
-        // A view is a constructor whose pattern its matcher reads (S k, Lambda ps b).
-        const view = this.viewNamed(name);
-        if (view) return { kind: "data", tag: name, fields: view.arity, made: false };
         // A value a constructor made: a nullary one's is that constructor
         // too (None, [], True), before what else it is ([] is a type too).
         const made = this.construction(value);
@@ -5909,8 +5917,6 @@ export class Interpreter {
                 try { return this.callNative("typeOf", [ref.applied.reduce((f: Value, x) => this.apply(f, x), definition)]); }
                 finally { this.describingModeled.delete(ref.name); }
             }
-            // A view's type is its builder's.
-            if (ref.kind === "native" && ref.view && ref.build && !ref.applied.length) return this.callNative("typeOf", [ref.build]);
             if (ref.kind === "closure" || ref.kind === "clauseFn" || ref.kind === "native") {
                 return { kind: "type", inspect: true, name: "Function", description: describeType(ref) };
             }
@@ -6187,21 +6193,15 @@ export class Interpreter {
                 for (const x of this.elements(args[2])) acc = this.demand(this.apply(this.apply(f, acc), x));
                 return acc;
             }
-            // view build match: a builder whose pattern takes values apart by match.
-            case "view": {
-                const [match] = [args[1]], arity = this.arity(args[0]) ?? 0;
-                // A nullary view is the value it builds wherever it is used, so
-                // that value is what its name holds: it remembers the view.
-                const build = arity ? args[0] : this.force(args[0]);
-                const view: Value = { kind: "native", name: "view", arity, applied: [], view: match, build,
-                    invoke: (xs: Value[]) => xs.reduce((f: Value, x) => this.apply(f, x), build) };
-                if (!arity) this.nullaryViews.set(build, view);
-                return view;
-            }
             case "intrinsics.isFunction": return mkBool(this.isFunction(args[0]));
             // The prelude's Lambda: a function built from code, and taken apart into it.
             case "intrinsics.lambda": return this.lambdaOf(args[0], args[1]);
-            case "intrinsics.clause": return this.clauseOf(args[0]);
+            // The prelude's S: the natural after k, a natural itself (S 4 is 5).
+            case "intrinsics.successor": {
+                const k = this.natural(this.demand(args[0]));
+                if (!k) throw new APNError("runtime", `S takes a natural, not ${this.renderString(args[0])}`);
+                return this.callNative("intrinsics.add", [k.v, mkInt(1n)]);
+            }
             case "intToString":
                 if (a.kind !== "int") throw new Error("Runtime: intToString expects int");
                 return mkStr(String(a.v));
@@ -7007,7 +7007,9 @@ export class Interpreter {
         const bound = this.env.get(name), value = bound && this.reference(bound);
         if (!value) return "new";
         if (value.kind === "native" && value.tag || value.kind === "variant") {
-            if (value.family?.name === declared) return "new";
+            // (A built-in constructor no declaration owns is a name like any
+            // other, which a program's own declaration shadows: Lambda Int.)
+            if (value.family?.name === declared || !value.family) return "new";
             // Declared alone (Circle (r : Float) = _): its own type's.
             const own = value.family && this.declarations.get(value.family);
             if (own && own.variants.length === 1 && own.name === name && !own.extends) return "declared";
@@ -7789,15 +7791,14 @@ export class Interpreter {
                     try { converted = this.charOf(castNumeric(p.tag, number)); } catch { return false; }
                     return this.matchPattern(p.args[0], NUMERIC_CLASSES.has(p.tag) ? v : converted, binds);
                 }
-                // A view's pattern: its matcher takes the value apart into the
-                // fields, or does not match (a variant of the tag is its own).
-                const view = v.kind === "variant" && v.tag === p.tag ? undefined : this.viewNamed(p.tag);
-                if (view) return this.matchView(view, p, v, binds);
                 // A constructor's pattern is the value applied to a function
                 // per constructor (cases): its own takes the fields, and the
                 // value made by any other matches nothing.
                 const fields = this.madeBy(v, p.tag);
-                return fields?.length === p.args.length && p.args.every((q, i) => this.matchPattern(q, fields[i], binds));
+                if (fields && fields.length !== p.args.length) {
+                    throw new APNError("runtime", `${p.tag} takes ${fields.length} field${fields.length === 1 ? "" : "s"}, not ${p.args.length}`);
+                }
+                return !!fields && p.args.every((q, i) => this.matchPattern(q, fields[i], binds));
             }
         }
     }

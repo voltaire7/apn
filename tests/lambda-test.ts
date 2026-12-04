@@ -65,7 +65,11 @@ for (const [form, lambdas, expected] of [
     ["Empty = []\nf Empty = 0\nf _ = 1\n[f [], f [1]]", "f [] = 0\nf _ = 1\n[f [], f [1]]", "[0,1]"],
     ["Yes = True\nh Yes = 1\nh _ = 0\n[h True, h False]", "h True = 1\nh _ = 0\n[h True, h False]", "[1,0]"],
     ["Link = Cons\nfirst (Link x _) = x\nfirst [7]", "first (x :: _) = x\nfirst [7]", "7"],
-    // A view is a constructor: it destructures, as Some x = Some 1 does.
+    // A constructed value is its Scott form, h -> h.C fields, written as a function.
+    ["Box x = _\n[(h -> h.Box 1) == Box 1, (h -> h.Box 2) == Box 1]", "[True,False]", "[True,False]"],
+    ["[(h -> h.S 4) == 5, (h -> h.Cons 1 []) == [1], (h -> h.True) == True, (h -> h.Z) == 0]", "[True,True,True,True]", "[True,True,True,True]"],
+    ["t = h -> h.True\nt [True = 1, False = 2]", "True [True = 1, False = 2]", "1"],
+    // S and Lambda are constructors: they destructure, as Some x = Some 1 does.
     ["S k = 5\nk", "pred (S k) = k\npred 5", "4"],
     ["Lambda ps b = x, y -> x\nlength ps", "2", "2"],
     // Forcing is a match on the views that take every value.

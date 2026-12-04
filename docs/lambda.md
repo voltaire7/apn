@@ -86,15 +86,14 @@ True [True = 1, False = 2]          # 1
 A list is `Cons` and `Nil`, so in lambdas `x :: xs` is `h -> h.Cons x xs`
 and `[]` is `h -> h.Nil`: `[1,2] [Cons = x -> xs -> x, Nil = 0]` is `1`. A
 record is the list of its (key, value) pairs, and `r.x` is a lookup in that
-list. A view's pattern is already a function: its matcher, applied to the
-value, gives the fields ([views](semantics.md#patterns-variants-and-scope)). A
-number is not stored as `S (S Z)`, but the prelude's views `Z` and `S` take it
-apart as if it were, so a number applied to handlers is that number in
-lambdas: `Z` is `h -> h.Z` and `S k` is `h -> h.S k`.
+list. A number is stored as a bigint, not as `S (S Z)`, but it is that data:
+`Z` is `h -> h.Z` and `S k` is `h -> h.S k`. Each is equal to its Scott form
+written as a function:
 
 ```apn
 5 [Z = 0, S = k -> k]               # 4
 [1,2] [Cons = x -> xs -> x, Nil = 0]  # 1
+(h -> h.S 4) == 5                   # True
 ```
 
 ## Types, actions and code
@@ -114,8 +113,8 @@ These are lambdas too, each but for one piece the program does not define:
   and running it is an evaluator written in APN
   ([metacircular evaluator](metacircular-evaluator.md)). What is primitive is
   the **quote**: being handed code as written.
-- **Forcing** is a match: matching a view forces its value, so trying
-  `Lambda` on it and then taking anything, `seq a b = a ~ [Lambda _ _ -> b, _ -> b]`,
+- **Forcing** is a match: matching a constructor's pattern forces the value,
+  so trying `Lambda` on it and then taking anything, `seq a b = a ~ [Lambda _ _ -> b, _ -> b]`,
   is `intrinsics.seq`.
 
 ```apn
