@@ -222,7 +222,4 @@ S = view ((k : UInt) -> k + 1) ((n : UInt) | n > 0 -> [n - 1])
 Vect n a = Nil -> Vect Z a | Cons a (Vect k a) -> Vect (S k) a
 # A function as code: Lambda [p] [e] is p -> e, and a function of one clause
 # matches Lambda p b, p its pattern and b its body, each code as written.
-Lambda = view (ps, body -> ps ~ [
-    [p] -> intrinsics.lambda [p] body
-    p :: rest -> intrinsics.lambda [p] [Lambda rest body]
-]) intrinsics.clause
+Lambda = view intrinsics.lambda intrinsics.clause

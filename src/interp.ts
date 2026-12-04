@@ -73,9 +73,8 @@ const stackOverflow = () => new APNError("runtime", "call stack overflow", {
     hint: "unbounded strict recursion? Use a lazy cons tail to produce lists incrementally.",
 });
 // The values application calls; any other applies as get gives it.
-// A lambda as written: its patterns, the guard after them, its body, and the
-// scope its body was written in where that is not the lambda's own.
-type Lambda = { params: Pattern[]; body: Expr; guard?: Expr; env?: Env };
+// A lambda as written: its patterns, the guard after them, its body.
+type Lambda = { params: Pattern[]; body: Expr; guard?: Expr };
 // A function as written: its clauses, where its names are bound, and the
 // arguments given it so far.
 type WrittenFunction = { clauses: DefClause[]; env: Env; applied: Value[] };
@@ -2562,43 +2561,30 @@ export class Interpreter {
         if (c.params.length !== d.params.length) return false;
         const names = new Map(outer);
         c.params.forEach((p, n) => this.renamed(p, d.params[n], names));
-        const ca = c.env ?? ea, db = d.env ?? eb;
         return c.params.every((p, n) => this.sameCode(p, d.params[n], names, ea, eb))
-            && this.sameCode(c.guard, d.guard, names, ca, db) && this.sameCode(c.body, d.body, names, ca, db);
+            && this.sameCode(c.guard, d.guard, names, ea, eb) && this.sameCode(c.body, d.body, names, ea, eb);
     }
-    // A lambda written as code: p -> e, or Lambda ps b where Lambda is the
+    // A lambda written as code: p -> e, or Lambda [p] [e] where Lambda is the
     // prelude's, -> being its sugar (as a written list is the prelude's ::).
-    // Its parts are code, written there or held by a name (code composed from
-    // code), and its body keeps the scope it was written in.
     private asLambda(e: Expr, env: Env): Lambda | undefined {
         if (!e || typeof e !== "object") return undefined;
         while (e.t === "block" && e.stmts.length === 1) e = e.stmts[0];
-        if (e.t === "lambda") return { params: e.params.map((name): Pattern => ({ p: "var", name })), body: e.body, env };
-        if (e.t === "patternLambda") return { params: e.params, body: e.body, ...e.guard ? { guard: e.guard } : {}, env };
-        if (e.t !== "app" || e.f.t !== "app" || e.f.f.t !== "var") return undefined;
+        if (e.t === "lambda") return { params: e.params.map((name): Pattern => ({ p: "var", name })), body: e.body };
+        if (e.t === "patternLambda") return { params: e.params, body: e.body, ...e.guard ? { guard: e.guard } : {} };
+        if (e.t !== "app" || e.a.t !== "list" || e.a.v.length !== 1 || e.f.t !== "app" || e.f.a.t !== "list" || !e.f.a.v.length || e.f.f.t !== "var") return undefined;
         const bound = env.get(e.f.f.name), lambda = this.preludeBindings.get("Lambda");
-        if (!bound || !lambda || this.reference(bound) !== this.reference(lambda)) return undefined;
-        const ps = this.codeArgument(e.f.a, env), [b, ...more] = this.codeArgument(e.a, env) ?? [];
-        return ps?.length && b && !more.length ? this.asLambda(this.lambdaExpr(ps.map(w => w.expr), b.expr), b.env) : undefined;
-    }
-    // Code an argument writes ([x, y]) or a name holds, as its items were written.
-    private codeArgument(e: Expr, env: Env): Written[] | undefined {
-        if (e.t === "list") return e.v.map(item => (item.t === "var" ? this.written(mkThunk(item, env)) : undefined) ?? { expr: item, env });
-        const held = e.t === "var" ? env.get(e.name) : undefined;
-        return held && this.writtenList(held);
+        return bound && lambda && this.reference(bound) === this.reference(lambda) ? this.asLambda(this.lambdaExpr(e.f.a.v, e.a.v[0]), env) : undefined;
     }
     // A lambda's parameters through the lambdas its body is, up to a guard,
     // which ends them: x, y -> e, x -> y -> e and Lambda [x] [Lambda [y] [e]]
     // are each [x, y] and e.
-    private flatLambda({ params, body, guard, env: written }: Lambda, env: Env): Lambda {
+    private flatLambda({ params, body, guard }: Lambda, env: Env): Lambda {
         params = [...params];
-        let here = written ?? env;
-        for (let inner = guard ? undefined : this.asLambda(body, here); inner; inner = guard ? undefined : this.asLambda(body, here)) {
+        for (let inner = guard ? undefined : this.asLambda(body, env); inner; inner = guard ? undefined : this.asLambda(body, env)) {
             params.push(...inner.params);
             ({ body, guard } = inner);
-            here = inner.env ?? here;
         }
-        return { params, body, ...guard ? { guard } : {}, env: here };
+        return { params, body, ...guard ? { guard } : {} };
     }
     // A definition taking nothing gives its value (l = Lambda [x] [x] is a
     // function), as a record's field shows it; one whose call runs statements
@@ -4800,20 +4786,15 @@ export class Interpreter {
     private isFunction(v: Value): boolean {
         return ["closure", "clauseFn", "native", "contract"].includes(this.reference(v).kind);
     }
-    // intrinsics.lambda [p] [e]: the function p -> e, the body read as the
-    // program it composes (docs/lambda.md): a body Lambda [q] b, its parts
-    // code or names holding code, adds q to the parameters, so the prelude's
-    // Lambda [x,y] [e], Lambda [x] [Lambda [y] [e]] built from your code, is
-    // x, y -> e with e in the scope it was written in.
+    // Lambda [p] [e]: the function p -> e, written where e was (docs/lambda.md);
+    // the body is code of one item, and patterns are its parameters, as
+    // between , and -> (Lambda [x,y] [e] is x, y -> e, so x -> y -> e).
     private lambdaOf(pattern: Value, body: Value): Value {
-        const p = this.onlyItem(pattern), b = this.onlyItem(body);
-        if (!p || !b) throw new APNError("runtime", "intrinsics.lambda takes one pattern and one body, each code of one item", { hint: "Lambda [x] [x + 1] is x -> x + 1" });
-        const { params, body: code, guard, env } = this.flatLambda(this.asLambda(this.lambdaExpr([p.expr], b.expr), b.env)!, b.env);
-        const made: Expr = !guard && params.every(q => q.p === "var") ? { t: "lambda", params: params.map(q => (q as { name: string }).name), body: code }
-            : { t: "patternLambda", params, body: code, ...guard ? { guard } : {} };
+        const patterns = this.writtenList(pattern)?.map(w => w.expr), b = this.onlyItem(body);
+        if (!patterns?.length || !b) throw new APNError("runtime", "Lambda takes its patterns and one body, each written as code", { hint: "Lambda [x] [x + 1] is x -> x + 1, and Lambda [x,y] [x] is x, y -> x" });
         const old = this.env;
-        this.env = env ?? b.env;
-        try { return this.force(this.eval(made)); } finally { this.env = old; }
+        this.env = b.env;
+        try { return this.force(this.eval(this.lambdaExpr(patterns, b.expr))); } finally { this.env = old; }
     }
     // The lambda Lambda's patterns and body write: p, q -> e.
     private lambdaExpr(patterns: Expr[], body: Expr): Expr {
@@ -4823,18 +4804,11 @@ export class Interpreter {
         }
         return { ...written, body };
     }
-    // A code list's items as written, or its one item; an item that is a name
-    // holding code is that code ([p] for p holding x is [x]: code composed
-    // from code).
+    // A code list's items as written, or its one item.
     private writtenList(code: Value): Written[] | undefined {
         const out: Written[] = [];
         for (let cell = this.cell(this.demand(code)); cell; cell = this.cell(cell.tail)) {
-            let item = this.written(cell.head);
-            for (let depth = 0; item?.expr.t === "var" && depth < 64; depth++) {
-                const held = item.env.get(item.expr.name), inner = held && this.written(held);
-                if (!inner || inner === item) break;
-                item = inner;
-            }
+            const item = this.written(cell.head);
             if (!item) return undefined;
             out.push(item);
         }
@@ -4873,11 +4847,11 @@ export class Interpreter {
     // A clause's patterns, through the lambdas written in its body, and that
     // body, each as code in env.
     private clauseParts(written: Pattern[], expr: Expr, last: Expr | undefined, env: Env): [Value, Value] | undefined {
-        const { params, body, guard, env: here } = this.flatLambda({ params: written, body: expr, ...last ? { guard: last } : {} }, env);
+        const { params, body, guard } = this.flatLambda({ params: written, body: expr, ...last ? { guard: last } : {} }, env);
         if (!params.length || guard) return undefined;
         const [list] = this.readSource(`[${params.map(p => wholePatternSource(p)).join(", ")}]`, "<Lambda>");
-        const items = (list as Extract<Expr, { t: "list" }>).v, code = (exprs: Expr[], scope: Env) => mkList(exprs.map(expr => this.writtenAs(mkThunk(expr, scope), { expr, env: scope })));
-        return [code(items, env), code([body], here ?? env)];
+        const items = (list as Extract<Expr, { t: "list" }>).v, code = (exprs: Expr[]) => mkList(exprs.map(expr => this.writtenAs(mkThunk(expr, env), { expr, env })));
+        return [code(items), code([body])];
     }
     // The type a function accepts: its contract's, or the input
     // of the type typeOf describes; any value where that cannot be read.

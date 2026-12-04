@@ -53,10 +53,7 @@ the same shape (`Z` is `Nil`, `S n` is `Cons [] n`).
 ## Functions: `Lambda`
 
 ```apn
-Lambda = view (ps, body -> ps ~ [                                  # the prelude's
-    [p] -> intrinsics.lambda [p] body
-    p :: rest -> intrinsics.lambda [p] [Lambda rest body]
-]) intrinsics.clause
+Lambda = view intrinsics.lambda intrinsics.clause                   # the prelude's
 ```
 
 A function is its code, as a [view](semantics.md#patterns-variants-and-scope),
@@ -64,11 +61,7 @@ the way a number is a `UInt`: `Lambda ps b` matches a function of one clause,
 `ps` its patterns (all its parameters) and `b` its body, as
 [code](semantics.md#code) written in the function's scope, and `Lambda ps [e]`
 builds the lambda of those patterns, written where `e` was (`Lambda [x,y] [e]`
-is `x, y -> e`). `intrinsics.lambda [p] [e]` is the one thing APN cannot write,
-a name bound in code's scope (`p -> e`); the nesting is APN's. Code is composed
-from code: in `[Lambda rest body]` the names stand for the code they hold, so
-the program it writes is `Lambda [y] [e]` with your `e`, read as one lambda,
-`e` keeping the scope it was written in. `intrinsics.lambda` and `intrinsics.clause` are the two
+is `x, y -> e`). `intrinsics.lambda` and `intrinsics.clause` are the two
 directions, which only the interpreter can read code for.
 
 ## Lists
