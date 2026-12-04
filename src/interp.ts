@@ -2479,7 +2479,6 @@ export class Interpreter {
         }
         // (Functions are equal by their clauses, however each is stored.)
         if (this.isFunction(a) && this.isFunction(b)) return this.sameFunction(a, b);
-        if (this.isFunction(a) !== this.isFunction(b)) return this.isFunction(a) ? this.scottForm(a, b) : this.scottForm(b, a);
         if (a.kind !== b.kind) return false;
         switch (a.kind) {
             case "int": return a.v === (b as any).v;
@@ -2602,23 +2601,6 @@ export class Interpreter {
     // Whether two pieces of code are written alike, a name bound in them
     // (names) renamed alike, and one from outside bound to equal values in
     // each one's scope (an operator too).
-    // Whether f is v's Scott form, h -> h.C fields, written as a function: a
-    // constructed value is that function (docs/lambda.md), so the two are equal
-    // when C made v and the fields are equal: (h -> h.Box 1) == Box 1.
-    private scottForm(f: Value, v: Value): boolean {
-        const made = this.construction(v), w = this.writtenFunction(this.settled(this.reference(f)));
-        if (!made || !w || w.clauses.length !== 1 || w.applied.length) return false;
-        const [c] = w.clauses, [h] = c.params;
-        if (c.params.length !== 1 || h.p !== "var" || c.guard) return false;
-        const args: Expr[] = [];
-        let head = c.body;
-        for (; head.t === "app"; head = head.f) args.unshift(head.a);
-        // (The field names its constructor as a record's key does: h.Cons is ::.)
-        const named = head.t === "recordAccess" ? this.binding(head.field) : undefined;
-        return head.t === "recordAccess" && head.rec.t === "var" && head.rec.name === h.name && (named?.kind === "data" ? named.tag : head.field) === made.name
-            && args.length === made.fields.length
-            && args.every((a, i) => !mentions(a, new Set([h.name])) && this.equals(mkThunk(a, c.env ?? w.env), made.fields[i]));
-    }
     // Whether code has no value: evaluating it needs a name it uses that is
     // unbound where it was written (any other failure is the code's own).
     private valueless(v: Value, code: Written): boolean {

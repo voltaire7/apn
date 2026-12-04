@@ -3322,6 +3322,34 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // A prelude operator applied to its operands, written infix (a + b) or
     // called ((+) a b, intrinsics.add a b): one typing for both. An operand
     // known to be an Int a Float holds exactly keeps the arithmetic a Float.
+    // Whether two types can be one, as == needs: the numbers are one tower
+    // (1 == 1.0), a named subtype is its base's, a record is the list of its
+    // pairs ([x = 1] == [["x", 1]], so any two records), types are values of
+    // one kind, and what is not known yet may be either.
+    function comparable(x: Ty, y: Ty, seen = new Set<Ty>()): boolean {
+        let a = resolve(x), b = resolve(y);
+        // (A Mutable cell compares as its contents.)
+        while (a.k === "mutable") a = resolve(a.value);
+        while (b.k === "mutable") b = resolve(b.value);
+        if (seen.has(a) || seen.has(b)) return true;
+        seen.add(a); seen.add(b);
+        // Only two values of types known as such can be told apart.
+        const known = (t: Ty) => ["atom", "variant", "list", "record", "fn", "map", "type"].includes(t.k);
+        if (!known(a) || !known(b)) return true;
+        const numeric = (t: Ty): boolean => t.k === "atom" && NUMERIC_TYPES.includes(t.name);
+        if (numeric(a) && numeric(b)) return true;
+        // (Types are values of one kind: typeOf x == Box Int, [Int..] == List Int.)
+        const typeValue = (t: Ty): boolean => t.k === "type" || t.k === "atom" && t.name === "Type" || describing(t);
+        if (typeValue(a) || typeValue(b)) return true;
+        if (a.k === "variant" && a.base) return comparable(a.base, b, seen);
+        if (b.k === "variant" && b.base) return comparable(a, b.base, seen);
+        if (a.k === "record" && (b.k === "list" || b.k === "record") || a.k === "list" && b.k === "record") return true;
+        if (a.k === "list" && b.k === "list") {
+            if (a.items && b.items) return a.items.length === b.items.length && a.items.every((t, n) => comparable(t, b.items![n], seen));
+            return comparable(a.element, b.element, seen);
+        }
+        return succeeds(() => unify(copy(a), copy(b), { t: "placeholder" }));
+    }
     function operatorApplication(op: string, left: Entry, right: Entry, e: Expr): Ty {
         const a = left.type, b = right.type, lossless = [losslessInt(left.index), losslessInt(right.index)];
         // An undecided return is not a value until its monad is named.
@@ -3337,6 +3365,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             return ["==", "!=", "<", ">", "<=", ">=", "&&", "||"].includes(op) ? atom("Bool") : explicitDynamic;
         }
         if (op === "$") return application(a, right, e);
+        // == compares two values of one type: a value of one never equals one
+        // of another (Box 1 == 1 is no question to ask), so unrelated types
+        // are an error here, as in Haskell's Eq.
+        if ((op === "==" || op === "!=") && !comparable(a, b)) {
+            return problem(`cannot compare ${text(a)} and ${text(b)}: '${op}' takes two values of one type`, e, "a value of one type never equals one of another; convert one first, as in `(x : T)`");
+        }
         if (["==", "!=", "&&", "||"].includes(op)) return atom("Bool");
         if (["<", ">", "<=", ">="].includes(op)) {
             operation("compare", [a, b]);

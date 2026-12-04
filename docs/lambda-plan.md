@@ -173,10 +173,15 @@ Decided on the user's "just do the rest" (say so if any is wrong):
   the `UInt` conversion) and a one-clause function as `Lambda`, and
   `CONSTRUCTOR_NATIVES` names their constructors (`intrinsics.successor`,
   `intrinsics.lambda`). A program's own view has no spelling left.
-- **`h -> h.Circle 1 == Circle 1`** (the user's call): a constructed value is
-  its Scott form, so a function written `h -> h.C fields` equals the value C
-  made of equal fields (`scottForm`); the field names its constructor as a
-  record's key does (`h.Cons` is `::`).
+- **Data is nominal, `==` is typed** (the user's call, option D): a
+  constructed value is made only by its constructor, so `h -> h.Circle 1` is a
+  function, not a `Circle`, and `==`, `:` and patterns agree. `==` between
+  unrelated types is a static error (the checker's `comparable`: the number
+  tower one type, a named subtype its base's, a record its pairs, types one
+  kind); a side not known yet may be either. The Scott encoding stays the meaning of
+  taking a value apart (`v [C = f]`). Rejected: Scott equality (it made equal
+  values of different types) and tagged pairs (`["Box", 1]`, `Union "Box" 1`:
+  string tags collide and are not checked).
 
 ### Lambda: what was left, and how it was settled
 

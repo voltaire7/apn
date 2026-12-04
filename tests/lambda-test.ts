@@ -65,9 +65,7 @@ for (const [form, lambdas, expected] of [
     ["Empty = []\nf Empty = 0\nf _ = 1\n[f [], f [1]]", "f [] = 0\nf _ = 1\n[f [], f [1]]", "[0,1]"],
     ["Yes = True\nh Yes = 1\nh _ = 0\n[h True, h False]", "h True = 1\nh _ = 0\n[h True, h False]", "[1,0]"],
     ["Link = Cons\nfirst (Link x _) = x\nfirst [7]", "first (x :: _) = x\nfirst [7]", "7"],
-    // A constructed value is its Scott form, h -> h.C fields, written as a function.
-    ["Box x = _\n[(h -> h.Box 1) == Box 1, (h -> h.Box 2) == Box 1]", "[True,False]", "[True,False]"],
-    ["[(h -> h.S 4) == 5, (h -> h.Cons 1 []) == [1], (h -> h.True) == True, (h -> h.Z) == 0]", "[True,True,True,True]", "[True,True,True,True]"],
+    // A handler record's field may name True (h.True), as its key does.
     ["t = h -> h.True\nt [True = 1, False = 2]", "True [True = 1, False = 2]", "1"],
     // S and Lambda are constructors: they destructure, as Some x = Some 1 does.
     ["S k = 5\nk", "pred (S k) = k\npred 5", "4"],
@@ -128,6 +126,20 @@ for (const [source, expected] of [
             const got = result(source, checked);
             if (got !== expected) throw new Error(`${checked ? "checked" : "unchecked"}: ${got}`);
         }
+    });
+}
+
+// == compares two values of one type: unrelated types are a static error; the
+// number tower is one type, and a record is the list of its pairs.
+for (const [source, expected] of [
+    ["1 == \"a\"", "error: cannot compare Int and String: '==' takes two values of one type"],
+    ["Box x = _\nBox 1 == 1", "error: cannot compare Box Int and Int: '==' takes two values of one type"],
+    ["Box x = _\n(h -> h.Box 1) == Box 1", "error: cannot compare [Box : (Int -> a)] -> a and Box Int: '==' takes two values of one type"],
+    ["[1 == 1.0, (5 : Int32) == 5, [x = 1] == [[\"x\", 1]], \"hi\" == ['h','i'], [1] == [1.0]]", "[True,True,True,True,True]"],
+] as const) {
+    Deno.test(`typed ==: ${source.replaceAll("\n", "; ")}`, () => {
+        const got = result(source, true);
+        if (got !== expected) throw new Error(got);
     });
 }
 

@@ -1318,11 +1318,17 @@ fact (S k) = (k + 1) * fact k
 fact 5                          # 120
 ```
 
-A constructed value is its Scott form, `h -> h.C fields` ([lambda
-calculus](lambda.md#data)), so a function written that way is equal to it:
-`(h -> h.Box 1) == Box 1` is `True`, and so are `(h -> h.S 4) == 5` and
-`(h -> h.Cons 1 []) == [1]`, the field naming its constructor as a record's
-key does.
+A constructed value is made only by its constructor: it is a value of its
+type, its constructor's pattern takes it, and nothing else equals it. `==`
+compares two values of one type, so comparing values of unrelated types is a
+static error, as in Haskell's `Eq` (`Box 1 == 1`, `1 == "a"`, and a function
+written `h -> h.Box 1` against `Box 1`); the numbers are one tower for it
+(`1 == 1.0`), a named subtype is its base's (`(5 : Int32) == 5`), a record is
+the list of its pairs (`[x = 1] == [["x", 1]]`, so any two records compare),
+a String its characters, and types are values of one kind (`typeOf x == Box
+Int`). A side whose type is not known yet (a parameter's) may be either, and
+compares as it runs; so does unchecked code (`Dynamic`), unrelated values
+being unequal.
 
 A nullary constructor (`None = _`) is its value.
 
