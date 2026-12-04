@@ -157,6 +157,11 @@ for (const [source, expected] of [
     ["t = Int | String\nt ~ [Union ts -> ts, _ -> []]", "[Int,String]"],
     ["t = Int | String\nUnion [Int,String] == t", "True"],
     ['(x -> x) ~ [Union _ -> "union", Lambda _ _ -> "lambda"]', '"lambda"'],
+    // A refinement is Refine of its type and condition, a name for one its base.
+    ["Positive = (n : Int) | n > 0\nPositive ~ [Refine t p -> [p 5, p 0], _ -> []]", "[True,False]"],
+    ["Positive = (n : Int) | n > 0\nPositive ~ [Refine t p -> t, _ -> Bool]", "Int"],
+    ["R = Refine Int (n -> n > 0)\n[(5 : R), typeOf (5 : R)]", "[5,R]"],
+    ['Int ~ [Refine _ _ -> "refined", _ -> "plain"]', '"plain"'],
 ] as const) {
     Deno.test(`unions: ${source.replaceAll("\n", "; ")}`, () => {
         for (const checked of [true, false]) {

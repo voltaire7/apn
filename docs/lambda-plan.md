@@ -203,8 +203,9 @@ Decided on the user's "just do the rest" (say so if any is wrong):
 - **Unions** (built, the user's call): `Union` (`intrinsics.union`, a
   constructor native) takes any union apart into its members, a function of
   several clauses into its one-clause functions, `Int | String` into its
-  types, and `Union xs` builds one, as `|` does; so anything a program builds
-  it can take apart.
+  types, and `Union xs` builds one, as `|` does; `Refine` (`intrinsics.refine`)
+  takes a refinement apart into its type and condition, a name for one as its
+  base. So anything a program builds it can take apart.
 - **Guards are patterns** (built, the user's call): `(p | g)` is a pattern
   anywhere a pattern is, which the parser lifts into its clause's guard
   (`liftGuards`), so a clause guard stays the one representation; `Lambda`

@@ -57,12 +57,14 @@ the same shape (`Z` is `Nil`, `S n` is `Cons [] n`).
 ```apn
 Function = Lambda (patterns : List _) (body : List _)   # one clause, as code
 Union (members : List _) = _    # a | b is Union [a, b]: clauses, or types
+Refine (t : Type) (p : Function) = _   # (n : Int) | n > 0 is Refine Int p
 ```
 
 A function of several clauses is `Union` of its one-clause functions, and a
 union of types (`Int | String`) `Union` of its types; the prelude's `Union`
-is `intrinsics.union`, which `|` also calls, and the interpreter stores a
-union as the function or type it makes.
+is `intrinsics.union`, which `|` also calls, and `Refine`, a refinement of
+type `t` by condition `p`, `intrinsics.refine`; the interpreter stores each as
+the function or type it makes.
 
 A function is its code, the way a number is a `UInt`: `Lambda ps b` matches a
 function of one clause, `ps` its patterns (all its parameters) and `b` its

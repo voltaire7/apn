@@ -59,11 +59,12 @@ export const STANDARD_NATIVES: Array<[string, number]> = [
 ];
 // The natives that are constructors, by the tag their values carry (the
 // interpreter's construction): a list is [] or x :: xs, a natural Z or S k,
-// a function of one clause Lambda ps b, and a union (of several clauses, or
-// of types) Union of its members (docs/intrinsics.md).
+// a function of one clause Lambda ps b, a union (of several clauses, or of
+// types) Union of its members, and a refinement Refine of its type and its
+// condition (docs/intrinsics.md).
 export const CONSTRUCTOR_NATIVES = new Map([
     ["intrinsics.cons", PRIMITIVE_OPERATORS.get("intrinsics.cons")!], ["intrinsics.successor", "S"], ["intrinsics.lambda", "Lambda"],
-    ["intrinsics.union", "Union"],
+    ["intrinsics.union", "Union"], ["intrinsics.refine", "Refine"],
 ]);
 const ARITIES = new Map([...NATIVES, ...STANDARD_NATIVES]);
 export const STANDARD_NAMES = new Set(STANDARD_NATIVES.map(([name]) => name));

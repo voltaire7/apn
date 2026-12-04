@@ -221,3 +221,6 @@ Lambda = intrinsics.lambda
 # one-clause functions, Int | String is Union [Int, String], and Union xs
 # builds the union of xs, as | does.
 Union = intrinsics.union
+# A refinement as its type and its condition: (n : Int) | n > 0 is
+# Refine Int (n -> n > 0), and Refine t p builds one.
+Refine = intrinsics.refine

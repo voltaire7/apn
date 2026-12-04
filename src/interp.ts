@@ -2939,6 +2939,10 @@ export class Interpreter {
         // A union is Union of its members: a function of several clauses its
         // one-clause functions, a union of types its types.
         if (v.kind === "type" && v.choices && !v.refine) return { name: "Union", fields: [mkList(v.choices)] };
+        // A refinement is Refine of its type and its condition; a named type
+        // is taken apart as its base, as it acts as its base elsewhere.
+        if (v.kind === "type" && v.refine && v.choices?.length === 1) return { name: "Refine", fields: [v.choices[0], v.refine] };
+        if (v.kind === "type" && v.family?.base && !v.arguments?.length) return this.construction(this.reference(v.family.base));
         const joined = this.isFunction(v) ? this.definitionOf(this.settled(this.reference(v))) : undefined;
         if (joined?.kind === "clauseFn" && joined.clauses.length > 1 && !joined.applied.length && !joined.fallback) {
             return { name: "Union", fields: [mkList(joined.clauses.map((c): Value => ({ ...joined, clauses: [{ ...c, env: c.env ?? joined.env }] })))] };

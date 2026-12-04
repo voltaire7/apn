@@ -2265,6 +2265,11 @@ f (x : Positive) = x                  # f -3 matches no clause
 typeOf ((3 : Positive) + 1)           # Positive
 ```
 
+`Refine` is a refinement's constructor (the prelude's `intrinsics.refine`):
+`Refine T p` builds one, and the pattern `Refine t p` takes one apart into its
+type and its condition, a name for one as its base (`Positive ~ [Refine t p
+-> t]` is `Int`, and `p 5` is `True`).
+
 A name for a refinement, defined without parameters, whatever its case,
 names a subtype, as `Count = Int` does
 ([named types](type-and-resource-rules.md#distinct-types)): its values carry
