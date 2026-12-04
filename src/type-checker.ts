@@ -4843,12 +4843,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (given.k !== "record") return problem(`${text(v)} takes a record of functions by constructor, not ${text(given)}`, e, "write [Name = ...] with a function for each constructor");
         const scope = activeScope ?? topScope ?? new Map();
         const results = [...given.fields].flatMap(([key, own]) => {
-            const made = keyPattern(key, boundAs(key, scope), () => {
-                const entry = scope.get(key);
-                let fields = 0;
-                if (entry?.view) for (let t = resolve(entry.type); t.k === "fn"; t = resolve(t.output)) fields++;
-                return entry?.view ? fields : undefined;
-            });
+            const made = keyPattern(key, boundAs(key, scope));
             if (!made || !succeeds(() => bind(made.pattern, copy(v), new Map(scope), e))) return [];
             const inner: Scope = new Map(scope);
             bind(made.pattern, v, inner, e);
@@ -6852,10 +6847,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const entry = scope.get(name);
         if (!entry) return { kind: "free" };
         const t = resolve(entry.type);
-        if (isConstructor(entry)) {
+        // (A view is a constructor whose pattern its matcher reads: S k.)
+        if (isConstructor(entry) || entry.view) {
             let fields = 0;
             for (let f = t; f.k === "fn"; f = resolve(f.output)) fields++;
-            return { kind: "data", tag: constructorNames.get(name) ?? entry.ownTag ?? name, fields, made: false };
+            return { kind: "data", tag: entry.view ? name : constructorNames.get(name) ?? entry.ownTag ?? name, fields, made: false };
         }
         const op = builtinOperator(t);
         if (op && CONSTRUCTOR_OPERATORS.has(op)) return { kind: "data", tag: op, fields: CONSTRUCTOR_OPERATORS.get(op)!, made: false };

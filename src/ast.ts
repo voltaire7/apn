@@ -565,7 +565,7 @@ export function clausePlaces(clauses: readonly { params: Pattern[]; guard?: Expr
 // What a name is bound to, as the run and the checker each see it, in the
 // terms the rules reading patterns use: those rules are written once, here
 // (readPatterns), and each side only says what its names are bound to.
-// data: a constructor of so many fields, or a value one made (made: Some 1,
+// data: a constructor of so many fields (a view too: S, Lambda), or a value one made (made: Some 1,
 // [] the empty list's constructor's, [1] the list's cons's); type: a type
 // taking so many parameters (computed: one a definition with parameters
 // computes, SizedInts n = Vect n Int); written: read as the type it spells
@@ -575,13 +575,12 @@ export type Binding =
     | { kind: "data"; tag: string; fields: number; made: boolean }
     | { kind: "type"; arity: number; computed: boolean };
 // A record key's pattern, the name read as a clause reads it (bound): the
-// constructor or view it names given a field for each it takes (Some x, Cons
-// x xs, S k, None), and the fields' names in order. A value given a record of
+// constructor it names given a field for each it takes (Some x, Cons x xs,
+// S k, None), and the fields' names in order. A value given a record of
 // functions is taken apart by the key whose pattern matches it.
-export function keyPattern(key: string, bound: Binding, viewFields: () => number | undefined): { pattern: Pattern; fields: string[] } | undefined {
+export function keyPattern(key: string, bound: Binding): { pattern: Pattern; fields: string[] } | undefined {
     if (!/^[A-Z]/.test(key)) return undefined;
-    const count = bound.kind === "data" ? bound.fields : viewFields() ?? 0;
-    const fields = Array.from({ length: count }, (_, i) => `field ${i}`);
+    const fields = Array.from({ length: bound.kind === "data" ? bound.fields : 0 }, (_, i) => `field ${i}`);
     const args = fields.map((name): Pattern => ({ p: "var", name }));
     return { pattern: bound.kind === "data" ? constructorPattern(bound.tag, args, key) : { p: "constr", tag: key, args }, fields };
 }

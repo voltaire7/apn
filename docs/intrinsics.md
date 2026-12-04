@@ -183,17 +183,20 @@ endless one), as that list carrying the name, and a `Char` as its character.
 
 ```apn
 IO a = | IO (World -> [a,World])
-Mutable a = | Mutable Ref
-Pointer = | Address UInt
+Mutable (contents : a) = _      # declared alone, as Box x = _ is
+Pointer (address : UInt) = _
 HashMap k v = (entries : List [k,v]) | unique (map head entries) == map head entries
 ```
 
 An action is a function from the state of the world to a result and the next
 state, and `>>=` threads that state through, which is why no action runs when
 it is applied, only when something runs it. `World` (the state
-of everything outside the program) and `Ref` (a place in the store) are the
-interpreter's: no program has a constructor for them, since their values exist
-only while a program runs. A map is an association list whose keys appear
+of everything outside the program) is the interpreter's: no program has a
+constructor for it, since its values exist only while a program runs.
+`Mutable` and `Pointer` are each declared alone,
+so the name is the type and its constructor, as `Box` is for `Box x = _`:
+`Mutable Int` is the type of cells of Ints and `Mutable 0` a new cell (the
+store allocating it when first used), `Pointer` an address. A map is an association list whose keys appear
 once, made by converting one to its type, `([["a",1]] : HashMap String Int)`,
 which keeps each key once; the run stores it to find a key at once. APN has
 no abstract types: every constructor is public. A `Mutable` cell is a reference into the world's store, and `set` an

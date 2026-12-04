@@ -2967,7 +2967,7 @@ export class Interpreter {
     // is 1, and 5 [Z = 0, S = k -> k] is 4.
     private cases(v: Value, record: Extract<Value, { kind: "record" }>): Value {
         for (const [key, own] of record.v) {
-            const pattern = keyPattern(key, this.binding(key), () => this.viewNamed(key)?.arity), binds = new Map<string, Value>();
+            const pattern = keyPattern(key, this.binding(key)), binds = new Map<string, Value>();
             if (pattern && this.matchPattern(pattern.pattern, v, binds)) {
                 return pattern.fields.reduce((f: Value, field) => this.apply(f, binds.get(field)!), own);
             }
@@ -5427,6 +5427,9 @@ export class Interpreter {
         if (bound === undefined) return { kind: "free" };
         const value = this.reference(bound);
         if (value.kind === "native" && value.tag) return { kind: "data", tag: value.tag, fields: value.arity - value.applied.length, made: false };
+        // A view is a constructor whose pattern its matcher reads (S k, Lambda ps b).
+        const view = this.viewNamed(name);
+        if (view) return { kind: "data", tag: name, fields: view.arity, made: false };
         // A value a constructor made: a nullary one's is that constructor
         // too (None, [], True), before what else it is ([] is a type too).
         const made = this.construction(value);

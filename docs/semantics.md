@@ -1320,7 +1320,10 @@ Nat 4                           # 5
 ```
 
 The fields' types are what the matcher gives. Which values a view's pattern
-matches only the matcher decides, so the checker leaves it to the run.
+matches only the matcher decides, so the checker leaves it to the run. A view
+is a constructor in every other respect: given fields on the left of `=` it
+destructures (`S k = 5` binds `k` to 4, as `Some x = Some 1` binds `x`), and
+as a record's key it takes a value apart (`5 [Z = 0, S = k -> k]`).
 
 A view's matcher takes a constructor's values apart by the constructor's own
 pattern, and the checker types the fields from the value matched:

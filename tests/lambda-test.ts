@@ -65,6 +65,9 @@ for (const [form, lambdas, expected] of [
     ["Empty = []\nf Empty = 0\nf _ = 1\n[f [], f [1]]", "f [] = 0\nf _ = 1\n[f [], f [1]]", "[0,1]"],
     ["Yes = True\nh Yes = 1\nh _ = 0\n[h True, h False]", "h True = 1\nh _ = 0\n[h True, h False]", "[1,0]"],
     ["Link = Cons\nfirst (Link x _) = x\nfirst [7]", "first (x :: _) = x\nfirst [7]", "7"],
+    // A view is a constructor: it destructures, as Some x = Some 1 does.
+    ["S k = 5\nk", "pred (S k) = k\npred 5", "4"],
+    ["Lambda ps b = x, y -> x\nlength ps", "2", "2"],
     // Forcing is a match on the views that take every value.
     ['intrinsics.seq 5 "ok"', 'seq a b = a ~ [Lambda _ _ -> b, _ -> b]\nseq 5 "ok"', '"ok"'],
     // x -> x is S K K.
