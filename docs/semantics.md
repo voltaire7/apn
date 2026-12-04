@@ -1633,9 +1633,9 @@ is `Lambda [x] [f x]`, not `f`. A function given some of its arguments is what r
 for `add x y = x + y` is `Lambda [y] [x + y]`, `x` being 1). A builtin is the
 APN definition the prelude gives it, where there is one: `$` is
 `f, x -> f x`, so `($) == (f, x -> f x)` is `True` and `Lambda` takes it
-apart; one with none matches nothing. So does a function of several clauses,
-a union of `Lambda`s, which no pattern takes apart, as none takes `Int |
-String` apart. A guard is its last pattern's: `n | n > 0 -> e` gives `[n | n >
+apart; one with none matches nothing. A function of several clauses is the
+union of their `Lambda`s, which `Union` takes apart (below). A guard is its
+last pattern's: `n | n > 0 -> e` gives `[n | n >
 0]` and `[e]`, and `Lambda [n | (n > 0)] [e]` builds it back (in code, an
 expression, `|` and `>` mixed at one level take parentheses, as anywhere).
 The parameters in what `Lambda` gives are code with
@@ -2187,6 +2187,21 @@ written ([code](#code)). A builtin is the APN definition the prelude gives it
 ([intrinsics](intrinsics.md)), else its name and arguments. Values of
 unrelated types are never equal, and comparing them is a static error where
 the checker knows both types ([data](#patterns-variants-and-scope)).
+
+A union is the set of its members, and `Union` is its constructor: `Union
+[a, b]` is `a | b`, and `Union xs` takes a union apart into its members, a
+function of several clauses into its one-clause functions (each a `Lambda`),
+a union of types into its types:
+
+```apn
+f 0 = "zero"
+f n = "many"
+f ~ [Union fs -> length fs, _ -> 0]        # 2
+rebuild g = g ~ [Union fs -> Union fs, v -> v]
+rebuild f == f                             # True
+t = Int | String
+t ~ [Union ts -> ts, _ -> []]              # [Int,String]
+```
 
 `f | g` of two functions joins their clauses into one function, tried most
 specific first as a definition's are ([ranking](#clause-ranking)): a clause of

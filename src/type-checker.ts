@@ -2902,6 +2902,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     let made = resolve(copy(entry!.type));
                     const fields: Ty[] = [];
                     for (; made.k === "fn"; made = resolve(made.output)) fields.push(made.input);
+                    // (One the checker types by a rule of its own, Union: its fields any.)
+                    if (made.k === "intrinsic") { for (let n = 0; n < (made.arity ?? 0); n++) fields.push(variable()); made = variable(); }
                     if (stored.made) { made = resolve(entry!.type); fields.length = 0; }
                     if (fields.length !== p.args.length) return problem(`${p.tag} takes ${fields.length} field${fields.length === 1 ? "" : "s"}, not ${p.args.length}`, e);
                     if (succeeds(() => unify(copy(made), copy(expected), e))) unify(made, expected, e);

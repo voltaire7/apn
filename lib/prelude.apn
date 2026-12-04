@@ -217,3 +217,7 @@ Vect n a = Nil -> Vect Z a | Cons a (Vect k a) -> Vect (S k) a
 # A function as code: Lambda [p] [e] is p -> e, and a function of one clause
 # matches Lambda p b, p its pattern and b its body, each code as written.
 Lambda = intrinsics.lambda
+# A union as its members: a function of several clauses is Union of its
+# one-clause functions, Int | String is Union [Int, String], and Union xs
+# builds the union of xs, as | does.
+Union = intrinsics.union

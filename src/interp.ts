@@ -2936,6 +2936,13 @@ export class Interpreter {
         // A natural is Z or S k, read as (n : UInt) converts (2.0 is S 1).
         const natural = this.natural(v);
         if (natural) return natural.v.v ? { name: "S", fields: [this.natural(mkInt(natural.v.v - 1n))!.v] } : { name: "Z", fields: [] };
+        // A union is Union of its members: a function of several clauses its
+        // one-clause functions, a union of types its types.
+        if (v.kind === "type" && v.choices && !v.refine) return { name: "Union", fields: [mkList(v.choices)] };
+        const joined = this.isFunction(v) ? this.definitionOf(this.settled(this.reference(v))) : undefined;
+        if (joined?.kind === "clauseFn" && joined.clauses.length > 1 && !joined.applied.length && !joined.fallback) {
+            return { name: "Union", fields: [mkList(joined.clauses.map((c): Value => ({ ...joined, clauses: [{ ...c, env: c.env ?? joined.env }] })))] };
+        }
         // A function of one clause is Lambda ps b (see clauseOf).
         if (this.isFunction(v)) {
             const parts = this.clauseOf(v);

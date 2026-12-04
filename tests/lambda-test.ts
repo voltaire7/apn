@@ -148,6 +148,24 @@ for (const [source, expected] of [
     });
 }
 
+// A union is Union of its members: a function's clauses, or types.
+for (const [source, expected] of [
+    ['f 0 = "zero"\nf n = "many"\nf ~ [Union fs -> length fs, _ -> 0]', "2"],
+    ['f 0 = "zero"\nf n = "many"\nrebuild g = g ~ [Union fs -> Union fs, v -> v]\nrebuild f == f', "True"],
+    ['f 0 = "zero"\nf n = "many"\nf ~ [Union [Lambda [a] [b], _] -> b, _ -> 0]', '"zero"'],
+    ["g = Union [x -> 1, y -> 2]\ng 5", "1"],
+    ["t = Int | String\nt ~ [Union ts -> ts, _ -> []]", "[Int,String]"],
+    ["t = Int | String\nUnion [Int,String] == t", "True"],
+    ['(x -> x) ~ [Union _ -> "union", Lambda _ _ -> "lambda"]', '"lambda"'],
+] as const) {
+    Deno.test(`unions: ${source.replaceAll("\n", "; ")}`, () => {
+        for (const checked of [true, false]) {
+            const got = result(source, checked);
+            if (got !== expected) throw new Error(`${checked ? "checked" : "unchecked"}: ${got}`);
+        }
+    });
+}
+
 // == compares two values of one type: unrelated types are a static error; the
 // number tower is one type, and a record is the list of its pairs.
 for (const [source, expected] of [

@@ -56,8 +56,13 @@ the same shape (`Z` is `Nil`, `S n` is `Cons [] n`).
 
 ```apn
 Function = Lambda (patterns : List _) (body : List _)   # one clause, as code
-# f | g joins clauses: a function of several is a union of Lambdas.
+Union (members : List _) = _    # a | b is Union [a, b]: clauses, or types
 ```
+
+A function of several clauses is `Union` of its one-clause functions, and a
+union of types (`Int | String`) `Union` of its types; the prelude's `Union`
+is `intrinsics.union`, which `|` also calls, and the interpreter stores a
+union as the function or type it makes.
 
 A function is its code, the way a number is a `UInt`: `Lambda ps b` matches a
 function of one clause, `ps` its patterns (all its parameters) and `b` its

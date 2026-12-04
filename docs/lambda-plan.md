@@ -200,9 +200,11 @@ Decided on the user's "just do the rest" (say so if any is wrong):
 - **Builtins** (built): a native the prelude defines (`MODELED`) is that
   definition for `==`, `<=`, `&`, `|` and `Lambda` (`definitionOf`); one with
   no APN definition still matches no `Lambda`.
-- **Several clauses** (decided, no change): a function of several clauses is
-  a union of `Lambda`s, and no pattern takes a union apart (none takes
-  `Int | String` apart), so it matches no `Lambda`.
+- **Unions** (built, the user's call): `Union` (`intrinsics.union`, a
+  constructor native) takes any union apart into its members, a function of
+  several clauses into its one-clause functions, `Int | String` into its
+  types, and `Union xs` builds one, as `|` does; so anything a program builds
+  it can take apart.
 - **Guards are patterns** (built, the user's call): `(p | g)` is a pattern
   anywhere a pattern is, which the parser lifts into its clause's guard
   (`liftGuards`), so a clause guard stays the one representation; `Lambda`
