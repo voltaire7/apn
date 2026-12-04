@@ -19,7 +19,7 @@ import { CONSTRUCTING_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCA
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -1804,21 +1804,8 @@ export class Interpreter {
                         r = this.evalBinop(e);
                         break;
                     }
-                    case "unop": {
-                        // -x is negate x and !x is not x, with what those mean
-                        // here; the prelude's run in place.
-                        const name = e.op === "neg" ? "negate" : "not", bound = this.env.get(name);
-                        if (bound === undefined) throw new UnboundName(name);
-                        const f = this.reference(bound);
-                        if (f !== this.preludeBindings.get(name) || this.joins(f)) {
-                            const result = this.apply(f, mkThunk(e.e, this.env), false, true, tailLoad);
-                            if (result instanceof TailCall) next = result; else r = result;
-                            break;
-                        }
-                        const v = this.dataValue(this.eval(e.e));
-                        r = e.op === "neg" ? this.arrayNegate(v) : mkBool(!this.truthy(v));
-                        break;
-                    }
+                    // -x is negate x and !x is not x, with what those mean here.
+                    case "unop": next = new TailCall(prefixExpansion(e), this.env); break;
                     case "app": {
                         if (!shape) { shape = this.nameShapeAt(e); shapeScope = this.env; }
                         // A Bool given [True = a, False = b], with the prelude's get

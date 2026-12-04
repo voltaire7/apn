@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -1916,8 +1916,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (e.t === "bool") return e.v;
         if (e.t === "int") return e.v !== 0n;
         if (e.t === "string") return e.v.length > 0;
-        if (e.t === "unop" && e.op === "not" && scope.get("not")?.builtin) {
-            const b = boolean(e.e, scope);
+        const negated = prefixOperand(e, scope, "not");
+        if (negated) {
+            const b = boolean(negated, scope);
             return b === undefined ? undefined : !b;
         }
         // truthy x is x's truth.
@@ -1974,8 +1975,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             if (t.k === "list") return t.items ? constant(BigInt(t.items.length)) : t.length;
             return;
         }
-        if (e.t === "unop" && e.op === "neg") {
-            const a = index(e.e, scope);
+        const negated = prefixOperand(e, scope, "negate");
+        if (negated) {
+            const a = index(negated, scope);
             return a && indexScale(a, -1n);
         }
         if (e.t === "binop" && builtinAt(e, scope)) {
@@ -3312,13 +3314,13 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (isExplicit(operand)) { runtimeChecks++; return explicitDynamic; }
         return operation("negate", [operand]);
     }
-    // -x and !x as the calls they are (negate x, not x), placed where written.
-    function prefixCall(e: Extract<Expr, { t: "unop" }>): Expr {
-        const call: Expr = { t: "app", f: { t: "var", name: e.op === "not" ? "not" : "negate" }, a: e.e };
-        const at = sourceLocations.get(e);
-        if (at) sourceLocations.set(call, at);
-        return call;
+    // The operand of a call of the prelude's not or negate, however written:
+    // !x is not x and -x is negate x, so both spellings read alike.
+    function prefixOperand(e: Expr, scope: Scope, name: "not" | "negate"): Expr | undefined {
+        const call = e.t === "unop" ? prefixExpansion(e) : e;
+        return call.t === "app" && call.f.t === "var" && call.f.name === name && scope.get(name)?.builtin ? call.a : undefined;
     }
+
     // A prelude operator applied to its operands, written infix (a + b) or
     // called ((+) a b, intrinsics.add a b): one typing for both. An operand
     // known to be an Int a Float holds exactly keeps the arithmetic a Float.
@@ -5635,10 +5637,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return operatorApplication(op, { type: a, index: index(e.l, scope) }, { type: b, index: index(e.r, scope) }, e);
             }
             // -x is negate x and !x is not x, with what those mean here.
-            case "unop": {
-                const name = e.op === "not" ? "not" : "negate";
-                return scope.get(name)?.builtin ? prefixApplication(name, infer(e.e, scope), e) : infer(prefixCall(e), scope, expected);
-            }
+            case "unop": return infer(prefixExpansion(e), scope, expected);
             case "block": {
                 const child: Scope = new BlockScope(scope);
                 let result: Ty = list(variable(), constant(0n)), action = false;
@@ -5998,7 +5997,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (known !== undefined) walkDemanded(known ? e.then : e.els, scope, visit);
                 return;
             }
-            case "unop": walkDemanded(e.e, scope, visit); return;
+            case "unop": walkDemanded(prefixExpansion(e), scope, visit); return;
             case "binop": {
                 // An operator the prelude defines is a call of its definition.
                 if (builtinOperator(scope.get(e.op)?.type) !== e.op) {
@@ -6040,7 +6039,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     function strictParameters(name: string, scope: Scope, args: Expr[] = []): boolean[] {
         const entry = scope.get(name);
         if (!entry) return [];
-        if (entry.builtin && STRICT_NATIVES.has(name) && !READS_CODE.has(name)) return [true, true, true];
+        // (A name for a native is that native: negate = intrinsics.negate.)
+        const native = entry.denotes ?? name;
+        if (entry.builtin && STRICT_NATIVES.has(native) && !READS_CODE.has(native)) return [true, true, true];
         if (name === "truthy" && namesTruthy(scope)) return [true];
         const clauses = entry.clauses as { params: Pattern[]; body: Expr; guard?: Expr }[] | undefined;
         if (!clauses?.length) return [];
@@ -7399,13 +7400,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const index = entry.index && !entry.index.terms.size ? entry.index : undefined;
                 return { index, size: entry.size, items: entry.items, cell: entry.cell, range: entry.range, mutable: entry.mutable, boolean: entry.boolean, string: entry.string, char: entry.char, float: entry.float, number: entry.number, tag: entry.tag, payload: entry.payload, fields: entry.fields };
             }
-            case "unop": {
-                if (!scope.get(e.op === "not" ? "not" : "negate")?.builtin || env.has(e.op === "not" ? "not" : "negate")) return evaluateKnown(prefixCall(e), env, scope, depth);
-                const v = readMutable(value(e.e));
-                if (e.op === "not") { const t = truth(v); return t === undefined ? undefined : { boolean: !t }; }
-                const n = numericOf(v);
-                return n === undefined ? undefined : attempt(() => n.typeName ? castNumeric(n.typeName, negate(n)) : negate(n));
-            }
+            case "unop": return evaluateKnown(prefixExpansion(e), env, scope, depth);
             case "list": return known(e.v.map(x => lazyValue(() => value(x), { exprs: [x], env })));
             // A record literal's fields, each computed when demanded, as a list's
             // elements are; a spread is computed now, for its field names.
@@ -7799,8 +7794,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             return undefined;
         }
         // not x and negate x: the prelude's functions for !x and -x.
-        if ((head.name === "not" || head.name === "negate") && builtin && args.length === 1) {
-            return value({ t: "unop", op: head.name === "not" ? "not" : "neg", e: args[0] });
+        if ((head.name === "not" || head.name === "negate") && builtin && !env.has(head.name) && args.length === 1) {
+            const v = readMutable(value(args[0]));
+            if (head.name === "not") { const t = truth(v); return t === undefined ? undefined : { boolean: !t }; }
+            const n = numericOf(v);
+            return n === undefined ? undefined : attempt(() => n.typeName ? castNumeric(n.typeName, negate(n)) : negate(n));
         }
         // List T: the type of lists of T (List Char names a String's characters).
         if (head.name === "List" && builtin && args.length === 1) {
@@ -8283,10 +8281,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return shadows || !last ? undefined : shapeOf(last, params, scope);
             }
             case "ternary": return meetShapes(shapeOf(e.then, params, scope), shapeOf(e.els, params, scope));
-            case "unop": {
-                const length = e.op === "neg" ? lengthOf(shapeOf(e.e, params, scope)) : undefined;
-                return length && { length };
-            }
+            case "unop": return shapeOf(prefixExpansion(e), params, scope);
             case "binop": {
                 if (!["+", "-", "*", "/", "%", "^"].includes(e.op) || !builtinAt(e, scope)) return undefined;
                 const length = lengthOf(shapeOf(e.l, params, scope)) ?? lengthOf(shapeOf(e.r, params, scope));
@@ -8297,7 +8292,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 let head: Expr = e;
                 while (head.t === "app") { args.unshift(head.a); head = head.f; }
                 if (head.t !== "var" || params.some(p => p.name === (head as { name: string }).name)) return undefined;
-                if (head.name === "enumerate" && args.length === 1) {
+                // (enumerate and negate keep a list's length: -[1,2] has two.)
+                if ((head.name === "enumerate" || prefixOperand(e, scope, "negate")) && args.length === 1) {
                     const length = lengthOf(shapeOf(args[0], params, scope));
                     return length && { length };
                 }

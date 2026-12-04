@@ -743,6 +743,14 @@ export function ternaryExpansion(e: Extract<Expr, { t: "ternary" }>): Expr {
     sugar.set(e, core);
     return core;
 }
+// -x is negate x and !x is not x, with whatever those mean where written.
+export function prefixExpansion(e: Extract<Expr, { t: "unop" }>): Expr {
+    let core = sugar.get(e);
+    if (core) return core;
+    core = placed({ t: "app", f: { t: "var", name: e.op === "not" ? "not" : "negate" }, a: e.e }, e);
+    sugar.set(e, core);
+    return core;
+}
 // [a, b] is a :: b :: [], with whatever :: means where it is written.
 export function listExpansion(e: Extract<Expr, { t: "list" }>): Expr {
     let core = sugar.get(e);

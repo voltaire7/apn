@@ -96,7 +96,7 @@ export const READS_CODE = new Set(["debug", "intrinsics.written", "intrinsics.sy
 // their arguments first.
 export const STRICT_NATIVES = new Set([
     "head", "tail", "null", "length", "chars", "fromChars", "upper", "lower", "toString", "intToString",
-    "parse", "print", "debug", "emit", "assert", "set", "intrinsics.seq", "readFile", "[..]",
+    "parse", "print", "debug", "emit", "assert", "set", "intrinsics.seq", "intrinsics.negate", "readFile", "[..]",
 ]);
 export const EVALUATED_NATIVES = new Set([
     ...STRICT_NATIVES, "filter", "map", "take", "drop", "zipWith", "foldl", "foldr", "iterate", "enumerate",

@@ -68,6 +68,12 @@ One form at a time, each a commit that leaves every check green, the way
 own code for the form. Order, least risk first:
 
 1. Operators and sections, pipes, `$`: applications already (`regroup`).
+   Prefix `-x` and `!x` are done: `prefixExpansion` (`negate x`, `not x`)
+   is what the run evaluates and the checker types, and its analyses
+   (truth, length arithmetic, strictness, shapes) read the call, so
+   `negate x` and `-x` read alike. Learned: the checker's analyses key on
+   node kinds, so each form's step moves them onto the call of the builtin
+   first, then deletes the form's own case.
 2. Record access and update: `get` and `with` (they mean that today); the
    obstacle below decides `v.(e)`.
 3. Data declarations: constructors and a union, `declare` in the checker and
