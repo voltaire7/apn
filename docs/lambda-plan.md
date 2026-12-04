@@ -153,9 +153,17 @@ matches through `construction`, the definition `cases` applies handlers by;
 `tag` and `untag` left the language (`intrinsics.tag` remains as what a
 constructor's `_` is, written by the parser), and a view's matcher takes a
 constructor's values apart by its pattern (`view Box (Box x -> [x])`), the
-checker typing its fields from the value matched. Left: numbers as `Z | S`
-data (3), what becomes of `view` (`Lambda` is one), and whether a
-hand-written `h -> h.Circle 1` may be `==` to `Circle 1`.
+checker typing its fields from the value matched. Numbers as data (3) is
+built by one rule rather than by moving `Z` and `S` into the interpreter:
+any value but a record or map, given a record of functions, is taken apart by
+the first key whose pattern (the constructor or view it names, given a field
+for each it takes: `keyPattern`) matches it, so `5 [Z = 0, S = k -> k]` is 4
+and `[1,2] [Cons = x -> xs -> x, Nil = 0]` is 1; a record no longer indexes a
+list (`xs [a = 0]` and its assignment are gone). Left: lists' patterns
+through the same rule, deleting the cons and nil roles (`listRole`,
+`rewriteListConstructors`); what becomes of `view` (`Lambda`, `Z` and `S` are
+views); and whether a hand-written `h -> h.Circle 1` may be `==` to
+`Circle 1`.
 
 Decided by the user: data is functions (the Scott encoding), so `tag`, `untag`
 and `view` go, and features come from syntax over `->`. What stays primitive:
@@ -196,9 +204,10 @@ are unchanged. Implement as the meaning of constructor patterns in
 `matchPattern` (and the checker's), deleting the `tag`/`untag` path, never as a
 second path beside it.
 
-**3. Numbers and functions.** `UInt = Z | S UInt` is declared data, so `Z` and
-`S k` are ordinary constructors (the run storing them as `bigint`); the `Z`
-and `S` views go. Functions keep `Lambda` (its matcher is the quote). A
+**3. Numbers and functions.** A number is `Z | S UInt` data: `Z` and `S k`
+take it apart as constructors do, given a record of functions or in a pattern
+(built, with `Z` and `S` kept as the prelude's views, the run storing numbers
+as `bigint`). Functions keep `Lambda` (its matcher is the quote). A
 program's own views over values that are not data (`Nat` in
 `docs/semantics.md`) have no pattern spelling left: they become functions
 applied to handlers. Decide with the user what happens to `view` for them.

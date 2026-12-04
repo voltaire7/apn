@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, walkObjects, type Contains, listRole, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, listRole, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -891,6 +891,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     });
     let dynamicBoundaries = 0, runtimeChecks = 0, serial = 0, budget = STATEMENT_BUDGET;
     let activeExpression: Expr | undefined, checkingExpression: Expr | undefined;
+    // The scope of the expression being inferred, where a record key names its pattern.
+    let activeScope: Scope | undefined;
     // The innermost expression being inferred that has a source location.
     let locatedExpression: Expr | undefined;
     let firstUnknown: Expr | undefined, unknownLength = false;
@@ -2761,6 +2763,18 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (takes !== undefined && !p.typed && p.args.length > takes) {
                     problem("a typed pattern writes its type after the value", e, `write ${patternSource({ ...p, typed: true })}`);
                 }
+                // A constructor the matched value's type declares takes it apart
+                // where its name is not in scope (a Bool's True), as at runtime.
+                const matched = resolve(expected), own = !entry && matched.k === "variant" ? matched.constructors?.().find(c => c.tag === p.tag) : undefined;
+                if (own) {
+                    let made = resolve(copy(own.type));
+                    const fields: Ty[] = [];
+                    for (; made.k === "fn"; made = resolve(made.output)) fields.push(made.input);
+                    if (fields.length !== p.args.length) return problem(`${p.tag} takes ${fields.length} field${fields.length === 1 ? "" : "s"}, not ${p.args.length}`, e);
+                    unify(made, expected, e);
+                    p.args.forEach((q, n) => bind(q, fields[n], scope, e, bound));
+                    return;
+                }
                 if (!entry && !firstUnbound && options.runtimeNames && !options.runtimeNames.has(p.tag)) {
                     const module = standardModule(p.tag);
                     const near = didYouMean(p.tag, [...scope.keys()].filter(name => /^[A-Z]/.test(name)));
@@ -3787,6 +3801,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         while (f.k === "mutable") f = resolve(f.value);
         // A named subtype's value applies as its base's does (Name "hi" 1).
         if (f.k === "variant" && f.base) return application(f.base, argument, e, builtin, ascribed);
+        // Any other value but a record or map, given a record, is taken apart by it.
+        if ((f.k === "list" || f.k === "atom" && gotten(f) && f.name !== "Record") && resolve(argument.type).k === "record") return handlersType(f, argument, e);
         // A constructor given a type for a field that is no type is the
         // values it makes from that type's (UserId Int, Point Int Int), as at
         // runtime: applied to a value of it, then a type once complete.
@@ -4453,16 +4469,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return f.element;
             }
             if (a.k === "list") return list(f.element, a.length);
-            if (a.k === "record") return { k: "record", fields: new Map([...a.fields].map(([key, index]) => {
-                const type = resolve(index);
-                if (type.k === "var") unify(type, atom("Int"), e);
-                else if (isExplicit(type)) { runtimeChecks++; return [key, explicitDynamic]; }
-                else if (!indexType(type)) {
-                    return problem("named list indices must be integers or enumeration values", e);
-                }
-                const expression = e.t === "record" ? e.v.find(([name]) => name === key)?.[1] : undefined;
-                return [key, application(f, { type: index, ...(expression?.t === "int" ? { index: constant(expression.v) } : {}) }, expression ?? e)];
-            })) };
             if (a.k === "atom" && a.name === "String") {
                 const values = f.items ?? [f.element];
                 return union(values.map(value => {
@@ -4472,7 +4478,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     return item.element;
                 }));
             }
-            return problem("list index must be Int, an enum, a list or record of indices, or an association key", e);
+            return problem("list index must be Int, an enum, a list of indices, or an association key", e);
         }
         if (f.k === "map") { unify(f.key, argument.type, e); return f.value; }
         if (f.k === "record") {
@@ -4788,28 +4794,27 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         for (const a of args) r = application(r, { type: a }, { t: "placeholder" });
         return r;
     }
-    // A constructed value given its first handler: the function taking the
-    // others, one per constructor in declaration order, each taking that
-    // constructor's fields and giving what all give.
-    // A constructed value (a Bool too) given a record of functions by
-    // constructor: what its own gives, applied to its fields; any of them, so
-    // the union of what each gives (see Interpreter.cases).
+    // A value given a record of functions: what the function of each key
+    // whose pattern can take it apart gives, applied to the fields that
+    // pattern binds; any of them, so their union (see Interpreter.cases).
     function handlersType(v: Ty, argument: Entry, e: Expr): Ty {
         const given = resolve(argument.type);
         if (given.k === "var" || given.k === "dynamic") return given.k === "dynamic" ? given : variable();
         if (given.k !== "record") return problem(`${text(v)} takes a record of functions by constructor, not ${text(given)}`, e, "write [Name = ...] with a function for each constructor");
-        const made = v.k === "variant" && v.constructors ? v.constructors().map(({ tag, type }) => {
-            let t = resolve(copy(type));
-            const fields: Ty[] = [];
-            for (; t.k === "fn"; t = resolve(t.output)) fields.push(t.input);
-            unify(t, v, e);
-            return { tag, fields };
-        }) : [];
-        const results = made.flatMap(({ tag, fields }) => {
-            const own = given.fields.get(tag);
-            return own ? [fields.reduce((f: Ty, field) => application(f, { type: field }, e), own)] : [];
+        const scope = activeScope ?? topScope ?? new Map();
+        const results = [...given.fields].flatMap(([key, own]) => {
+            const made = keyPattern(key, boundAs(key, scope), () => {
+                const entry = scope.get(key);
+                let fields = 0;
+                if (entry?.view) for (let t = resolve(entry.type); t.k === "fn"; t = resolve(t.output)) fields++;
+                return entry?.view ? fields : undefined;
+            });
+            if (!made || !succeeds(() => bind(made.pattern, copy(v), new Map(scope), e))) return [];
+            const inner: Scope = new Map(scope);
+            bind(made.pattern, v, inner, e);
+            return [made.fields.reduce((f: Ty, field) => application(f, { type: inner.get(field)!.type }, e), own)];
         });
-        return results.length ? union(results) : variable();
+        return results.length ? union(results) : problem(`no key of ${text(given)} takes ${text(v)} apart`, e);
     }
     function overloadAccepts(f: Ty, l: Ty, r: Ty): boolean {
         if ([f, l, r].some(x => ["var", "operation", "dynamic"].includes(resolve(x).k))) return false;
@@ -4842,8 +4847,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             inferenceDepth--;
             return limit("type checking depth limit exceeded; cannot establish the type", e);
         }
-        const previousExpression = activeExpression, previousLocated = locatedExpression;
+        const previousExpression = activeExpression, previousLocated = locatedExpression, previousScope = activeScope;
         activeExpression = e;
+        activeScope = scope;
         if (sourceLocations.has(e)) locatedExpression = e;
         try {
             const t = narrowed(e, scope, inferExpression(e, scope, expected));
@@ -4858,6 +4864,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             return t;
         } finally {
             activeExpression = previousExpression;
+            activeScope = previousScope;
             locatedExpression = previousLocated;
             inferenceDepth--;
         }
@@ -5326,20 +5333,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                             unify(atom("String"), pairType.items?.[0] ?? pairType.element, e);
                             // The string key is resolved at runtime; assignSlot checks the
                             // selected payload, rather than coercing unrelated pairs.
-                        }
-                        return rec;
-                    }
-                    if (keys.k === "record") {
-                        const incoming = resolve(value);
-                        if (incoming.k !== "record") return problem("named selection assignment requires a record", e);
-                        if (keys.fields.size !== incoming.fields.size || [...keys.fields.keys()].some(name => !incoming.fields.has(name))) return problem("replacement fields must match selection names", e);
-                        for (const [name, key] of keys.fields) {
-                            const type = resolve(key);
-                            if (type.k === "var") unify(type, atom("Int"), e);
-                            else if (!indexType(type)) return problem("named list indices must be integers or enumeration values", e);
-                            const expression = e.index.t === "record" ? e.index.v.find(([key]) => key === name)?.[1] : undefined;
-                            const selected = application(rec, { type: key, index: expression && index(expression, scope) }, expression ?? e);
-                            convert(selected, incoming.fields.get(name)!, e.value);
                         }
                         return rec;
                     }

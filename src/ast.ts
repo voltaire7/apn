@@ -568,6 +568,19 @@ export type Binding =
     | { kind: "free" } | { kind: "cons" } | { kind: "nil" } | { kind: "written" } | { kind: "value" }
     | { kind: "data"; tag: string; fields: number; made: boolean }
     | { kind: "type"; arity: number; computed: boolean };
+// A record key's pattern, the name read as a clause reads it (bound): the
+// constructor or view it names given a field for each it takes (Some x, Cons
+// x xs, S k, None), and the fields' names in order. A value given a record of
+// functions is taken apart by the key whose pattern matches it.
+export function keyPattern(key: string, bound: Binding, viewFields: () => number | undefined): { pattern: Pattern; fields: string[] } | undefined {
+    if (!/^[A-Z]/.test(key)) return undefined;
+    const count = bound.kind === "data" ? bound.fields : bound.kind === "cons" ? 2 : bound.kind === "nil" ? 0 : viewFields() ?? 0;
+    const fields = Array.from({ length: count }, (_, i) => `field ${i}`);
+    const args = fields.map((name): Pattern => ({ p: "var", name }));
+    const pattern: Pattern = bound.kind === "cons" ? { p: "cons", head: args[0], tail: args[1] }
+        : bound.kind === "nil" ? { p: "list", v: [] } : { p: "constr", tag: key, args };
+    return { pattern, fields };
+}
 // A statement's patterns read by what their names are bound to where it runs.
 export function readPatterns(s: unknown, bound: (name: string) => Binding): void {
     withinScope(s, () => {

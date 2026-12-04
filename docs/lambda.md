@@ -83,15 +83,19 @@ Pair 1 2 [Pair = a -> b -> a + b]   # 3
 True [True = 1, False = 2]          # 1
 ```
 
-A list is `Cons` and `Nil`, so in lambdas `x :: xs` is
-`c -> n -> c x xs` and `[]` is `c -> n -> n`; but applied to a value a list
-is indexed (`xs 0`, [records](semantics.md#records)), so APN takes one apart
-by its patterns only. A record is the list of its (key, value) pairs, and
-`r.x` is a lookup in that list. A view's pattern is already a function: its
-matcher, applied to the value, gives the fields
-([views](semantics.md#patterns-variants-and-scope)). A number is not stored as
-`S (S Z)`, but the views take it apart as if it were: `Z` is `s -> z -> z`
-and `S k` is `s -> z -> s k`.
+A list is `Cons` and `Nil`, so in lambdas `x :: xs` is `h -> h.Cons x xs`
+and `[]` is `h -> h.Nil`: `[1,2] [Cons = x -> xs -> x, Nil = 0]` is `1`. A
+record is the list of its (key, value) pairs, and `r.x` is a lookup in that
+list. A view's pattern is already a function: its matcher, applied to the
+value, gives the fields ([views](semantics.md#patterns-variants-and-scope)). A
+number is not stored as `S (S Z)`, but the prelude's views `Z` and `S` take it
+apart as if it were, so a number applied to handlers is that number in
+lambdas: `Z` is `h -> h.Z` and `S k` is `h -> h.S k`.
+
+```apn
+5 [Z = 0, S = k -> k]               # 4
+[1,2] [Cons = x -> xs -> x, Nil = 0]  # 1
+```
 
 ## Types, actions and code
 

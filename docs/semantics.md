@@ -1345,6 +1345,20 @@ Pair 1 2 [Pair = a -> b -> a + b]   # 3
 True [True = 1, False = 2]          # 1
 ```
 
+Any value but a record or map is taken apart the same way: each key of the
+record names a constructor or view, the key's pattern is that name given a
+field for each it takes (`Some x`, `Cons x xs`, `S k`, `None`), and the value
+gives the function of the first key whose pattern matches it, applied to the
+fields; one no key takes apart is an error. So a number is taken apart by the
+prelude's views `Z` and `S`, and a list by `Cons` and `Nil`, as if they were
+data (a record argument never indexes a list):
+
+```apn
+5 [Z = 0, S = k -> k]               # 4: 5 is S 4
+pred n = n [Z = 0, S = k -> k]      # as pred Z = 0, pred (S k) = k
+[1,2] [Cons = x -> xs -> x, Nil = 0]  # 1
+```
+
 A type in a pattern takes its parameters, then a value. Applied to exactly its
 parameters it matches a type value, each name binding the part in its place:
 `(Option t)` given `Option Int` binds `t` to `Int`, `(Vect n a)` given `Vect 3

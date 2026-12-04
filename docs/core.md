@@ -171,8 +171,8 @@ are in the [plan](lambda-plan.md).
      records: `r ++ [z = x + 1]` joins the written record in `r`'s scope (its
      `x` is `r.x`), which a function given the evaluated list cannot, and
      `r [x = 10]` is `r` with that field assigned, by the field's declared type
-     as `r.x = 10` is. Their other cases (index lists `xs [0,2]`, index records
-     `xs [a = 0]`, association keys) a definition could take, but one name
+     as `r.x = 10` is. Their other cases (index lists `xs [0,2]`, association
+     keys) a definition could take, but one name
      moves whole or not at all.
    - Ranges: the checker reads a range's items and length from its bounds
      (`[1..n]` has `n` items), which its definition's cells do not give.

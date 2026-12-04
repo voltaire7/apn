@@ -89,28 +89,9 @@ Constructing a string consumes the entire list.
 
 Integer application still indexes a list: `[10] 0` returns `10`.
 A list argument selects multiple indices: `[10,20,30] [2,0]` returns `[30,10]`.
-A record argument names the selected indices and returns a record:
-
-```apn
-[10,20,30] [first = 0, last = 2]   # [first = 10, last = 30]
-[Int] [x = 0]                      # [x : Int]
-[Int] [x = 1]                      # error: index out of bounds
-```
-
-Each record value must be an integer or enumeration index. Selection preserves
-its field names and order. This is indexing, not template conversion;
-`([x = 1] : [Int])` instead converts the record's value and returns `[x = 1]`.
-Named selections support assignment with exactly the same field names on the
-right; replacement order does not matter:
-
-```apn
-arr = [10,20,30]
-arr [first = 0, last = 2] = [last = 300, first = 100]
-# arr = [100,20,300]
-```
-
-Indices are resolved once against the old binding. Duplicate indices use the
-last selection entry's replacement, after all conversions succeed.
+A record argument takes the list apart by its keys' patterns
+([semantics](semantics.md#patterns-variants-and-scope)), so it is no index:
+`[10,20] [Cons = x -> xs -> x, Nil = 0]` is `10`.
 
 Selection is lazy and preserves index order and duplicates. Integer and enumeration
 indices use the same rules as single indexing; negative indices require a finite input.

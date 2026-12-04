@@ -2186,9 +2186,7 @@ inspectSingle ([item] : [elementType]) = [elementType,item]
 print (inspectSingle [123])              # => [Int,123]
 print (inspectSingle ["hello"])          # => [String,"hello"]
 
-# Named list selection, positional templates, and named schema-pattern input.
-print ([10,20,30] [first = 0, last = 2]) # [first = 10, last = 30]
-print ([Int] [x = 0])                  # [x : Int]
+# Positional templates and named schema-pattern input.
 print ([x = 1] : [Float])                  # [x = 1.0]
 print ([name = "a", age = 2] : [String,Int]) # [name = "a", age = 2]
 inspectNamedSlot ([x] : [t]) = [t,x]
@@ -2198,9 +2196,6 @@ convertNamedSlot ([x] : [Float]) = x
 print (convertNamedSlot [x = 1])       # 1.0
 
 # Selection read/write symmetry and record remainders.
-symmetryArray = [10,20,30]
-symmetryArray [first = 0, last = 2] = [last = 300, first = 100]
-print symmetryArray                  # [100,20,300]
 symmetryRecord = [x = 1, y = 2]
 symmetryRecord.[x = a, y = b] = [b = 20, a = 10]
 print symmetryRecord                 # [x:10,y:20]

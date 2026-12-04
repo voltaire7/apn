@@ -1,7 +1,7 @@
 import { Interpreter } from "../src/interp.ts";
 import { parseDocument } from "../src/parser.ts";
 import { checkSource } from "../src/type-checker.ts";
-for (const source of ["'a' 'b'", "'a' missing", '0 123']) {
+for (const source of ["'a' 'b'", '0 123']) {
     Deno.test(`reject scalar application: ${source}`, () => {
         const i = new Interpreter();
         try { i.renderString(i.run(parseDocument(source))); } catch (e) {

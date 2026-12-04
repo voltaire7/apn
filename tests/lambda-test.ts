@@ -55,6 +55,11 @@ for (const [form, lambdas, expected] of [
     [option + "Ok 20 [Ok = x -> x, Err = e -> 0]", "ok = x -> h -> h.Ok x\nok 20 [Ok = x -> x, Err = e -> 0]", "20"],
     ["h = [True = 1, False = 2]\n[True h, False h]", 'h = [True = 1, False = 2]\n[h "True", h "False"]', "[1,2]"],
     ["1 < 2 ? 1 : 2", "truthy (1 < 2) [True = 1, False = 2]", "1"],
+    // A number is taken apart by Z and S, a list by Cons and Nil, as data is.
+    ["pred Z = 0\npred (S k) = k\npred 5", "pred n = n [Z = 0, S = k -> k]\npred 5", "4"],
+    ["pred Z = 0\npred (S k) = k\npred 0", "0 [Z = 0, S = k -> k]", "0"],
+    ["first [] = 0\nfirst (x :: _) = x\nfirst [7,8]", "first xs = xs [Cons = x -> rest -> x, Nil = 0]\nfirst [7,8]", "7"],
+    ["first [] = 0\nfirst (x :: _) = x\nfirst []", "[] [Cons = x -> rest -> x, Nil = 0]", "0"],
     // Forcing is a match on the views that take every value.
     ['intrinsics.seq 5 "ok"', 'seq a b = a ~ [Lambda _ _ -> b, _ -> b]\nseq 5 "ok"', '"ok"'],
     // x -> x is S K K.
@@ -96,7 +101,8 @@ for (const value of ["(x : Int) -> x + 1", "x -> x", "x, y -> x", "(+)", "5"]) {
 }
 
 // A handler of the wrong type is an error, as the match it translates is.
-for (const source of [option + 'Some 1 [Some = y -> y ++ "a", None = 0]', "Grid (cells : List Int) = _\nGrid [1] 0", "True 1"]) {
+for (const source of [option + 'Some 1 [Some = y -> y ++ "a", None = 0]', "Grid (cells : List Int) = _\nGrid [1] 0", "True 1",
+    "[10,20] [a = 0]", "5 [Cons = x -> xs -> x]"]) {
     Deno.test(`lambdas reject: ${source.replaceAll("\n", "; ")}`, () => {
         const got = result(source, true);
         if (!got.startsWith("error: ")) throw new Error(got);

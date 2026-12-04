@@ -4,22 +4,8 @@ import { parseDocument } from "../src/parser.ts";
 for (const checked of [false, true]) {
     for (
         const [source, expected] of [
-            ["[10,20,30] [first = 0, last = 2]", "[first = 10, last = 30]"],
-            ["[Int] [x = 0]", "[x : Int]"],
-            ["choose i = [10,20] [x = i]; choose 1", "[x = 20]"],
-            ["[1] [x : Dynamic = 0]", "[x = 1]"],
             ["[x = 1] ~ [([x] : [t]) -> x, _ -> 0]", "1"],
             ["[answer = 1] ~ [([x] : [t]) -> x, _ -> 0]", "0"],
-            [
-                "[10,20,30] [last = -1, first = 0, again = 0]",
-                "[last = 30, first = 10, again = 10]",
-            ],
-            [
-                "Direction = North | South; [10,20] [a = South, b = North]",
-                "[a = 20, b = 10]",
-            ],
-            ["[0..] [x = 100]", "[x = 100]"],
-            ["unused = missing : Dynamic; r = [1,unused] [good = 0]; r.good", "1"],
             ["([x = 1] : [Float])", "[x = 1.0]"],
             ["([1] : [Float])", "[1.0]"],
             ["r : [Float] = [x = 1]; r.x + .5", "1.5"],
@@ -63,9 +49,6 @@ for (const checked of [false, true]) {
     }
     for (
         const source of [
-            "[Int] [x = 1]",
-            '[1] [x = "0"]',
-            "[1] [x = .2]",
             "([x = 1, y = 2] : [Int])",
             "([x = 1] : [Int,Int])",
             "f ([x] : [t]) = x; f [answer = 1]",

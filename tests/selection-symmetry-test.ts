@@ -3,14 +3,6 @@ import { parseDocument } from "../src/parser.ts";
 for (const checked of [false, true]) {
     for (
         const [source, expected] of [
-            [
-                "a = [1,2,3]; a [first = 0, last = 2] = [last = 30, first = 10]; a",
-                "[10,2,30]",
-            ],
-            ["a = [1,2]; a [x = 0, y = 1] = a [x = 1, y = 0]; a", "[2,1]"],
-            ["a = [1,2]; a [x = 0, y = 0] = [x = 10, y = 20]; a", "[20,2]"],
-            ["a = [1,2]; i = 0; keys = [x = i]; a keys = [x = 3]; a", "[3,2]"],
-            ["a = [0..]; a [x = 2] = [x = 7]; take 4 a", "[0,1,7,3]"],
             ["v = [x = 1, y = 2]; v.[x = a, y = b] = [b = 20, a = 10]; v", "[x = 10, y = 20]"],
             ["v = [x = 1, y = 2]; v.[x = a, y = b] = v.[a = y, b = x]; v", "[x = 2, y = 1]"],
             [
@@ -65,9 +57,6 @@ for (const checked of [false, true]) {
     }
     for (
         const source of [
-            "a = [1]; a [x = 0] = [y = 2]",
-            "a = [1]; a [x = 1] = [x = 2]",
-            "a = [1]; a [x = 0] = [x = .2]",
             "v = [x = 1]; v.[x = a] = [b = 2]",
             "v = [x = 1]; v.[y = a] = [a = 2]",
             "v = [x = 1]; v.[x = a] = [a = .2]",

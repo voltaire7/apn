@@ -19,7 +19,7 @@ import { CONSTRUCTING_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCA
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, listRole, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, listRole, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -1143,22 +1143,6 @@ export class Interpreter {
                 }
                 if (!last) return this.append(collection, mkList([mkList([key, this.demand(evaluate())])]));
                 return this.setIndex(collection, last.position, mkList([last.key, this.assignSlot(last.value, this.demand(evaluate()))]));
-            }
-            if (key.kind === "record") {
-                const indices = key.v.map(([name, value]): [string, bigint] => {
-                    const index = this.listIndex(this.dataValue(value));
-                    if (index === undefined) throw new APNError("runtime", "named list indices must be integers or enumeration values");
-                    this.index(collection, index);
-                    return [name, index];
-                });
-                const incoming = this.dataValue(evaluate());
-                if (incoming.kind !== "record") throw new APNError("runtime", "named selection assignment requires a record");
-                const fields = new Map(incoming.v);
-                if (fields.size !== indices.length || indices.some(([name]) => !fields.has(name))) throw new APNError("runtime", "replacement fields must match selection names");
-                const checked = indices.map(([name, index]) => this.setIndex(collection, index, this.demand(fields.get(name)!)));
-                let result = collection;
-                indices.forEach(([, index], n) => { result = this.setIndex(result, index, this.index(checked[n], index)); });
-                return result;
             }
             if (this.isList(key)) {
                 // Resolve indices and RHS against the old binding, then publish one copy.
@@ -2942,22 +2926,33 @@ export class Interpreter {
         return get.clauses.some(({ params: [p] }) => v.kind === "bool" ? p?.p === "bool" && p.v === v.v
             : p?.p === "constr" && !p.typed && v.kind === "variant" && p.tag === v.tag);
     }
-    // v given a record of functions: its constructor's, applied to its fields.
-    private cases(v: Value, made: { name: string; fields: Value[] }, handlers: Value): Value {
-        const record = this.demand(handlers);
-        if (record.kind !== "record") throw new APNError("runtime", `${this.renderString(v)} takes a record of functions by constructor, not ${this.renderString(record)}`, { hint: `write [${made.name} = ...] with a function for each constructor` });
-        const own = record.v.find(([key]) => key === made.name)?.[1];
-        if (own === undefined) throw new APNError("runtime", `${this.renderString(v)} finds no function for ${made.name}`, { hint: `add ${made.name} = ... to the record` });
-        return made.fields.reduce((f: Value, field) => this.apply(f, field), own);
+    // v given a record of functions: the function of the key whose pattern
+    // takes v apart (the constructor or view the key names, given a field for
+    // each it takes), applied to the fields: Some 1 [Some = y -> y, None = 0]
+    // is 1, and 5 [Z = 0, S = k -> k] is 4.
+    private cases(v: Value, record: Extract<Value, { kind: "record" }>): Value {
+        for (const [key, own] of record.v) {
+            const pattern = keyPattern(key, this.binding(key), () => this.viewNamed(key)?.arity), binds = new Map<string, Value>();
+            if (pattern && this.matchPattern(pattern.pattern, v, binds)) {
+                return pattern.fields.reduce((f: Value, field) => this.apply(f, binds.get(field)!), own);
+            }
+        }
+        const name = this.construction(v)?.name;
+        throw new APNError("runtime", `no key of ${this.renderString(record)} takes ${this.renderString(v)} apart`,
+            { hint: name ? `add ${name} = ... to the record` : "name a constructor or view that takes it apart, with a function for its fields" });
     }
     builtinGet(f: Value, arg: Value): Value {
+        // A named subtype's value is indexed as its base is (Name "hi" 1).
+        if (f.kind === "variant" && f.family?.base) return this.builtinGet(this.dataValue(f.v[0]), arg);
+        // Any value but a record or map, given a record, is taken apart by it.
+        if (f.kind !== "record" && f.kind !== "hashmap" && !CALLABLE_KINDS.has(f.kind)) {
+            const given = this.demand(arg);
+            if (given.kind === "record") return this.cases(f, given);
+            if (this.construction(f)) throw new APNError("runtime", `${this.renderString(f)} takes a record of functions by constructor, not ${this.renderString(given)}`, { hint: `write [${this.construction(f)!.name} = ...] with a function for each constructor` });
+        }
         if (isNumeric(f)) throw new APNError("runtime", "cannot apply a number", {
             hint: "use a type constructor such as `Int`, or replace a default inside a template",
         });
-        // A named subtype's value is indexed as its base is (Name "hi" 1).
-        if (f.kind === "variant" && f.family?.base) return this.builtinGet(this.dataValue(f.v[0]), arg);
-        const made = this.construction(f);
-        if (made) return this.cases(f, made, arg);
         if (f.kind === "char") throw new APNError("runtime", "cannot apply a char", {
             hint: "use a type constructor or replace a default inside a template",
         });
@@ -2979,12 +2974,7 @@ export class Interpreter {
                 const key = value.kind === "cons" && value.named ? this.textOf(value) : value.kind === "string" ? value.v : undefined;
                 if (key !== undefined) return this.associationValue(f, key);
                 if (this.isList(value)) return this.selectList(f, value);
-                if (value.kind === "record") return { kind: "record", v: value.v.map(([key, selected]) => [key, this.defer(() => {
-                    const index = this.listIndex(this.dataValue(selected));
-                    if (index === undefined) throw new APNError("runtime", "named list indices must be integers or enumeration values");
-                    return this.index(f, index);
-                })]) };
-                throw new APNError("runtime", "indexing a list needs an integer, enumeration value, list or record of indices, or association string key; use .[...] for list templates");
+                throw new APNError("runtime", "indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates");
             }
             case "record": {
                 // Strings select named fields; lists/records clone, ints select entries.
