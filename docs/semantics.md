@@ -1350,8 +1350,9 @@ record names a constructor or view, the key's pattern is that name given a
 field for each it takes (`Some x`, `Cons x xs`, `S k`, `None`), and the value
 gives the function of the first key whose pattern matches it, applied to the
 fields; one no key takes apart is an error. So a number is taken apart by the
-prelude's views `Z` and `S`, and a list by `Cons` and `Nil`, as if they were
-data (a record argument never indexes a list):
+prelude's views `Z` and `S`, as if it were data, and a list, which is data
+([type descriptions](#type-descriptions)), by `Cons` and `Nil` (a record
+argument never indexes a list):
 
 ```apn
 5 [Z = 0, S = k -> k]               # 4: 5 is S 4
@@ -2063,7 +2064,11 @@ endless lists of Ints, so `to [Int..] [1,2]` is a length mismatch and
 recursive type, `List a = Nil | Cons a (List a)`: a list is empty or an element
 on a list. `[]` and `::` only write them another way (the prelude's `Nil = []`,
 `Cons = intrinsics.cons` and `(::) = Cons`): `[1,2]` is `Cons 1 (Cons 2 Nil)`,
-and the patterns `Cons x xs` and `x :: xs` are the same. A union naming them,
+and the patterns `Cons x xs` and `x :: xs` are the same. A list is data:
+`intrinsics.cons` is a constructor, its values `x :: xs`, and `[]` is the value
+of the constructor of none, so a name bound to either is that constructor in a
+pattern, as any constructor's is (`Empty = []` makes `f Empty = 0` take `[]`).
+A union naming them,
 by what the names are bound to, is one of lists, so `Vect` and any list type a
 program writes reuse them rather than declaring their own. `List Int` is the union of its unfoldings, `[] | [Int] | [Int,Int] | ...`,
 each a different member (`List Int == [Int]` is `False`, as a union is none of

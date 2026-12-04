@@ -1,7 +1,7 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, listRole, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
-import { EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
+import { CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
 import { IMPORT_ONE, standardModule } from "./modules.ts";
 // The natives that show a value, which no action has.
@@ -17,6 +17,9 @@ import preludeSource from "../lib/prelude.apn" with { type: "text" };
 // The operators that are intrinsics, and those the prelude binds to them (one
 // it defines, f $ x = f x, is a function like any other).
 const INTRINSIC_OPERATORS = new Set(PRIMITIVE_OPERATORS.values());
+// The natives that are constructors, by the operator each is known as here
+// (::, the list's cons), and how many fields each takes.
+const CONSTRUCTOR_OPERATORS = new Map([...CONSTRUCTOR_NATIVES].map(([name, tag]) => [tag, nativeArity(name)!]));
 const PRELUDE_OPERATORS = new Set([...INTRINSIC_OPERATORS].filter(op => !MODELED.has(op)));
 // What evaluateBuiltinApp gives an application of no builtin.
 const NOT_BUILTIN = Symbol("not a builtin");
@@ -2701,7 +2704,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             case "cons": {
                 // An infix pattern's operator names a constructor: list cons, or
                 // one a program bound it to (rewritten to that constructor already).
-                // (Cons h t, Cons the prelude's, is one too: see rewriteListConstructors.)
+                // (Cons h t, a name bound to it, is one too: see constructorPattern.)
                 const op = p.op ?? "::";
                 if (scope.has(op) ? builtinOperator(scope.get(op)!.type) !== "::" : op !== "::") {
                     problem(`'${op}' is not a constructor, so it cannot take a value apart`, e, `bind it to a two-field constructor, as in \`(${op}) = Cons\``);
@@ -6817,8 +6820,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             for (let f = t; f.k === "fn"; f = resolve(f.output)) fields++;
             return { kind: "data", tag: constructorNames.get(name) ?? entry.ownTag ?? name, fields, made: false };
         }
-        if (builtinOperator(t) === "::") return { kind: "cons" };
-        if (t.k === "list" && t.items?.length === 0) return { kind: "nil" };
+        const op = builtinOperator(t);
+        if (op && CONSTRUCTOR_OPERATORS.has(op)) return { kind: "data", tag: op, fields: CONSTRUCTOR_OPERATORS.get(op)!, made: false };
+        // The empty list is the value of its constructor, [] (Nil = []).
+        if (t.k === "list" && t.items?.length === 0) return { kind: "data", tag: "[]", fields: 0, made: true };
         // A lambda read as the function type it spells (Handler = a -> Int).
         if (t.k === "fn" || t.k === "type" && resolve(t.value).k === "fn") return { kind: "written" };
         if (t.k === "factory") return { kind: "type", arity: 2, computed: false };
@@ -8716,9 +8721,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // An existing constructor given fields destructures (Some v = Some
         // 123), also one imported, which the parser cannot see; a bare name
         // is defined (Some = f), as at runtime (evalDef).
-        const cons = boundAs(name, scope).kind === "cons";
-        if (/^[A-Z]/.test(name) && (isConstructor(scope.get(name)) || cons) && clauses[0].params.length) {
-            for (const c of clauses) infer({ t: "patDef", pattern: constructorPattern(name, c.params, cons), value: c.body }, scope);
+        const bound = boundAs(name, scope);
+        if (/^[A-Z]/.test(name) && bound.kind === "data" && !bound.made && clauses[0].params.length) {
+            for (const c of clauses) infer({ t: "patDef", pattern: constructorPattern(bound.tag, c.params, name), value: c.body }, scope);
             return;
         }
         // One whose length its index makes is known by that length, as at runtime.
@@ -9353,7 +9358,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // A type declaration (Color = Red | Green), at the top level or in a block
     // (scope), as at runtime.
     function declare(written: DataDef, scope: Scope): void {
-        written = listAlternatives(written, tag => listRole(boundAs(tag, scope)));
+        written = listAlternatives(written, tag => boundAs(tag, scope));
         if (listUnion(written)) { scope.set(written.name, { type: { k: "type", value: atom("List") } }); return; }
         if (written.variants.some(v => v.result && (v.tag === "[]" || v.tag === "::"))) {
             const clauses = listClauses(written.variants);

@@ -12,14 +12,14 @@ import preludeSource from "../lib/prelude.apn" with { type: "text" };
 import { captureSnapshot } from "./snapshot.ts";
 import { buildExecutable } from "./compile.ts";
 import { standardNative } from "./standard-natives.ts";
-import { ACTIONS, MODELED, NATIVE_EXPORTS, NATIVES, RETIRED_NATIVES, STANDARD_NAMES, STANDARD_NATIVES, TAKES_UNDECIDED } from "./natives.ts";
+import { ACTIONS, CONSTRUCTOR_NATIVES, MODELED, NATIVE_EXPORTS, NATIVES, RETIRED_NATIVES, STANDARD_NAMES, STANDARD_NATIVES, TAKES_UNDECIDED } from "./natives.ts";
 import { parseLiteral, textNatives } from "./text-natives.ts";
 import { bundledText, IMPORT_ONE, loadPath, type ModuleFile, readLoad, resolveModule, sourcePath, unknownModule } from "./modules.ts";
 import { CONSTRUCTING_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCALAR_TYPES, SCALAR_TYPES, numericWithin, numericType, numericPayload, matchesType, castNumeric, implicitOperands, typedArithmetic, typedPower, numericHash } from "./type-system.ts";
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, listRole, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -46,7 +46,8 @@ function bindNatives(env: Env, natives: Iterable<readonly [string, number]>): vo
     const intrinsics: [string, Value][] = [];
     for (const [name, arity] of natives) {
         if (name in RETIRED_NATIVES) continue;
-        const value: Value = { kind: "native", name, arity, applied: [] };
+        const tag = CONSTRUCTOR_NATIVES.get(name);
+        const value: Value = { kind: "native", name, arity, applied: [], ...tag ? { tag } : {} };
         if (name.startsWith("intrinsics.")) intrinsics.push([name.slice("intrinsics.".length), value]);
         else env.setLocal(name, value);
     }
@@ -497,7 +498,7 @@ export class Interpreter {
     // declared for its whole scope (scope), as a new name is. A union of
     // existing types is a definition instead: the value it makes.
     private declare(def: DataDef, scope: Env): Value | undefined {
-        def = listAlternatives(def, tag => listRole(this.binding(tag)));
+        def = listAlternatives(def, tag => this.binding(tag));
         if (listUnion(def)) { scope.setLocal(def.name, { kind: "type", name: "List" }); return undefined; }
         if (def.variants.some(v => v.result && (v.tag === "[]" || v.tag === "::"))) return this.evalDef(def.name, listClauses(def.variants));
         // Constructors declared into a type declared before join it.
@@ -736,9 +737,10 @@ export class Interpreter {
             // An existing constructor given fields destructures (Some x =
             // Some 1), each clause a binding of its own; a bare name, as
             // any name, is defined (Some = f).
-            if (this.isConstructorName(name) && clauses[0].params.length) {
+            const bound = this.binding(name);
+            if (bound.kind === "data" && !bound.made && clauses[0].params.length) {
                 let last: Value = { kind: "list", v: [] };
-                for (const clause of clauses) last = this.evalPatBinding({ pattern: constructorPattern(name, clause.params, this.binding(name).kind === "cons"), value: clause.body });
+                for (const clause of clauses) last = this.evalPatBinding({ pattern: constructorPattern(bound.tag, clause.params, name), value: clause.body });
                 return last;
             }
             const arity = clauses[0].params.length;
@@ -2916,15 +2918,29 @@ export class Interpreter {
     // _ is Box x = h -> h.Box x): Some 1 [Some = y -> y, None = 0] is 1. A Bool
     // is one, of Bool = True | False: True [True = a, False = b] is a.
     // A constructor's pattern is this application (see matchPattern).
+    // A list is [] or x :: xs (List a = Nil | Cons a (List a)).
     private construction(v: Value): { name: string; fields: Value[] } | undefined {
         if (v.kind === "bool") return { name: v.v ? "True" : "False", fields: [] };
-        return v.kind === "variant" ? { name: v.tag, fields: v.v } : undefined;
+        if (v.kind === "variant") return { name: v.tag, fields: v.v };
+        if (!this.sequence(v)) return undefined;
+        const cell = this.cell(v);
+        return cell ? { name: "::", fields: [cell.head, cell.tail] } : { name: "[]", fields: [] };
     }
-    // Whether a clause of get, as a program extends it, names v's constructor first.
+    // The fields of v as the constructor tag made it, if it did: a named
+    // subtype's value is its base's too (Sorted [1,2] matches x :: xs).
+    private madeBy(v: Value, tag: string): Value[] | undefined {
+        for (;;) {
+            const made = this.construction(v);
+            if (made?.name === tag) return made.fields;
+            if (!(v.kind === "variant" && v.family?.base)) return undefined;
+            v = this.dataValue(v.v[0]);
+        }
+    }
+    // Whether a clause of get, as a program extends it, takes v by its constructor.
     private namesConstructor(get: Value, v: Value): boolean {
         if (get.kind !== "clauseFn") return true;
-        return get.clauses.some(({ params: [p] }) => v.kind === "bool" ? p?.p === "bool" && p.v === v.v
-            : p?.p === "constr" && !p.typed && v.kind === "variant" && p.tag === v.tag);
+        return get.clauses.some(({ params: [p] }) => !!p && (p.p === "constr" && !p.typed || p.p === "bool" || p.p === "cons" || p.p === "list")
+            && this.matchPattern(p, v, new Map()));
     }
     // v given a record of functions: the function of the key whose pattern
     // takes v apart (the constructor or view the key names, given a field for
@@ -2948,7 +2964,6 @@ export class Interpreter {
         if (f.kind !== "record" && f.kind !== "hashmap" && !CALLABLE_KINDS.has(f.kind)) {
             const given = this.demand(arg);
             if (given.kind === "record") return this.cases(f, given);
-            if (this.construction(f)) throw new APNError("runtime", `${this.renderString(f)} takes a record of functions by constructor, not ${this.renderString(given)}`, { hint: `write [${this.construction(f)!.name} = ...] with a function for each constructor` });
         }
         if (isNumeric(f)) throw new APNError("runtime", "cannot apply a number", {
             hint: "use a type constructor such as `Int`, or replace a default inside a template",
@@ -3001,12 +3016,16 @@ export class Interpreter {
                 }
                 throw new Error("Runtime: applying an object needs a field-name string, a list, a record, or an int index");
             }
-            default:
+            default: {
+                // (A value with no other meaning applied, data, takes only handlers.)
+                const made = this.construction(f);
+                if (made) throw new APNError("runtime", `${this.renderString(f)} takes a record of functions by constructor, not ${this.renderString(this.demand(arg))}`, { hint: `write [${made.name} = ...] with a function for each constructor` });
                 throw new APNError(
                     "runtime",
                     `cannot call a non-function (${f.kind})`,
                     { hint: f.kind === "io" ? "an action is not a function; bind its result first: `x <- action`" : "lists index by integer; container templates apply their slots to supplied values" },
                 );
+            }
         }
     }
 
@@ -5389,16 +5408,17 @@ export class Interpreter {
         if (bound === undefined) return { kind: "free" };
         const value = this.reference(bound);
         if (value.kind === "native" && value.tag) return { kind: "data", tag: value.tag, fields: value.arity - value.applied.length, made: false };
-        if (value.kind === "variant") return { kind: "data", tag: value.tag, fields: value.v.length, made: true };
-        if (value.kind === "native" && value.name === "intrinsics.cons" && !value.applied.length) return { kind: "cons" };
-        if (this.isList(value) && this.cell(value) === null) return { kind: "nil" };
+        // A value a constructor made: a nullary one's is that constructor
+        // too (None, [], True), before what else it is ([] is a type too).
+        const made = this.construction(value);
+        if (made && !made.fields.length) return { kind: "data", tag: made.name, fields: 0, made: true };
         if (value.kind === "type") {
             const computed = !!value.alias && !(value.alias.run.kind === "clauseFn" && isUnionBody(value.alias.run.clauses[0].body));
             return { kind: "type", arity: this.typeArity(value), computed };
         }
         const written = value.kind === "functionType" || value.kind === "closure" || value.kind === "clauseFn" || value.kind === "native"
             || (this.isList(value) || value.kind === "record") && this.isTypeValue(value);
-        return { kind: written ? "written" : "value" };
+        return written ? { kind: "written" } : made ? { kind: "data", tag: made.name, fields: made.fields.length, made: true } : { kind: "value" };
     }
     // A statement's patterns read by what their names are bound to here: at
     // the top level, and in a block declaring names, as each statement runs.
@@ -5422,7 +5442,6 @@ export class Interpreter {
         const { message, hint } = missingTypeParameters(t.name, (t.arguments ?? []).map(a => this.renderString(a)), missing);
         throw new APNError("runtime", message, { hint });
     }
-    // Whether a name is bound to the list's cons (the prelude's Cons).
     // Whether :: here is the prelude's (or not bound yet), so a written list
     // is the list it writes rather than its expansion (a :: b :: []).
     private preludeCons(): boolean {
@@ -7138,7 +7157,7 @@ export class Interpreter {
     // destructures).
     private isConstructorName(name: string): boolean {
         const bound = this.env.get(name);
-        return !!bound && ((bound.kind === "native" && !!bound.tag) || bound.kind === "variant" || this.binding(name).kind === "cons");
+        return !!bound && ((bound.kind === "native" && !!bound.tag) || bound.kind === "variant");
     }
 
     // How many parameters the type a name is bound to takes: List a one,
@@ -7711,22 +7730,20 @@ export class Interpreter {
                 return true;
             }
             case "cons": {
-                // The constructor the operator names: list cons, or one a program
-                // bound it to ((::) = Cons makes x :: xs match Cons x xs).
+                // The constructor the operator names (x :: xs is (::) x xs):
+                // the list's own, or one a program bound it to ((::) = Pair
+                // makes x :: y match Pair x y).
                 const op = p.op ?? "::", bound = this.env.get(op), named = bound && this.reference(bound);
-                if (named && !(named.kind === "native" && named.name === "intrinsics.cons" && !named.applied.length)) {
-                    if (named.kind === "native" && named.name === "__constr" && named.arity === 2 && !named.applied.length) {
-                        return this.matchPattern({ p: "constr", tag: named.tag!, args: [p.head, p.tail] }, v, binds);
-                    }
-                    throw new APNError("runtime", `'${op}' is not a constructor, so it cannot take a value apart`, { hint: `bind it to a two-field constructor, as in \`(${op}) = Cons\`` });
+                const tag = !named ? (op === "::" ? op : undefined)
+                    : named.kind === "native" && named.tag && named.arity - named.applied.length === 2 ? named.tag : undefined;
+                if (!tag) {
+                    throw new APNError("runtime", named ? `'${op}' is not a constructor, so it cannot take a value apart` : `unbound operator '${op}'`,
+                        { hint: `bind it to a two-field constructor, as in \`(${op}) = Cons\`` });
                 }
-                if (!named && op !== "::") throw new APNError("runtime", `unbound operator '${op}'`, { hint: `bind it to a two-field constructor, as in \`(${op}) = Cons\`` });
-                if (!this.sequence(v)) return false;
-                const cell = this.cell(v);
-                if (cell === null) return false;
+                const fields = this.madeBy(v, tag);
+                if (fields?.length !== 2) return false;
                 const nm = new Map(binds);
-                if (!this.matchPattern(p.head, cell.head, nm)) return false;
-                return this.matchPattern(p.tail, cell.tail, nm) && this.mergeBinds(binds, nm);
+                return this.matchPattern(p.head, fields[0], nm) && this.matchPattern(p.tail, fields[1], nm) && this.mergeBinds(binds, nm);
             }
             case "constr": {
                 const bare = this.bareType(p, v);
@@ -7752,9 +7769,8 @@ export class Interpreter {
                 // A constructor's pattern is the value applied to a function
                 // per constructor (cases): its own takes the fields, and the
                 // value made by any other matches nothing.
-                const made = this.construction(v);
-                return !!made && made.name === p.tag && made.fields.length === p.args.length
-                    && p.args.every((q, i) => this.matchPattern(q, made.fields[i], binds));
+                const fields = this.madeBy(v, p.tag);
+                return fields?.length === p.args.length && p.args.every((q, i) => this.matchPattern(q, fields[i], binds));
             }
         }
     }

@@ -60,6 +60,11 @@ for (const [form, lambdas, expected] of [
     ["pred Z = 0\npred (S k) = k\npred 0", "0 [Z = 0, S = k -> k]", "0"],
     ["first [] = 0\nfirst (x :: _) = x\nfirst [7,8]", "first xs = xs [Cons = x -> rest -> x, Nil = 0]\nfirst [7,8]", "7"],
     ["first [] = 0\nfirst (x :: _) = x\nfirst []", "[] [Cons = x -> rest -> x, Nil = 0]", "0"],
+    // A list is data: a name bound to a constructor, or to a value of one of
+    // none, is that constructor in a pattern, as NewBox = Box is.
+    ["Empty = []\nf Empty = 0\nf _ = 1\n[f [], f [1]]", "f [] = 0\nf _ = 1\n[f [], f [1]]", "[0,1]"],
+    ["Yes = True\nh Yes = 1\nh _ = 0\n[h True, h False]", "h True = 1\nh _ = 0\n[h True, h False]", "[1,0]"],
+    ["Link = Cons\nfirst (Link x _) = x\nfirst [7]", "first (x :: _) = x\nfirst [7]", "7"],
     // Forcing is a match on the views that take every value.
     ['intrinsics.seq 5 "ok"', 'seq a b = a ~ [Lambda _ _ -> b, _ -> b]\nseq 5 "ok"', '"ok"'],
     // x -> x is S K K.

@@ -73,7 +73,10 @@ List a = Nil | Cons a (List a)                                  # the prelude's
 Vect n a = Nil -> Vect Z a | Cons a (Vect k a) -> Vect (S k) a  # the prelude's
 ```
 
-`[]` and `::` only write `Nil` and `Cons` another way. `Vect n a` is a list
+`[]` and `::` only write `Nil` and `Cons` another way. `intrinsics.cons` is
+a constructor, as `Cons a b = _` would be, its values `x :: xs`, and `[]` is
+the value of the constructor of none: a list is that data, which the
+interpreter stores as cells. `Vect n a` is a list
 indexed by its length, the natural each list forgets its elements down to. It
 reuses `List`'s constructors rather than declaring its own (Idris's `Vect` has
 its own `Nil` and `::`): its values are the same lists, so `Vect 3 Int <=

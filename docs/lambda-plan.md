@@ -159,11 +159,13 @@ any value but a record or map, given a record of functions, is taken apart by
 the first key whose pattern (the constructor or view it names, given a field
 for each it takes: `keyPattern`) matches it, so `5 [Z = 0, S = k -> k]` is 4
 and `[1,2] [Cons = x -> xs -> x, Nil = 0]` is 1; a record no longer indexes a
-list (`xs [a = 0]` and its assignment are gone). Left: lists' patterns
-through the same rule, deleting the cons and nil roles (`listRole`,
-`rewriteListConstructors`); what becomes of `view` (`Lambda`, `Z` and `S` are
-views); and whether a hand-written `h -> h.Circle 1` may be `==` to
-`Circle 1`.
+list (`xs [a = 0]` and its assignment are gone). Lists are data the same way:
+`intrinsics.cons` is a constructor native (`CONSTRUCTOR_NATIVES`), `[]` the
+value of the constructor of none, and a name bound to a constructor is spelled
+in a pattern as the constructor is (`constructorPattern`: `Cons x xs` is
+`x :: xs`, `Nil` is `[]`), so the cons and nil roles are gone. Left: what
+becomes of `view` (`Lambda`, `Z` and `S` are views); and whether a
+hand-written `h -> h.Circle 1` may be `==` to `Circle 1`.
 
 Decided by the user: data is functions (the Scott encoding), so `tag`, `untag`
 and `view` go, and features come from syntax over `->`. What stays primitive:

@@ -163,17 +163,17 @@ export function unionKind(def: DataDef, kind: (name: string) => Alternative): "d
     const [type, fresh] = [def.variants.find((_, n) => kinds[n] === "type")!, def.variants.find((_, n) => kinds[n] === "new")!];
     return `${def.name} mixes a type (${type.tag}) and a new constructor (${fresh.tag}): its alternatives are all types (a union) or all new (a declaration)`;
 }
-// Nil and Cons a (X a) in a union, by what their names are bound to (the
-// empty list and the list's cons, as the prelude names them), are the list's
-// own alternatives, as [] and a :: X a are: List a = Nil | Cons a (List a).
-export function listAlternatives(def: DataDef, bound: (tag: string) => "nil" | "cons" | undefined): DataDef {
+// An alternative naming a constructor of as many fields by another name is
+// that constructor (Nil and Cons, as the prelude names the list's, are [] and
+// ::, so List a = Nil | Cons a (List a) lists the list's own alternatives).
+export function listAlternatives(def: DataDef, bound: (tag: string) => Binding): DataDef {
     if (def.extends) return def;
     let changed = false;
     const variants = def.variants.map(v => {
-        const kind = v.tag === "[]" || v.tag === "::" ? undefined : bound(v.tag);
-        if (!(kind === "nil" && !v.arity || kind === "cons" && v.arity === 2)) return v;
+        const b = bound(v.tag);
+        if (b.kind !== "data" || b.made && b.fields || b.fields !== (v.arity ?? 0) || b.tag === v.tag) return v;
         changed = true;
-        return { ...v, tag: kind === "nil" ? "[]" : "::" };
+        return { ...v, tag: b.tag };
     });
     return changed ? { ...def, variants } : def;
 }
@@ -467,8 +467,14 @@ function resolveHead(n: Record<string, unknown>, kind: (name: string) => HeadKin
     }
     if (n.p !== "constr" || n.typed) return;
     const tag = n.tag as string, args = n.args as Pattern[], k = kind(tag);
-    // A name bound to a constructor matches its terms (NewBox = Box: Box ones).
-    if (typeof k === "object") { n.tag = k.data; delete n.head; return; }
+    // A name bound to a constructor matches its terms (NewBox = Box: Box
+    // ones), spelled as the constructor is (Cons x xs is x :: xs).
+    if (typeof k === "object") {
+        const spelled = constructorPattern(k.data, args, tag);
+        for (const key of Object.keys(n)) delete n[key];
+        Object.assign(n, spelled);
+        return;
+    }
     if (!n.head) return;
     if (k !== "free") return;
     const piece = (q: Pattern): Expr | undefined => q.p === "var" ? { t: "var", name: q.name } : q.p === "int" ? { t: "int", v: q.v }
@@ -559,13 +565,13 @@ export function clausePlaces(clauses: readonly { params: Pattern[]; guard?: Expr
 // What a name is bound to, as the run and the checker each see it, in the
 // terms the rules reading patterns use: those rules are written once, here
 // (readPatterns), and each side only says what its names are bound to.
-// data: a constructor of so many fields, or a value one made (made: Some 1);
-// cons and nil: the list's own (the prelude's Cons and Nil); type: a type
+// data: a constructor of so many fields, or a value one made (made: Some 1,
+// [] the empty list's constructor's, [1] the list's cons's); type: a type
 // taking so many parameters (computed: one a definition with parameters
 // computes, SizedInts n = Vect n Int); written: read as the type it spells
 // (a function, or a list or record of types); value: anything else.
 export type Binding =
-    | { kind: "free" } | { kind: "cons" } | { kind: "nil" } | { kind: "written" } | { kind: "value" }
+    | { kind: "free" } | { kind: "written" } | { kind: "value" }
     | { kind: "data"; tag: string; fields: number; made: boolean }
     | { kind: "type"; arity: number; computed: boolean };
 // A record key's pattern, the name read as a clause reads it (bound): the
@@ -574,31 +580,24 @@ export type Binding =
 // functions is taken apart by the key whose pattern matches it.
 export function keyPattern(key: string, bound: Binding, viewFields: () => number | undefined): { pattern: Pattern; fields: string[] } | undefined {
     if (!/^[A-Z]/.test(key)) return undefined;
-    const count = bound.kind === "data" ? bound.fields : bound.kind === "cons" ? 2 : bound.kind === "nil" ? 0 : viewFields() ?? 0;
+    const count = bound.kind === "data" ? bound.fields : viewFields() ?? 0;
     const fields = Array.from({ length: count }, (_, i) => `field ${i}`);
     const args = fields.map((name): Pattern => ({ p: "var", name }));
-    const pattern: Pattern = bound.kind === "cons" ? { p: "cons", head: args[0], tail: args[1] }
-        : bound.kind === "nil" ? { p: "list", v: [] } : { p: "constr", tag: key, args };
-    return { pattern, fields };
+    return { pattern: bound.kind === "data" ? constructorPattern(bound.tag, args, key) : { p: "constr", tag: key, args }, fields };
 }
 // A statement's patterns read by what their names are bound to where it runs.
 export function readPatterns(s: unknown, bound: (name: string) => Binding): void {
     withinScope(s, () => {
-        rewriteListConstructors(s, tag => bound(tag).kind === "cons");
         knownTypeArguments(s, tag => { const b = bound(tag); return b.kind === "type" && b.computed; });
         resolveHeads(s, name => headKind(bound(name)));
         rewriteTypedPatterns(s, tag => patternHead(bound(tag)));
     });
 }
-// The list's own constructor a name is, if one (see listAlternatives).
-export function listRole(b: Binding): "cons" | "nil" | undefined {
-    return b.kind === "cons" || b.kind === "nil" ? b.kind : undefined;
-}
 function headKind(b: Binding): HeadKind {
     switch (b.kind) {
         case "free": return "free";
         case "data": return { data: b.tag };
-        case "type": case "written": case "cons": return "type";
+        case "type": case "written": return "type";
         default: return "other";
     }
 }
@@ -701,21 +700,13 @@ function typeVariables(e: Expr): string[] {
     if (e.t === "var") return /^[a-z]/.test(e.name) ? [e.name] : [];
     return e.t === "app" ? [...typeVariables(e.f), ...typeVariables(e.a)] : [];
 }
-// The pattern Name args is when Name is a constructor where it runs (Some x =
-// m binds x): a list's cell when Name is the list's cons (Cons x xs = [1,2]).
-export function constructorPattern(name: string, args: Pattern[], cons: boolean): Pattern {
-    return cons && args.length === 2 ? { p: "cons", head: args[0], tail: args[1], op: name } : { p: "constr", tag: name, args };
-}
-// A constructor pattern whose constructor is the list's cons (the prelude's
-// Cons, by what the name is bound to: isCons) is that list cell, as h :: t
-// is; it keeps the name it was written with (see patternSource).
-export function rewriteListConstructors(node: unknown, isCons: (tag: string) => boolean): void {
-    walkObjects(node, undefined, n => {
-        if (n.p !== "constr" || (n.args as Pattern[]).length !== 2 || !isCons(n.tag as string)) return;
-        const [head, tail] = n.args as Pattern[], op = n.tag;
-        for (const key of Object.keys(n)) delete n[key];
-        Object.assign(n, { p: "cons", head, tail, op });
-    });
+// A constructor's pattern given its fields, spelled as the constructor is: an
+// operator's infix (x :: xs, keeping the name it was written with, Cons x xs,
+// in op), the empty list's [], any other's its name applied (Some x).
+export function constructorPattern(tag: string, args: Pattern[], written = tag): Pattern {
+    if (/^[^A-Za-z_[]/.test(tag) && args.length === 2) return { p: "cons", head: args[0], tail: args[1], ...written !== "::" ? { op: written } : {} };
+    if (tag === "[]" && !args.length) return { p: "list", v: [] };
+    return { p: "constr", tag, args };
 }
 // A pattern with every flat typed pattern in it read as its typed form,
 // copied where that changes it: the pattern as written stays as it is.

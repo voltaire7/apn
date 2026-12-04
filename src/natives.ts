@@ -58,6 +58,9 @@ export const STANDARD_NATIVES: Array<[string, number]> = [
     ["sendRequest", 5], ["toJson", 1], ["prettyJson", 1], ["fromJson", 1],
     ["entropy", 0], ["currentTime", 0], ["zoneOffset", 0], ["p5Object", 2], ["p5SketchType", 0],
 ];
+// The natives that are constructors, each tagging its values with its
+// operator: the list's cons makes x :: xs, a list being [] or x :: xs data.
+export const CONSTRUCTOR_NATIVES = new Map(["intrinsics.cons"].map(name => [name, PRIMITIVE_OPERATORS.get(name)!]));
 const ARITIES = new Map([...NATIVES, ...STANDARD_NATIVES]);
 export const STANDARD_NAMES = new Set(STANDARD_NATIVES.map(([name]) => name));
 export const FFI_NAMES = new Set(FFI_NATIVES.map(([name]) => name));
