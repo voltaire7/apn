@@ -478,7 +478,11 @@ const dynamic: Ty = { k: "dynamic" };
 const explicitDynamic: Ty = { k: "dynamic", explicit: true };
 const isExplicit = (t: Ty): boolean => { const value = resolve(t); return value.k === "dynamic" && !!value.explicit; };
 const variable = (): Ty => ({ k: "var" });
-const atom = (name: string): Ty => name === "Dynamic" ? explicitDynamic : { k: "atom", name };
+// Bool is data, Bool = True | False (docs/intrinsics.md): its type is the
+// variant those constructors make, as a declaration of it would give.
+const BOOL: Ty = { k: "variant", name: "Bool", args: [], constructors: () => [{ tag: "True", type: BOOL }, { tag: "False", type: BOOL }] };
+const isBool = (t: Ty): boolean => t.k === "variant" && t.name === "Bool" && !t.base;
+const atom = (name: string): Ty => name === "Dynamic" ? explicitDynamic : name === "Bool" ? BOOL : { k: "atom", name };
 // A sized or unsigned integer type with an Int keeps its type, as at runtime
 // (UInt 5 - 1 is UInt 4; a result it cannot hold is a runtime error); two
 // different ones do not mix (see typedArithmetic).
@@ -1624,7 +1628,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (t.op === "compare") {
             // Values compare as sets (Interpreter.setOf): numbers, Chars and
             // Bools by order, lists, strings and records by their pairs.
-            if (numeric(a) && numeric(b) || a.k === "atom" && b.k === "atom" && a.name === b.name && ["String", "Char", "Bool"].includes(a.name)) return atom("Bool");
+            if (numeric(a) && numeric(b) || isBool(a) && isBool(b) || a.k === "atom" && b.k === "atom" && a.name === b.name && ["String", "Char"].includes(a.name)) return atom("Bool");
             if (a.k === "list" && b.k === "list" || a.k === "record" && b.k === "record") return atom("Bool");
             // Functions compare by their clauses.
             const isFunction = (x: Ty) => x.k === "fn" || x.k === "overload" || x.k === "intrinsic";
@@ -1637,7 +1641,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // A list and one value, as written ([1,2,3] < 2): what is meant is
             // its items, each or every one, compared with the value.
             const written = t.written?.t === "binop" && ["<", ">", "<=", ">="].includes(t.written.op) ? t.written : undefined;
-            const single = (x: Ty) => numeric(x) || x.k === "atom" && ["String", "Char", "Bool"].includes(x.name);
+            const single = (x: Ty) => numeric(x) || isBool(x) || x.k === "atom" && ["String", "Char"].includes(x.name);
             const listLeft = a.k === "list" && single(b), listRight = b.k === "list" && single(a);
             const hint = written && (listLeft || listRight)
                 ? itemComparisonHint(written.op, listLeft ? written.r : written.l, listLeft)
@@ -1962,7 +1966,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (actual.k === "variant" && actual.base && expected.k !== "variant") return unify(expected, actual.base, e, seen);
         // A Bool is a function of a record of functions by constructor (True
         // [True = a, False = b] is a), giving either.
-        if (actual.k === "atom" && actual.name === "Bool" && expected.k === "fn") {
+        if (isBool(actual) && expected.k === "fn") {
             return unify(expected.output, handlersType(actual, { type: expected.input }, e ?? { t: "placeholder" }), e, seen);
         }
         problem(
@@ -2478,7 +2482,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const monad = blockMonad ? resolve(blockMonad) : undefined;
         const wanted = !monad || isIO(monad) ? "an action" : `${withArticle(monadKind(monad))} value`;
         problem(`a statement in a do-block must be ${wanted}, not ${text(type)}: its value would be dropped`, s,
-            resolve(type).k === "atom" && text(type) === "Bool" ? "to check a condition here, use `guard c`" : "bind it (`x = ...`), or remove it");
+            isBool(resolve(type)) ? "to check a condition here, use `guard c`" : "bind it (`x = ...`), or remove it");
     }
     // The type of the value each pattern binding binds (see bindingValue).
     const boundValues = new WeakMap<Expr, Ty>();
@@ -3835,7 +3839,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // (Unless a clause of get the program adds names its constructor, as
         // a builtin rule ranks as the clause get (C fields) h would.)
         if (f.k === "variant" && !f.base && f.constructors && !(getter && !builtin && f.constructors().some(c => getTags.has(c.tag)))) return handlersType(f, argument, e);
-        if (f.k === "atom" && f.name === "Bool" && !getNamesBool()) return handlersType(f, argument, e);
         if (getter && !builtin && gotten(f)) return application(application(getter, { type: f }, e), argument, e);
         if (!valueBlind(f)) argument = { ...argument, ...needed(argument) };
         // A Mutable cell applies as its contents (an index into a list cell).
@@ -4594,7 +4597,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         }
         // A String applied is indexed as its characters are ("hi" 1).
         if (isString(f)) return application(characters(), argument, e);
-        if (f.k === "atom" && ["Char", "Bool"].includes(f.name)) {
+        if (f.k === "atom" && f.name === "Char") {
             return problem(`cannot apply ${text(f)}`, e);
         }
         // A value known only as some Function (a Function field): any argument,
@@ -4859,7 +4862,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             for (; t.k === "fn"; t = resolve(t.output)) fields.push(t.input);
             unify(t, v, e);
             return { tag, fields };
-        }) : [{ tag: "True", fields: [] as Ty[] }, { tag: "False", fields: [] as Ty[] }];
+        }) : [];
         const results = made.flatMap(({ tag, fields }) => {
             const own = given.fields.get(tag);
             return own ? [fields.reduce((f: Ty, field) => application(f, { type: field }, e), own)] : [];
@@ -5822,7 +5825,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (t.k === "atom" && NUMERIC_TYPES.includes(t.name)) {
             return NUMERIC_CLASSES.has(t.name) ? undefined : { numeric: t.name === "Float64" ? "Float" : t.name };
         }
-        if (t.k === "atom" && ["String", "Bool", "Char"].includes(t.name)) return { kind: t.name };
+        if (isBool(t)) return { kind: "Bool" };
+        if (t.k === "atom" && ["String", "Char"].includes(t.name)) return { kind: t.name };
         if (t.k === "list") return { kind: "List" };
         if (t.k === "record") return { kind: "Record" };
         if (t.k === "map") return { kind: "HashMap" };
@@ -8113,7 +8117,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // The argument's known value when it is a Bool: a known truth (0's) is not one.
     function boolOf(argument: Entry): boolean | undefined {
         const t = resolve(argument.type);
-        return t.k === "atom" && t.name === "Bool" ? argument.boolean : undefined;
+        return isBool(t) ? argument.boolean : undefined;
     }
     // Is the argument a list of exactly this length? From its type, or its known value.
     function listLength(argument: Entry, count: number): boolean | undefined {
