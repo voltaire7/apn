@@ -764,6 +764,21 @@ export function scopedExpansion(e: Extract<Expr, { t: "recordAccess" }>): Expr {
     sugar.set(e, core);
     return core;
 }
+// v.[a, b] is [v.a, v.b], and v.[p = a, q = b] the record [p = v.a, q = v.b],
+// v read once, by a name no program can write.
+const SELECTED = "$selected";
+export function selectionExpansion(e: Extract<Expr, { t: "pluck" }>): Expr {
+    let core = sugar.get(e);
+    if (core) return core;
+    const held: Expr = { t: "var", name: SELECTED };
+    const field = (key: string): Expr => ({ t: "app", f: held, a: { t: "string", v: key }, field: true });
+    const value: Expr = e.entries.every(entry => typeof entry === "string")
+        ? { t: "list", v: (e.entries as string[]).map(field) }
+        : { t: "record", v: (e.entries as [string, string][]).map(([key, name]) => [name, field(key)]) };
+    core = placed({ t: "block", style: "{", stmts: [{ t: "stmDef", name: SELECTED, clauses: [{ params: [], body: e.rec }] }, value] }, e);
+    sugar.set(e, core);
+    return core;
+}
 // -x is negate x and !x is not x, with whatever those mean where written.
 export function prefixExpansion(e: Extract<Expr, { t: "unop" }>): Expr {
     let core = sugar.get(e);

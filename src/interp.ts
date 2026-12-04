@@ -19,7 +19,7 @@ import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_T
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, scopedExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, scopedExpansion, selectionExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -1901,21 +1901,10 @@ export class Interpreter {
                     }
                     case "recordAccess": next = new TailCall(e.scoped ? scopedExpansion(e) : fieldExpansion(e), this.env); break;
                     case "pluck": {
+                        if (e.quoted !== false) { next = new TailCall(selectionExpansion(e), this.env); break; }
                         const rec = this.dataValue(this.eval(e.rec));
-                        if (e.quoted === false && this.isList(rec)) throw new APNError("runtime", "a list has no fields", { hint: LIST_FIELDS });
-                        if (e.quoted === false) throw new APNError("runtime", "record selection expects literal field names");
-                        // Each key's value: a record's field, or get v "key" on a list or HashMap.
-                        const byKey = rec.kind === "record" ? new Map(rec.v) : undefined;
-                        const look = (key: string): Value => {
-                            if (this.isList(rec)) return this.associationValue(rec, key);
-                            if (rec.kind === "hashmap") return this.mapLookup(rec, mkStr(key));
-                            if (!byKey) throw new APNError("runtime", `cannot select fields of a ${rec.kind}`);
-                            return byKey.get(key) ?? this.missingField(rec as Extract<Value, { kind: "record" }>, key);
-                        };
-                        r = e.entries.every((x) => typeof x === "string")
-                            ? mkList((e.entries as string[]).map(look))
-                            : { kind: "record", v: (e.entries as Array<[string, string]>).map(([src, dst]) => [dst, look(src)] as [string, Value]) };
-                        break;
+                        if (this.isList(rec)) throw new APNError("runtime", "a list has no fields", { hint: LIST_FIELDS });
+                        throw new APNError("runtime", "record selection expects literal field names");
                     }
                     case "setItem": {
                         const collection = this.dataValue(this.eval(e.rec));

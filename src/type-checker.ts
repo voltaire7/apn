@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion, fieldExpansion, scopedExpansion } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion, fieldExpansion, scopedExpansion, selectionExpansion } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -5491,33 +5491,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return unknown();
             }
             case "pluck": {
-                let rec = resolve(infer(e.rec, scope));
-                if (isExplicit(rec) || rec.k === "atom" && rec.name === "Record") { runtimeChecks++; return explicitDynamic; }
-                // A value known only by its uses (a parameter): a field named
-                // nowhere in scope can only be selected, so it is a record with
-                // those fields, as w.x opens one. With every name bound it may
-                // be an association list, which the run decides.
-                const keys = e.entries.map(entry => typeof entry === "string" ? entry : entry[0]);
-                if (rec.k === "var" && e.quoted !== false && keys.some(key => !scope.has(key))) {
-                    unify(rec, { k: "record", fields: new Map(keys.map(key => [key, variable()])), open: true }, e);
-                    rec = resolve(rec);
-                }
-                if (rec.k === "record" && e.quoted !== false) {
-                    const selected = e.entries.map(entry => {
-                        const key = typeof entry === "string" ? entry : entry[0];
-                        return rec.fields.get(key) ?? problem(`missing field '${key}'`, e);
-                    });
-                    return e.entries.every(x => typeof x === "string")
-                        ? { k: "list", element: union(selected), length: constant(BigInt(selected.length)), items: selected }
-                        : { k: "record", fields: new Map(e.entries.map((x, n) => [(x as [string, string])[1], selected[n]])) };
-                }
-                // On a list or HashMap, each key's value is get v "key".
-                const keyed = rec.k === "list" ? pairValue(rec) : rec.k === "map" ? (unify(atom("String"), rec.key, e), rec.value) : undefined;
-                if (keyed && e.quoted !== false) {
-                    return e.entries.every(x => typeof x === "string")
-                        ? { k: "list", element: keyed, length: constant(BigInt(e.entries.length)) }
-                        : { k: "record", fields: new Map(e.entries.map(x => [(x as [string, string])[1], keyed])) };
-                }
+                if (e.quoted !== false) return infer(selectionExpansion(e), scope, expected);
+                const rec = resolve(infer(e.rec, scope));
                 if (rec.k === "list") return problem("a list has no fields", e, LIST_FIELDS);
                 if (e.values) infer(e.values, scope);
                 return unknown();

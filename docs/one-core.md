@@ -82,7 +82,9 @@ own code for the form. Order, least risk first:
    `get` must not read a field itself (`intrinsics.get` is one), so it reads
    the native by a pattern; and the checker's per-form inference (open records)
    moves into application and unification, where it serves `v "x"` too.
-   `v.(e)` is done too: `scopedExpansion`, `{ [..] = v; e }`.
+   `v.(e)` is done too: `scopedExpansion`, `{ [..] = v; e }`; and `v.[x,y]`:
+   `selectionExpansion`, `[v.x, v.y]` (renamed, a record) with `v` bound once
+   to a name no program can write.
 3. Data declarations: constructors and a union, `declare` in the checker and
    `evalTypeDef` in the run becoming one expansion.
 4. Do-blocks and statements: `>>=` and the run of an action.

@@ -901,8 +901,9 @@ for forms, conversion rules, scoping, and failure behavior.
 Destructuring `[a = x, b = y]` binds each name on the left to the field on the
 right, as every `=` binds its left; the bare pattern `[x]` binds the field `x`
 to `x`, `_ = x` takes `x` and discards it, and `rest = _` binds the record of the
-remaining fields. Renamed plucks such as `obj.[value = field]` create named
-destination fields.
+remaining fields. A selection is the fields it names, read as `.x` reads them:
+`v.[x,y]` is `[v.x, v.y]` and the renamed `obj.[value = field]` the record
+`[value = obj.field]`, `v` read once.
 
 ## Definitions and actions
 
