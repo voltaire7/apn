@@ -2410,10 +2410,14 @@ export class Interpreter {
         return field ? field[1] : this.missingField(rec, key);
     }
 
+    // One rule (docs/semantics.md, values are sets): two values are equal
+    // when what each evaluates to is written alike: a constructor applied to
+    // equal fields, a number in the tower, a function's clauses (sameFunction),
+    // and code evaluation cannot take further, compared as written.
     equals(a: Value, b: Value): boolean {
-        // Code with no value, naming what is unbound where it was written (a
-        // parameter in a function's body: the x of x -> x), compares as code,
-        // written alike: Lambda [x] [x] takes x -> x, its two x one name.
+        // Code naming what is unbound where it was written (a parameter in a
+        // function's body: the x of x -> x) evaluates no further, so it is
+        // itself: Lambda [x] [x] takes x -> x, its two x one name.
         const x = this.written(a), y = this.written(b);
         if (x && y && (this.valueless(a, x) || this.valueless(b, y))) return this.sameCode(x.expr, y.expr, new Map(), x.env, y.env);
         a = this.demand(a); b = this.demand(b);

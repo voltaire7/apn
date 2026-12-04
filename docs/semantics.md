@@ -479,9 +479,9 @@ print [1 + 1, 2]            # [2,2]
 
 Code that has no value, because evaluating it needs a name it uses that is
 unbound where it was written (a parameter, in the code of a function's body),
-compares as written: two such pieces are `==` when written alike, names
-unbound on both sides compared by spelling. Code that has a value compares by
-that value, so `[x + 1] == [2]` is `True` where `x` is 1. Showing values still
+is itself, so it compares as written, names unbound on both sides compared by
+spelling; code that has a value compares by that value, so `[x + 1] == [2]`
+is `True` where `x` is 1 ([equality](#values-are-sets)). Showing values still
 needs them (`print [x + 1]` with `x` unbound is an error); `debug` shows code.
 
 A list item may be a binding, as a group's statement may: it binds for the
@@ -2159,15 +2159,24 @@ library's `compare`. Values of different kinds do not compare (`3 <= Int` is an
 error: `3` is a member of `Int`, `3 : Int`, not a part of it; `[1,2,3] < 2` is
 one too, statically or at runtime, whose hint compares the items, each with
 `(< 2) * xs` or every one with `all (< 2) xs`), and a value is never a type's
-subset. `==` and `!=` take any two values: ones of different
-kinds are never equal (`1 == "a"`, `"" == []` and `[a = 1] == [1]` are
-`False`), and records are equal where their fields are, in any order. Two
-functions are equal when they have the same clauses, in any order: written
-alike, parameters renamed alike, each name used from outside equal on both
-sides, and the arguments given so far equal: `(+ 1) == x -> x + 1`, as
-`f x = x + 1` is `f = x -> x + 1`, while `(+ 1) == (+ 2)` and
-`(x -> x + n) == x -> x + m` (for `n = 1`, `m = 2`) are `False`. A builtin is
-its name and arguments.
+subset.
+
+`==` and `!=` have one rule: two values are equal when what each evaluates
+to is written alike. A constructor's value is its constructor applied to its
+fields, so two are equal when one constructor made both of equal fields
+(`Some (1 + 1) == Some 2`; a record's fields in any order); a number is its
+value in the tower, one set (`1 == 1.0`); a function is its clauses, under
+which nothing is evaluated, so two functions are equal when they have the
+same clauses, in any order: written alike, parameters renamed alike, each name
+used from outside equal on both sides, and the arguments given so far equal
+(`(+ 1) == x -> x + 1`, as `f x = x + 1` is `f = x -> x + 1`, while `(+ 1) ==
+(+ 2)` and `(x -> x + n) == x -> x + m`, for `n = 1`, `m = 2`, are `False`);
+and code evaluation cannot take further, as it names something unbound where
+it was written (a parameter in a function's body), is itself, compared as
+written ([code](#code)). A builtin is the APN definition the prelude gives it
+([intrinsics](intrinsics.md)), else its name and arguments. Values of
+unrelated types are never equal, and comparing them is a static error where
+the checker knows both types ([data](#patterns-variants-and-scope)).
 
 `f | g` of two functions joins their clauses into one function, tried most
 specific first as a definition's are ([ranking](#clause-ranking)): a clause of
