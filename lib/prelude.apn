@@ -33,7 +33,8 @@ infixr 9 \
 # docs/intrinsics.md writes each in full. A program's clauses join these,
 # most specific first, so a type can be indexed:
 #     get (Grid cells) [Int r, Int c] = cells (3 * r + c)
-get (r : Record) k = intrinsics.get r k
+# (A record's field is read by a pattern: intrinsics.get would be this clause.)
+get (r : Record) k = ([native = get] -> native r k) intrinsics
 get v (handlers : Record) = intrinsics.get v handlers
 get v k = intrinsics.get v k
 # truthy x: x's truth, which conditions read (c ? a : b, !x, a guard):

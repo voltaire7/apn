@@ -21,6 +21,19 @@ for (const [source, expected] of [
     const actual = i.renderString(i.run(parseDocument(source)));
     if (actual !== expected) throw new Error(actual);
 });
+for (const [source, expected] of [
+    // v.x is v "x": code given a name, a function given a key.
+    ['code = [x = 1, x + 1]; [code.x, code "x"]', '[1,1]'],
+    ['f = k -> k ++ "!"; f.hi', '"hi!"'],
+    ['f w = w.x; [f [x = 1], f (k -> 2)]', '[1,2]'],
+    // (A program's get leaves a record's field to the prelude's clause.)
+    ['get x k = "mine"; r = [x = 1]; [r.x, 5 "k"]', '[1, "mine"]'],
+] as const) for (const checked of [false, true]) Deno.test(`dot (checked=${checked}): ${source}`, () => {
+    const i = new Interpreter();
+    if (checked) i.enableChecking();
+    const actual = i.renderString(i.run(parseDocument(source)));
+    if (actual !== expected) throw new Error(actual);
+});
 
 for (const source of [
     'templates = [(* 2), (+ 1)]; values = [1,2]; templates.values',
@@ -31,7 +44,8 @@ for (const source of [
     Deno.test(`a dot on a list is rejected when it runs: ${source}`, () => {
         const i = new Interpreter();
         try { i.renderString(i.run(parseDocument(source))); } catch (error) {
-            if (/a list has no field|association lookup expects/.test(String(error))) return;
+            // (A written list of types is a template: [Int].missing is [Int] "missing".)
+            if (/a list has no field|association lookup expects|list template and input/.test(String(error))) return;
             throw error;
         }
         throw new Error("accepted");

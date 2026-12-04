@@ -141,6 +141,10 @@ intentional evaluation change.
   `negate`, and the prelude's Bool clauses for `get`, in place (`boolSelection`:
   a match on the Bool) only while those are still the prelude's. The checker
   types a Bool where a function is required as one giving either argument.
+  `v.x` is `fieldExpansion`, the application `v "x"` marked `field`: its key
+  has no place of its own (types recorded by place are the access's), and the
+  mark is all the checker reads of it, to infer an unknown value given its key
+  as an open record (which `unify` lets a function of keys satisfy).
 - Field/pluck assignment desugars to an eager pattern binding
   `vec = setFields(vec, entries, rhs)` that reads the old record and the RHS
   before rebinding (so `vec.[x,y] = vec.[y,x]` swaps).

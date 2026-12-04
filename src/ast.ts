@@ -28,7 +28,8 @@ export type Expr =
     | { t: "unop"; op: UnOp; e: Expr }
     // ascribed: e : T as the parser expands it, the one application of a type to a value.
     // types: a | or & written where a type is expected (see typeOperators).
-    | { t: "app"; f: Expr; a: Expr; ascribed?: true; types?: true }
+    // field: v.x as fieldExpansion makes it, v given its key.
+    | { t: "app"; f: Expr; a: Expr; ascribed?: true; types?: true; field?: true }
     | { t: "patternLambda"; params: Pattern[]; body: Expr; guard?: Expr }
     | { t: "lambda"; params: string[]; body: Expr }
     | { t: "ternary"; cond: Expr; then: Expr; els: Expr }
@@ -743,6 +744,15 @@ export function ternaryExpansion(e: Extract<Expr, { t: "ternary" }>): Expr {
     if (core) return core;
     const truth = placed({ t: "app", f: { t: "var", name: "truthy" }, a: e.cond }, e.cond);
     core = placed({ t: "app", f: truth, a: placed({ t: "record", v: [["True", e.then], ["False", e.els]] }, e) }, e);
+    sugar.set(e, core);
+    return core;
+}
+// v.x is v "x": v applied to its key, as data or a function of keys.
+export function fieldExpansion(e: Extract<Expr, { t: "recordAccess" }>): Expr {
+    let core = sugar.get(e);
+    if (core) return core;
+    // (The key has no place of its own: types recorded by place are the access's.)
+    core = placed({ t: "app", f: e.rec, a: { t: "string", v: e.field }, field: true }, e);
     sugar.set(e, core);
     return core;
 }

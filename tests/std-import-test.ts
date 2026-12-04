@@ -25,7 +25,7 @@ Deno.test('a failed [..] opens nothing', () => {
     throw new Error('expected error');
 });
 for (const [source, message] of [
-    ['m = import "std/function"\nm.id 1', 'an action has no fields'],
+    ['m = import "std/function"\nm.id 1', 'bind its result first'],
     ['import "option"', "a standard module is std/option"],
     ['import "std/nothing"', "the standard library has no module 'nothing'"],
     // import is a prelude function of one module's path.

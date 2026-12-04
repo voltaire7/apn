@@ -275,10 +275,13 @@ function whose clauses (the prelude's) say what each kind of value does when
 applied, ranked as any function's are, a program's clauses with them:
 
 ```apn
-get (r : Record) k = intrinsics.get r k             # a field, fields, an index
-get v (handlers : Record) = intrinsics.get v handlers  # v taken apart by them
-get v k = intrinsics.get v k                        # an index, indices, a key
+get (r : Record) k = ([native = get] -> native r k) intrinsics  # a field, fields
+get v (handlers : Record) = intrinsics.get v handlers           # v taken apart
+get v k = intrinsics.get v k                                    # an index, a key
 ```
+
+The first reads the native by a pattern: `intrinsics.get` is a record's field,
+which that clause gives, so written so it would be the clause again.
 
 Applying a list to an index is the last, and an item update `with`; a
 negative index counts from the end:

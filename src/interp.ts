@@ -19,7 +19,7 @@ import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_T
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -1900,30 +1900,18 @@ export class Interpreter {
                         break;
                     }
                     case "recordAccess": {
-                        // Resolve aliases/actions to the outer record, leaving its fields lazy.
+                        if (!e.scoped) { next = new TailCall(fieldExpansion(e), this.env); break; }
                         const rec = this.dataValue(this.eval(e.rec));
-                        // code.x: the value code's binding of x gives, as a
-                        // record's field is (a list binding nothing applies).
-                        const binding = this.isList(rec) && !e.scoped ? this.codeBinding(rec, e.field) : undefined;
-                        if (binding) { r = binding.value; break; }
-                        if ((this.isList(rec) || rec.kind === "hashmap") && e.scoped) throw new APNError("runtime", "scoped evaluation requires a record", { hint: "its names are known only at runtime: open a record (to Record xs).(e)" });
-                        // On a list or HashMap, v.x is get v "x": its key's value, as a record's.
-                        if (this.isList(rec)) { r = this.associationValue(rec, e.field); break; }
-                        if (rec.kind === "hashmap") { r = this.mapLookup(rec, mkStr(e.field)); break; }
-                        if (rec.kind === "io") throw new APNError("runtime", "an action has no fields", { hint: "bind its result first: `x <- action; x.field`" });
-                        // Another value's field is get v "x", when clauses for get give it fields.
-                        if (rec.kind !== "record" && !e.scoped && this.extended("get")) { r = this.apply(rec, mkStr(e.field)); break; }
-                        if (rec.kind !== "record" && e.scoped) throw new APNError("runtime", "scoped evaluation requires a record", CALLABLE_KINDS.has(rec.kind) ? { hint: "a function converts to a function type by ascription: (f : a -> a)" } : undefined);
-                        if (rec.kind !== "record") throw new APNError("runtime", `${withArticle(this.typeText(rec))} has no field '${e.field}'`);
-                        if (e.scoped && e.argument) {
-                            const outer = this.env;
-                            const local = new Env(outer);
-                            for (const [key, value] of rec.v) {
-                                if (/^[A-Za-z_][A-Za-z0-9_']*$/.test(key) && key !== "_" && !KEYWORDS.has(key)) local.setLocal(key, value);
-                            }
-                            this.env = local;
-                            try { r = this.eval(e.argument); } finally { this.env = outer; }
-                        } else r = this.recordField(rec, e.field);
+                        if (rec.kind !== "record") throw new APNError("runtime", "scoped evaluation requires a record", this.isList(rec) || rec.kind === "hashmap"
+                            ? { hint: "its names are known only at runtime: open a record (to Record xs).(e)" }
+                            : CALLABLE_KINDS.has(rec.kind) ? { hint: "a function converts to a function type by ascription: (f : a -> a)" } : undefined);
+                        const outer = this.env;
+                        const local = new Env(outer);
+                        for (const [key, value] of rec.v) {
+                            if (/^[A-Za-z_][A-Za-z0-9_']*$/.test(key) && key !== "_" && !KEYWORDS.has(key)) local.setLocal(key, value);
+                        }
+                        this.env = local;
+                        try { r = this.eval(e.argument!); } finally { this.env = outer; }
                         break;
                     }
                     case "pluck": {
@@ -3036,7 +3024,8 @@ export class Interpreter {
                 if (index !== undefined) return this.index(f, index);
                 // (A String key, a list carrying the name too, looks one up.)
                 const key = value.kind === "cons" && value.named ? this.textOf(value) : value.kind === "string" ? value.v : undefined;
-                if (key !== undefined) return this.associationValue(f, key);
+                // (Code given a name is the value its binding of it gives: [x = 1, x + 1] "x" is 1.)
+                if (key !== undefined) return this.codeBinding(f, key)?.value ?? this.associationValue(f, key);
                 if (this.isList(value)) return this.selectList(f, value);
                 throw new APNError("runtime", "indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates");
             }
@@ -3072,7 +3061,7 @@ export class Interpreter {
                 throw new APNError(
                     "runtime",
                     `cannot call a non-function (${f.kind})`,
-                    { hint: f.kind === "io" ? "an action is not a function; bind its result first: `x <- action`" : "lists index by integer; container templates apply their slots to supplied values" },
+                    { hint: f.kind === "io" ? "an action is no function and has no fields; bind its result first: `x <- action`" : "lists index by integer; container templates apply their slots to supplied values" },
                 );
             }
         }
@@ -6340,11 +6329,10 @@ export class Interpreter {
                 throw new APNError("runtime", `association list has no key ${JSON.stringify(key)}`);
             }
             const pair = this.dataValue(entry.head);
-            if (!this.isList(pair)) throw new APNError("runtime", "association lookup expects [string,value] pairs");
-            const first = this.cell(pair);
+            const first = this.isList(pair) ? this.cell(pair) : null;
             const second = first && this.cell(first.tail);
             if (!first || !second || this.cell(second.tail) !== null) {
-                throw new APNError("runtime", "association lookup expects [string,value] pairs");
+                throw new APNError("runtime", `a list has no field ${JSON.stringify(key)}: association lookup expects [string,value] pairs`, { hint: LIST_FIELDS });
             }
             const candidate = this.textOf(this.dataValue(first.head));
             if (candidate === undefined) throw new APNError("runtime", "association lookup expects string keys");

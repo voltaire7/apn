@@ -75,7 +75,13 @@ own code for the form. Order, least risk first:
    node kinds, so each form's step moves them onto the call of the builtin
    first, then deletes the form's own case.
 2. Record access and update: `get` and `with` (they mean that today); the
-   obstacle below decides `v.(e)`.
+   obstacle below decides `v.(e)`. `v.x` is done: `fieldExpansion` (`v "x"`)
+   is what the run evaluates and the checker types, so `f.x` calls `f`, code
+   given a name is its binding (`code "x"`), and a record known by its uses
+   (`w.x`) accepts a function of keys. Learned: the prelude's record clause of
+   `get` must not read a field itself (`intrinsics.get` is one), so it reads
+   the native by a pattern; and the checker's per-form inference (open records)
+   moves into application and unification, where it serves `v "x"` too.
 3. Data declarations: constructors and a union, `declare` in the checker and
    `evalTypeDef` in the run becoming one expansion.
 4. Do-blocks and statements: `>>=` and the run of an action.
@@ -89,10 +95,9 @@ adds more than it deletes is wrong and is reconsidered.
 ## Obstacles, known now
 
 - **`v.(e)`** binds a record's names in `e`, and needs them before the run;
-  a `Dynamic` record's are known only during it. The expansion
-  `{ [..] = v; e }` needs either names known statically (a `Dynamic` record
-  then refused in `v.(e)`), or a core node for a scope whose names arrive at
-  run time. A decision for the user.
+  a `Dynamic` record's are known only during it. Decided: it is
+  `{ [..] = v; e }`, and opening a `Dynamic` record makes the names the checker
+  cannot find in that scope `Dynamic`, checked when it runs.
 - **Typed patterns choose by inferred types** (`(xs : List Int)` takes
   `[1,2.5]`), so the run depends on the checker's inference. In a shared
   core the checker would hand the run its choice (elaboration, as Haskell

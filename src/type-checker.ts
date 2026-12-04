@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion, fieldExpansion } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -1814,6 +1814,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const indexed = expected.k === "fn" && expected.used && (actual.k === "list" || actual.k === "record" || actual.k === "map");
         if (expected.k === "fn" && (actual.k === "overload" || actual.k === "type" || actual.k === "intrinsic" || indexed)) {
             unify(expected.output, operation("call", [actual, expected.input]), e, seen);
+            return;
+        }
+        // A record known only by the fields read of it (w.x) may be a function
+        // of keys, as v.x is v "x": each field what it gives for its key.
+        if (expected.k === "record" && expected.open && (actual.k === "fn" || actual.k === "overload" || actual.k === "intrinsic")) {
+            for (const [key, t] of expected.fields) unify(t, deferredCall(actual, { type: atom("String"), string: key }), e, seen);
             return;
         }
         if (expected.k === "fn" && actual.k === "fn") {
@@ -4361,10 +4367,19 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         }
         if (f.k === "var") {
             // Given a record literal, the unknown value may be a function or a
-            // record it updates (model [name = n]): decided once its type is known.
+            // record it updates (model [name = n]), and given its key (v.x) a
+            // record or a function of keys: decided once its type is known.
             // (Any other argument keeps a function being defined inferable.)
             // (An ascription's type not known yet, (x : t), is applied once it is.)
             if (e.t === "record" || ascribed) return deferredCall(f, argument, ascribed);
+            // Given its key (v.x), a record with that field: or a function of
+            // keys, which such a record takes (see unify).
+            const call = callAt.get(e);
+            if (call?.t === "app" && call.field && typeof argument.string === "string") {
+                const t = variable();
+                unify(f, { k: "record", fields: new Map([[argument.string, t]]), open: true }, e);
+                return t;
+            }
             const self = !choosing ? definingSelf.find(d => d.byType && resolve(d.pending) === f) : undefined;
             if (self) return selfCall(self, argument);
             const result = variable();
@@ -4535,10 +4550,16 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             if (a.k === "list") return list(f.element, a.length);
             if (a.k === "atom" && a.name === "String") {
+                // (Code given a name is the value its binding of it gives.)
+                const bound = typeof argument.string === "string" ? codeBinding(f, argument.string) : undefined;
+                if (bound) return bound.entry.type;
                 const values = f.items ?? [f.element];
                 return union(values.map(value => {
                     const item = resolve(value);
-                    if (item.k !== "list" || item.items && item.items.length !== 2) return problem("association lookup requires a list of pairs", e);
+                    if (item.k !== "list" || item.items && item.items.length !== 2) {
+                        const named = typeof argument.string === "string" ? `a list has no field '${argument.string}': ` : "";
+                        return problem(`${named}association lookup requires a list of pairs`, e, LIST_FIELDS);
+                    }
                     if (item.items) { unify(atom("String"), item.items[0], e); return item.items[1]; }
                     return item.element;
                 }));
@@ -4559,6 +4580,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             if (a.k === "atom" && a.name === "String") {
                 if (argument.string !== undefined) {
+                    // (A record known by its uses gains each field read of it.)
+                    if (!f.fields.has(argument.string) && f.open) f.fields.set(argument.string, variable());
                     const field = f.fields.get(argument.string);
                     if (!field) return problem(`missing field '${argument.string}'`, e);
                     return field;
@@ -5498,43 +5521,16 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return unknown();
             }
             case "recordAccess": {
+                if (!e.scoped) return infer(fieldExpansion(e), scope, expected);
                 let rec = resolve(infer(e.rec, scope));
-                // A Mutable cell's fields are its contents' (as it applies as them).
                 while (rec.k === "mutable") rec = resolve(rec.value);
-                // So is a field of any record (r : Record): its fields are known when it runs.
-                if (isExplicit(rec) || rec.k === "atom" && rec.name === "Record") { runtimeChecks++; return explicitDynamic; }
-                // code.x: the value code's binding of x gives.
-                const bound = rec.k === "list" && !e.scoped ? codeBinding(rec, e.field) : undefined;
-                if (bound) return bound.entry.type;
-                if ((rec.k === "list" || rec.k === "map") && e.scoped) return problem("scoped evaluation requires a record", e, "its names are known only at runtime: open a record (to Record xs).(e)");
-                // On a list or HashMap, v.x is get v "x": its key's value, as a record's.
-                if (rec.k === "list" && pairValue(rec)) return pairValue(rec)!;
-                if (rec.k === "map") { unify(atom("String"), rec.key, e); return rec.value; }
-                if (rec.k === "list") return problem(`a list has no field '${e.field}'`, e, LIST_FIELDS);
-                if (e.scoped && e.argument) {
-                    if (rec.k === "dynamic" || rec.k === "var") return unknown();
-                    if (rec.k === "fn" || rec.k === "overload") return problem("scoped evaluation requires a record", e, "a function converts to a function type by ascription: (f : a -> a)");
-                    if (rec.k !== "record") return problem("scoped evaluation requires a record", e);
-                    const local = new Map(scope);
-                    for (const [name, type] of rec.fields) local.set(name, { type, mono: true });
-                    return infer(e.argument, local);
-                }
-                if (rec.k === "var") {
-                    const t = variable();
-                    unify(rec, { k: "record", fields: new Map([[e.field, t]]), open: true }, e);
-                    return t;
-                }
-                if (rec.k === "dynamic") return unknown();
-                if (rec.k === "operation") return operation(`field:${e.field}`, [rec]);
-                if (isIO(rec)) return problem("an action has no fields", e, "bind its result first: `x <- action; x.field`");
-                // Another value's field is get v "x", when clauses for get give it fields.
-                if (extendedFunctions.has("get") && rec.k !== "record" && gotten(rec)) return application(rec, { type: atom("String"), string: e.field }, e);
-                if (rec.k !== "record") return problem("field access requires a record", e);
-                if (!rec.fields.has(e.field)) {
-                    if (rec.open) rec.fields.set(e.field, variable());
-                    else return problem(`missing field '${e.field}'`, e);
-                }
-                return rec.fields.get(e.field)!;
+                if (isExplicit(rec) || rec.k === "atom" && rec.name === "Record" || rec.k === "dynamic" || rec.k === "var") { runtimeChecks++; return explicitDynamic; }
+                if (rec.k === "list" || rec.k === "map") return problem("scoped evaluation requires a record", e, "its names are known only at runtime: open a record (to Record xs).(e)");
+                if (rec.k === "fn" || rec.k === "overload") return problem("scoped evaluation requires a record", e, "a function converts to a function type by ascription: (f : a -> a)");
+                if (rec.k !== "record") return problem("scoped evaluation requires a record", e);
+                const local = new Map(scope);
+                for (const [name, type] of rec.fields) local.set(name, { type, mono: true });
+                return infer(e.argument!, local);
             }
             case "ternary": {
                 // A condition whose value is known takes its branch, as the run
@@ -7422,11 +7418,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             case "pipe": return evaluateKnown({ t: "app", f: e.f, a: e.x }, env, scope, depth);
             // v.x: a record's field, or what get gives another value for "x".
             case "recordAccess": {
-                const rec = e.scoped ? undefined : demand(value(e.rec));
-                // (A list's xs.x applies it as a template.)
-                const field = rec && !rec.action && !isList(rec) ? indexed(rec, { string: e.field }, e.rec, atom("String"), depth) : undefined;
-                if (field === undefined) incomplete = true;
-                return field;
+                if (!e.scoped) return evaluateKnown(fieldExpansion(e), env, scope, depth);
+                incomplete = true;
+                return undefined;
             }
             // Code this evaluator does not follow may have effects: mark it skipped.
             default: incomplete = true; return undefined;

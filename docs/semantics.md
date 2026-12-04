@@ -545,7 +545,7 @@ Code's bindings are its fields, as a record's are: `code.x` is the value
 the last item binding `x` gives, and `code.x = v` replaces that item with
 `x = v`, an update as above (`code.[x] = [v]` too). On a list binding no `x`,
 `.x` is association lookup, as below (`[["x", 1]].x` is `1`, and `.x = v`
-assigns it). An `x <- m`
+assigns it). `code "x"` is the same lookup, as `v.x` is `v "x"` everywhere. An `x <- m`
 item binds `x` only when `do` runs the code, so `code.x` is an error there,
 as is replacing a binding made by a pattern (`[a,b] = ...`), which replaces
 as an item (`code 0 = ...`):
@@ -828,7 +828,9 @@ extend them, so a type of the program's own can be indexed and assigned to,
 wherever it is applied (`map g`, too); other values keep the builtin meaning.
 A `get` of another arity (`get url = ...`) is a function of its own and
 leaves application alone.
-On a value that is not a record, `v.x` is `get v "x"` and `v.x = y` is
+`v.x` is `v "x"`, whatever `v` is: a record's field, code's binding, an
+association list's or HashMap's value, what a function given `"x"` gives, and
+on a value that is not a record what `get v "x"` gives. `v.x = y` is
 `with v "x" y`:
 
 ```apn
