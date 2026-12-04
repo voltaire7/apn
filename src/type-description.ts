@@ -212,6 +212,7 @@ export function describeType(value: Value, element = false): string {
                 pattern(p.head, env, locals, element); pattern(p.tail, env, locals, result); break;
             }
             case "recPat": p.v.forEach(([, name]) => locals.set(name, fresh())); result = named("Record"); break;
+            case "guarded": return pattern(p.value, env, locals, expected);
         }
         return unify(expected, result);
     }

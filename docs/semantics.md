@@ -219,6 +219,14 @@ sign n : Int
     | else = 0
 ```
 
+A guard is a pattern's too: `(p | g)` is `p`, where `g` holds of what `p`
+binds, anywhere a pattern is (`g (Some (x | x > 2)) = x`, `5 ~ [(n | n > 3)
+-> "big", _ -> "small"]`). It is its clause's guard written on the pattern, so
+`f (n | n > 0) = e` is `f n | n > 0 = e`, several joined by `&&` before a
+guard the clause writes after them; a clause's guard is its last pattern's.
+A guarded pattern in a binding (`(n | n > 0) = 5`) is an error, having no next
+clause to fall to.
+
 A guard is a choice: when it fails the next clause is tried. A condition in a
 type is a requirement instead: `func : (n : Float) | n > 0 -> Float` takes only
 positive Floats, a call given another failing (see
@@ -1627,8 +1635,10 @@ APN definition the prelude gives it, where there is one: `$` is
 `f, x -> f x`, so `($) == (f, x -> f x)` is `True` and `Lambda` takes it
 apart; one with none matches nothing. So does a function of several clauses,
 a union of `Lambda`s, which no pattern takes apart, as none takes `Int |
-String` apart, and one guarded after its last pattern, a guard being part of
-its clause, not a pattern. The parameters in what `Lambda` gives are code with
+String` apart. A guard is its last pattern's: `n | n > 0 -> e` gives `[n | n >
+0]` and `[e]`, and `Lambda [n | (n > 0)] [e]` builds it back (in code, an
+expression, `|` and `>` mixed at one level take parentheses, as anywhere).
+The parameters in what `Lambda` gives are code with
 no value, which compares as written ([code](#code)): `Lambda [x] [x]` takes
 `a -> a`, its two `x` the same code, and not `a -> b`. Building what `Lambda`
 took apart gives the function back, and functions that are the same take

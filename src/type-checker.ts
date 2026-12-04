@@ -5581,7 +5581,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 // The prelude's a | b is intrinsics.union [a,b] (a & b its
                 // intersection): checked as that call, so a union of types is
                 // that type (Int | String), as at runtime.
-                if ((e.op === "|" || e.op === "&") && bound.builtin) {
+                // (Not in code a call reads: Lambda [n | (n > 0)] [e] is a guard.)
+                if ((e.op === "|" || e.op === "&") && bound.builtin && !readingCode) {
                     const union: Expr = { t: "app", f: { t: "recordAccess", rec: { t: "var", name: "intrinsics" }, field: e.op === "|" ? "union" : "intersection" }, a: { t: "list", v: [e.l, e.r] } };
                     const at = sourceLocations.get(e);
                     if (at) sourceLocations.set(union, at);

@@ -1337,6 +1337,7 @@ export class Interpreter {
             case "as": return node(text("."), of(p.left), of(p.right));
             case "recPat": return node(text("[:]"), ...p.v.map(([k, v]) => node(text(v), text(k === "_" ? k : keySource(k)))));
             case "range": return node(text(".."), mkInt(p.lo), mkInt(p.hi));
+            case "guarded": return node(text("|"), of(p.value), this.sexprOf(p.guard));
         }
     }
 
@@ -4805,7 +4806,7 @@ export class Interpreter {
     // The lambda Lambda's patterns and body write: p, q -> e.
     private lambdaExpr(patterns: Expr[], body: Expr): Expr {
         const [written] = this.readSource(`${patterns.map(e => `(${exprToSource(e)})`).join(", ")} -> 0`, "<Lambda>");
-        if (written?.t !== "lambda" && written?.t !== "patternLambda" || written.t === "patternLambda" && written.guard) {
+        if (written?.t !== "lambda" && written?.t !== "patternLambda") {
             throw new APNError("runtime", `Lambda's patterns are patterns, not ${patterns.map(e => exprToSource(e)).join(", ")}`);
         }
         return { ...written, body };
@@ -4854,10 +4855,12 @@ export class Interpreter {
     // body, each as code in env.
     private clauseParts(written: Pattern[], expr: Expr, last: Expr | undefined, env: Env): [Value, Value] | undefined {
         const { params, body, guard } = this.flatLambda({ params: written, body: expr, ...last ? { guard: last } : {} }, env);
-        if (!params.length || guard) return undefined;
+        if (!params.length) return undefined;
         // (A name is that name's code, a section's own included: (+ 1) is
         // Lambda [$S] [$S + 1]; another pattern is read from its source.)
         const items = params.map((p): Expr => p.p === "var" ? { t: "var", name: p.name } : this.readSource(wholePatternSource(p), "<Lambda>")[0]);
+        // (A guard is its last pattern's: n | n > 0 -> e gives [n | n > 0].)
+        if (guard) items[items.length - 1] = { t: "binop", op: "|", l: items[items.length - 1], r: guard };
         const code = (exprs: Expr[]) => mkList(exprs.map(expr => this.writtenAs(mkThunk(expr, env), { expr, env })));
         return [code(items), code([body])];
     }
@@ -7713,6 +7716,17 @@ export class Interpreter {
             case "range":
                 // [0..10] matches any int in the range, inclusive
                 return v.kind === "int" && v.v >= p.lo && v.v <= p.hi;
+            // (p | g): p, where g holds of what p binds (a clause's guard, where
+            // the parser lifts it; here, wherever one is left).
+            case "guarded": {
+                const local = new Map(binds);
+                if (!this.matchPattern(p.value, v, local)) return false;
+                const scope = new Env(this.env), old = this.env;
+                for (const [name, x] of local) scope.setLocal(name, x);
+                this.env = scope;
+                try { if (!this.truthy(this.eval(p.guard))) return false; } finally { this.env = old; }
+                return this.mergeBinds(binds, local);
+            }
             case "recPat": {
                 // Keyed record pattern:  [x = a, y = b]  extracts fields x, y
                 // from a record and binds a, b to their values.

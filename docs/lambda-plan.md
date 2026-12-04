@@ -203,12 +203,12 @@ Decided on the user's "just do the rest" (say so if any is wrong):
 - **Several clauses** (decided, no change): a function of several clauses is
   a union of `Lambda`s, and no pattern takes a union apart (none takes
   `Int | String` apart), so it matches no `Lambda`.
-- **Guards** (decided, no change): a guard stays part of its clause, not
-  sugar over a function. As sugar it would lose its ranking (a guarded
-  clause before an unguarded one of the same pattern) and give `guard` two
-  arities. The parser inconsistency found is fixed: `[n | (n > 0)]` is no
-  longer "unnecessary parentheses", since `n | n > 0` mixes `|` and `>` at
-  one level. A clause guarded after its last pattern matches no `Lambda`.
+- **Guards are patterns** (built, the user's call): `(p | g)` is a pattern
+  anywhere a pattern is, which the parser lifts into its clause's guard
+  (`liftGuards`), so a clause guard stays the one representation; `Lambda`
+  gives a guard on its last pattern (`[n | n > 0]`) and builds it back. The
+  parser inconsistency found earlier is fixed: `[n | (n > 0)]` is no longer
+  "unnecessary parentheses", since `n | n > 0` mixes `|` and `>` at one level.
 
 ### Potential direction: foreign code as a function's body
 

@@ -1,4 +1,4 @@
-import { countingOf, isUse, literals, opening, typeOperators, writtenOperators, type DataDef, extendedDeclaration, fillPlaceholders, holdsPlaceholder, patternNames, sourceLocations, walkObjects } from "./ast.ts";
+import { countingOf, isUse, literals, opening, typeOperators, writtenOperators, type DataDef, extendedDeclaration, fillPlaceholders, holdsPlaceholder, liftGuards, patternNames, sourceLocations, walkObjects } from "./ast.ts";
 import { fieldSource, keySource } from "./record-keys.ts";
 import { TYPE_NAMES } from "./type-system.ts";
 import { type Real, type Numeric, numericNative, complex, arithmetic, negate, compareNumbers, integer, asFloat, numberText } from "./numbers.ts";
@@ -564,6 +564,25 @@ class Parser {
                     }
                 } catch { /* an ordinary grouped pattern */ } finally { this.noLambda = noLambda; }
                 this.i = signatureStart;
+            }
+            // A guarded pattern, (p | g): p, where g holds of what p binds.
+            // (Not a union of types: its left side binds a name.)
+            if (close === ")") {
+                const start = this.i;
+                let guarded: Pattern | undefined;
+                try {
+                    const value = this.parseConsPattern();
+                    if (this.isSym("|") && patternVariables(value).length) {
+                        this.next();
+                        this.noLambda++;
+                        let guard: Expr;
+                        try { guard = this.parsePipe(); } finally { this.noLambda--; }
+                        this.expectSym(close);
+                        guarded = { p: "guarded", value, guard };
+                    }
+                } catch { /* another parenthesized pattern */ }
+                if (guarded) return guarded;
+                this.i = start;
             }
             // A union of types with no name, (Int | String), matches a value of
             // one of them, as (a -> b) matches a function.
@@ -2852,6 +2871,7 @@ export function parse(src: string, file = "<repl>"): TopLevel[] {
         const out = p.parseTopLevel();
         p.applyDeclarations(out);
         if (!looseSpacing) p.reportUnnecessary();
+        liftGuards(out);
         const grouped = groupClauses(out);
         rejectOldSpellings(grouped);
         if (fileFixities.size) programFixities.set(grouped, fileFixities);
@@ -3190,5 +3210,6 @@ export function patternSource(p: Pattern): string {
         case "typeBind": return `(${patternSource(p.value)} : ${p.name})`;
         case "recPat": return `[${p.v.map(([k, v]) => k === v ? k : `${v} = ${k === "_" ? "_" : keySource(k)}`).join(", ")}]`;
         case "range": return `[${p.lo}..${p.hi}]`;
+        case "guarded": return `(${wholePatternSource(p.value)} | ${exprToSource(p.guard)})`;
     }
 }

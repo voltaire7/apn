@@ -65,6 +65,9 @@ export type Pattern =
     // typed: a type's pattern the parser made from (p : T), the one way to write it.
     | { p: "constr"; tag: string; args: Pattern[]; typed?: true; head?: true }
     | { p: "recPat"; v: Array<[string, string]> }
+    // (p | g): p, where g holds of what p binds; the parser lifts it into its
+    // clause's guard (see liftGuards), so nothing past the parser sees one.
+    | { p: "guarded"; value: Pattern; guard: Expr }
     | { p: "range"; lo: bigint; hi: bigint };
 
 // A variant's result is the type it makes when not the family's own (an
@@ -750,6 +753,32 @@ export function prefixExpansion(e: Extract<Expr, { t: "unop" }>): Expr {
     core = placed({ t: "app", f: { t: "var", name: e.op === "not" ? "not" : "negate" }, a: e.e }, e);
     sugar.set(e, core);
     return core;
+}
+// A guarded pattern (p | g) is its clause's guard, written on the pattern:
+// f (n | n > 0) = e is f n | n > 0 = e, several joined by &&, before a guard
+// the clause writes after them. A guard needs a clause to fall to the next
+// one of, so one in any other pattern (a binding's) is an error.
+export function liftGuards(node: unknown): void {
+    const lift = (p: Pattern, guards: Expr[]): Pattern => {
+        if (p.p === "guarded") { const value = lift(p.value, guards); guards.push(p.guard); return value; }
+        const out: Record<string, unknown> = { ...p };
+        let changed = false;
+        for (const [key, x] of Object.entries(p)) {
+            const parts = Array.isArray(x) ? x.map(y => y && typeof y === "object" && "p" in y ? lift(y as Pattern, guards) : y) : x && typeof x === "object" && "p" in x ? lift(x as Pattern, guards) : x;
+            if (Array.isArray(x) ? (parts as unknown[]).some((y, n) => y !== x[n]) : parts !== x) { out[key] = parts; changed = true; }
+        }
+        return changed ? out as Pattern : p;
+    };
+    // (Each clause lifts its own first; one left is in no clause.)
+    walkObjects(node, n => {
+        if (Array.isArray(n.params) && n.params.some(q => q && typeof q === "object" && "p" in q)) {
+            const guards: Expr[] = [];
+            n.params = (n.params as Pattern[]).map(q => lift(q, guards));
+            if (n.guard) guards.push(n.guard as Expr);
+            if (guards.length) n.guard = guards.reduce((l, r) => ({ t: "binop", op: "&&", l, r }));
+        }
+        if (n.p === "guarded") throw new APNError("parse", "a guarded pattern (p | g) needs a clause to fall to the next one of", { hint: "write it as a function's or a match's pattern" });
+    });
 }
 // [a, b] is a :: b :: [], with whatever :: means where it is written.
 export function listExpansion(e: Extract<Expr, { t: "list" }>): Expr {

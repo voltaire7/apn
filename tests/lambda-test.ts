@@ -129,6 +129,25 @@ for (const [source, expected] of [
     });
 }
 
+// A guard is a pattern's: (p | g) anywhere a pattern is, its clause's guard;
+// Lambda gives it on the last pattern and builds it back.
+for (const [source, expected] of [
+    ['f (n | n > 0) = "pos"\nf n = "other"\n[f 5, f 0]', '["pos","other"]'],
+    ['[..] <- import "std/option"\ng (Some (x | x > 2)) = x\ng _ = 0\n[g (Some 5), g (Some 1), g None]', "[5,0,0]"],
+    ['5 ~ [(n | n > 3) -> "big", _ -> "small"]', '"big"'],
+    ['k x (y | y > x) = "up"\nk x y = "down"\n[k 1 2, k 2 1]', '["up","down"]'],
+    ["q = Lambda [n | (n > 0)] [n * 2]\nq 4", "8"],
+    ["p n | n > 0 = 1\nrebuild f = f ~ [Lambda ps b -> Lambda ps b, v -> v]\nrebuild p == p", "True"],
+    ["p n | n > 0 = 1\np ~ [Lambda [_] _ -> 1, _ -> 0]", "1"],
+] as const) {
+    Deno.test(`guarded patterns: ${source.replaceAll("\n", "; ")}`, () => {
+        for (const checked of [true, false]) {
+            const got = result(source, checked);
+            if (got !== expected) throw new Error(`${checked ? "checked" : "unchecked"}: ${got}`);
+        }
+    });
+}
+
 // == compares two values of one type: unrelated types are a static error; the
 // number tower is one type, and a record is the list of its pairs.
 for (const [source, expected] of [
