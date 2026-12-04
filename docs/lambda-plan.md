@@ -148,8 +148,13 @@ its fields (`Interpreter.cases`, `construction`; the checker's
 that: a bare capitalized name on the left of `=` always defines it, never a
 pattern (`evalDef`, the checker's `defineClauses`), `True`/`False` there being
 names (the lexer's last pass), and a backticked name that is a name is an
-error. Left: patterns as application (2, deleting `tag`/`untag`), numbers as
-`Z | S` data (3), what becomes of `view` (`Lambda` is one), and whether a
+error. Patterns as application (2) is built too: a constructor pattern
+matches through `construction`, the definition `cases` applies handlers by;
+`tag` and `untag` left the language (`intrinsics.tag` remains as what a
+constructor's `_` is, written by the parser), and a view's matcher takes a
+constructor's values apart by its pattern (`view Box (Box x -> [x])`), the
+checker typing its fields from the value matched. Left: numbers as `Z | S`
+data (3), what becomes of `view` (`Lambda` is one), and whether a
 hand-written `h -> h.Circle 1` may be `==` to `Circle 1`.
 
 Decided by the user: data is functions (the Scott encoding), so `tag`, `untag`

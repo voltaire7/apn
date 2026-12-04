@@ -878,63 +878,7 @@ function copy(
 // interfaces; unsupported operations require an explicit Dynamic boundary.
 // Operators that evaluate their operands (&& and || their left one first).
 const STRICT_OPERATORS = new Set(["+", "-", "*", "/", "%", "^", "==", "!=", "<", ">", "<=", ">=", "&&", "||"]);
-// The clause X a = body a view's definition X = view (a -> body) (untag X)
-// spells: its builder tags its values, which its matcher reads back.
-function viewConstructor(name: string, clauses: { params: Pattern[]; body: Expr }[]): { params: Pattern[]; body: Expr } | undefined {
-    const [clause] = clauses;
-    let body = clause?.body;
-    while (body?.t === "block" && body.style === "(" && body.stmts.length === 1) body = body.stmts[0];
-    if (clauses.length !== 1 || clause.params.length || body?.t !== "app" || body.f.t !== "app" || body.f.f.t !== "var" || body.f.f.name !== "view") return undefined;
-    let build = body.f.a;
-    while (build.t === "block" && build.stmts.length === 1) build = build.stmts[0];
-    return build.t === "lambda" && untagOf(body.a) === name ? { params: build.params.map((p): Pattern => ({ p: "var", name: p })), body: build.body } : undefined;
-}
-// The program with each view of untag's written as its constructor (see
-// viewConstructor), in blocks too: a node is copied, keeping its location,
-// only on the way to one.
-function constructorViews(program: TopLevel[]): TopLevel[] {
-    // (Bottom up, on walkObjects's own stack: a node's copy is made once its
-    // children's are.)
-    const made = new Map<unknown, unknown>();
-    const copied = (value: unknown): unknown => {
-        if (!Array.isArray(value)) return made.get(value) ?? value;
-        const items = value.map(copied);
-        return items.some((item, n) => item !== value[n]) ? items : value;
-    };
-    walkObjects(program, n => !("p" in n), n => {
-        let copy: Record<string, unknown> | undefined;
-        for (const [key, value] of Object.entries(n)) {
-            if (!value || typeof value !== "object") continue;
-            const next = copied(value);
-            if (next !== value) (copy ??= { ...n })[key] = next;
-        }
-        const clauses = (copy ?? n).clauses as { params: Pattern[]; body: Expr }[] | undefined;
-        const own = (n.t === "def" || n.t === "stmDef") && clauses ? viewConstructor(n.name as string, clauses) : undefined;
-        if (own) copy = { ...copy ?? n, clauses: [{ ...clauses![0], ...own }] };
-        if (!copy) return;
-        const at = sourceLocations.get(n as Expr);
-        if (at) sourceLocations.set(copy as Expr, at);
-        made.set(n, copy);
-    });
-    return copied(program) as TopLevel[];
-}
-// C, for a matcher written untag C (or intrinsics.untag C).
-function untagOf(match: Expr): string | undefined {
-    while (match.t === "block" && match.stmts.length === 1) match = match.stmts[0];
-    return match.t === "app" && match.a.t === "var" && (match.f.t === "var" && match.f.name === "untag" || untagNamed(match)) ? match.a.name : undefined;
-}
-function untagNamed(match: Expr): boolean {
-    while (match.t === "block" && match.stmts.length === 1) match = match.stmts[0];
-    const f = match.t === "app" ? match.f : undefined;
-    return f?.t === "recordAccess" && f.field === "untag" && f.rec.t === "var" && f.rec.name === "intrinsics";
-}
 export function checkTypes(program: TopLevel[], options: CheckOptions = {}): CheckResult {
-    // A view making and taking apart its own values is the constructor it
-    // spells, checked as one (see viewConstructor), unless the program binds
-    // view or untag itself.
-    if (!program.some(s => (s.t === "def" || s.t === "patDef") && ["view", "untag"].some(name => s.t === "def" ? s.name === name : patternNames(s.pattern).includes(name)))) {
-        program = constructorViews(program);
-    }
     const issues: TypeIssue[] = [];
     // How often each name is bound: a top-level value bound once can keep its
     // body to run where it is used (see LazyTop).
@@ -2357,21 +2301,19 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         }
         return ["type", "alias", "factory"].includes(resolve(entry.type).k) ? "type" : "new";
     }
-    // tag Owner Ctor [fields], as the run makes it: a declared constructor's
-    // own value (tag Option Some [5] is Some 5), else a value of Owner whose
-    // arguments are its fields' types, which a pattern of Ctor binds.
+    // intrinsics.tag Owner Ctor [fields], a constructor's own value (its _), as
+    // the run makes it: a declared constructor's application, else a value of
+    // Owner whose arguments are its fields' types.
     function taggedType(e: Extract<Expr, { t: "app" }>, scope: Scope): Ty | undefined {
         if (e.f.t !== "app" || e.f.f.t !== "app") return undefined;
         const head = e.f.f.f, owner = e.f.f.a, ctor = e.f.a;
-        const primitive = head.t === "var" && head.name === "tag" ? resolve(scope.get("tag")?.type ?? unknown()).k === "intrinsic"
-            : head.t === "recordAccess" && head.field === "tag" && head.rec.t === "var" && head.rec.name === "intrinsics" && !!scope.get("intrinsics")?.builtin;
+        const primitive = head.t === "recordAccess" && head.field === "tag" && head.rec.t === "var" && head.rec.name === "intrinsics" && !!scope.get("intrinsics")?.builtin;
         if (!primitive || owner.t !== "var" || ctor.t !== "var") return undefined;
         // As at runtime: an owner and a constructor the program defines.
         // (Data named in lowercase, sin x = _, is a constructor too.)
         const data = (name: string) => /^[A-Z]/.test(name) || isConstructor(scope.get(name));
-        if (TYPE_NAMES.has(owner.name) || !data(owner.name)) return problem("tag's owner must be a type the program defines", e, "Some a = tag Option Some [a]");
-        if (TYPE_NAMES.has(ctor.name) || !data(ctor.name)) {
-            return problem("tag's constructor must be a capitalized definition or constructor", e, "Some a = tag Option Some [a]");
+        if (TYPE_NAMES.has(owner.name) || !data(owner.name) || TYPE_NAMES.has(ctor.name) || !data(ctor.name)) {
+            return problem("intrinsics.tag makes a constructor's own value: its _", e);
         }
         const fields = resolve(infer(e.a, scope));
         if (fields.k !== "list" || !fields.items) return undefined;
@@ -2907,11 +2849,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 }
                 // A view's pattern: its fields are what its matcher gives. Which
                 // values it takes apart only the matcher decides, as it runs.
-                // One whose matcher is untag C takes apart C's values, as C's pattern does.
-                const by = entry?.viewParts && untagged(entry.viewParts.match, entry.viewParts.scope);
-                if (by && by !== p.tag && isConstructor(scope.get(by))) return bind({ ...p, tag: by }, expected, scope, e, bound);
                 if (entry?.view) {
+                    // The matcher takes the value matched: its fields' types
+                    // follow from the value's (MyBox = view Box (Box x -> [x])).
                     const matcher = resolve(copy(entry.view));
+                    if (matcher.k === "fn" && succeeds(() => unify(copy(matcher.input), copy(expected), e))) unify(matcher.input, expected, e);
                     const given = matcher.k === "fn" ? resolve(matcher.output) : undefined;
                     const fields = given?.k === "list" ? given.items ?? p.args.map(() => given.element) : p.args.map(() => variable());
                     if (fields.length !== p.args.length) problem(`${p.tag} takes ${fields.length} field${fields.length === 1 ? "" : "s"}, not ${p.args.length}`, e);
@@ -8712,11 +8654,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         }
         finally { if (ownDefinitions.has(scope)) ownDefinitions.get(scope)!.add(name); else ownDefinitions.set(scope, new Set([name])); }
     }
-    // C, for a matcher untag C.
-    function untagged(match: Expr, scope: Scope): string | undefined {
-        const name = untagOf(match);
-        return name && (scope.get("untag")?.denotes === "intrinsics.untag" || untagNamed(match)) ? name : undefined;
-    }
     // The names each scope's own definitions bind (a block's scope starts
     // with none: what it sees of its parent's is not its own).
     const ownDefinitions = new WeakMap<Scope, Set<string>>();
@@ -9351,10 +9288,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     scope.set("intrinsics.clause", { type: fn(variable(), list(variable())) });
     scope.set("do", { type: { k: "intrinsic", name: "do" } });
     scope.set("intrinsics.match", { type: { k: "intrinsic", name: "match", arity: 2 } });
+    // The raw value a constructor's _ is (Percent x = ... : _).
     scope.set("intrinsics.tag", { type: { k: "intrinsic", name: "tag", arity: 3 } });
-    // untag ctor v: the fields of a value ctor made (a constructor's pattern's
-    // matcher; see the view pattern in bind).
-    scope.set("intrinsics.untag", { type: fn(variable(), fn(variable(), list(variable()))) });
     scope.set("intrinsics.union", { type: { k: "intrinsic", name: "union", arity: 1 } });
     scope.set("intrinsics.intersection", { type: { k: "intrinsic", name: "intersection", arity: 1 } });
     scope.set("intrinsics.refine", { type: { k: "intrinsic", name: "refine", arity: 2 } });

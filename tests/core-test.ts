@@ -1,8 +1,9 @@
 import { Interpreter } from "../src/interp.ts";
 import { parseDocument } from "../src/parser.ts";
 
-// The core's data: tag makes a value that remembers its constructor, owner
-// and fields, which patterns read back. Checked and unchecked runs agree.
+// The core's data: a constructor's value remembers its constructor and fields,
+// and a pattern of it is the value applied to a function per constructor.
+// Checked and unchecked runs agree.
 function run(source: string, checked: boolean): string {
     const i = new Interpreter();
     if (checked) i.enableChecking();
@@ -13,12 +14,10 @@ function failure(source: string, checked: boolean): string {
     throw new Error(`accepted: ${source}`);
 }
 
-const BOX = "Box a = tag Box Box [a]\n";
+const BOX = "Box a = _\n";
 // Name params = _ declares a constructor: an application that stands for
 // nothing but itself, one field per parameter.
 const CTOR = "Box x = _\nRect (w : Float) (h : Float) = _\nNothing = _\n";
-// Box x = _ written as the view it is.
-const BOX_VIEW = "VBox = view (a -> tag VBox VBox [a]) (untag VBox)\n";
 // Name fields : T = _ declares a constructor into T: one type, as a union
 // declaration (Maybe a = Just a | Nada) makes.
 const MAYBE = "Just x : Maybe x = _\nNada : Maybe a = _\n";
@@ -33,19 +32,18 @@ const PERCENT = "Percent (x : Float) = x > 100 ? Percent 100.0 : _\n";
 for (const checked of [true, false]) {
     for (const [source, expected] of [
         [BOX + "Box 5", "Box 5"],
-        // A definition tagging its own values is what Box x = _ declares.
         [BOX + "[typeOf (Box 5), typeOf (Box \"a\")]", "[Box Int, Box String]"],
-        ["Pt x y = tag Pt Pt [y,x]\ntypeOf (Pt 1 \"a\")", "Pt Int String"],
+        ["Pt x y = _\ntypeOf (Pt 1 \"a\")", "Pt Int String"],
         // A type taking parameters is a function of types.
         [OPTION + "f (g : Type -> Type) = g Int\n[f Option, map Option [Int,String], map (t -> List t) [Int,String]]",
             "[Option Int, [Option Int, Option String], [List Int, List String]]"],
         [OPTION + "[isType Function Option, isType Function Int, isType (Type -> Type) List]", "[True,False,True]"],
         [BOX + "unbox (Box x) = x\nunbox (Box 5)", "5"],
         [BOX + "[Box 5 == Box 5, Box 5 == Box 6]", "[True,False]"],
-        ["Pt x y = tag Pt Pt [x,y]\nPt 1 2 ~ [Pt a b -> a + b]", "3"],
-        // A declared constructor's tag is its own value.
-        [OPTION + "tag Option Some [5] == Some 5", "True"],
-        [OPTION + "tag Option None [] ~ [None -> 0, Some x -> x]", "0"],
+        ["Pt x y = _\nPt 1 2 ~ [Pt a b -> a + b]", "3"],
+        // A pattern is the value applied to a function per constructor.
+        [OPTION + "o = Some 5\n[o ~ [Some x -> x, None -> 0], o [Some = x -> x, None = 0]]", "[5,5]"],
+        [OPTION + "None ~ [None -> 0, Some x -> x]", "0"],
         [CTOR + '[Box 5, Box "a"]', '[Box 5, Box "a"]'],
         [CTOR + "unbox (Box x) = x\nunbox (Box 5)", "5"],
         [CTOR + "area (Rect w h) = w * h\n[Rect 3 4, area (Rect 3 4)]", "[Rect 3.0 4.0, 12.0]"],
@@ -86,7 +84,7 @@ for (const checked of [true, false]) {
             "[Node Int, Node Int, False, True]"],
         [PERCENT + "[Percent 150, Percent 50, typeOf (Percent 1)]", "[Percent 100.0, Percent 50.0, Percent Float]"],
         [PERCENT + "Percent a + Percent b = Percent (a + b)\nPercent 90 + Percent 20", "Percent 100.0"],
-        [PERCENT + "g (Percent v) = v\n[g (Percent 150), g (tag Percent Percent [150.0])]", "[100.0,150.0]"],
+        [PERCENT + "g (Percent v) = v\n[g (Percent 150), g (Percent 50)]", "[100.0,50.0]"],
         [PERCENT + "map Percent [1,200]", "[Percent 1.0, Percent 100.0]"],
         ["Low (x : Int) = x > 5 ? Low 5 : _\n[([l = Low 9] : [l : Low Int]), Low Int]", "[[l = Low 5], Low Int]"],
         ["Even (n : Int) = n % 2 == 0 ? _ : Even (n + 1)\n[Even 3, Even 4]", "[Even 4, Even 4]"],
@@ -145,31 +143,18 @@ for (const checked of [true, false]) {
         ["Pos (x : Int) : Num = x < 0 ? Pos (0 - x) : _\n[Pos -2, typeOf (Pos 1)]", "[Pos 2, Num]"],
         ["N : V Z a = _\nC a (xs : V k a) : V (S k) a = _\ntypeOf (C 1 (C 2 N))", "V 2 Int"],
         ["f = {\n    Lo : Lvl = _\n    Hi : Lvl = _\n    [Lo, typeOf Hi]\n}\nf", "[Lo,Lvl]"],
-        // A constructor is the view of tag and untag: untag gives a value's
-        // fields, and a view over it takes the constructor's values apart.
-        [CTOR + "[untag Box (Box 5), untag Rect (Rect 1 2), untag Nothing Nothing]", "[[5],[1.0,2.0],[]]"],
-        [BOX_VIEW + "unbox (VBox x) = x\n[unbox (VBox 6), typeOf (VBox 6), VBox 1 == VBox 1]", "[6, VBox Int, True]"],
-        [CTOR + "MyBox = view Box (untag Box)\nmine (MyBox x) = x\nkind (Box _) = 1\nkind _ = 0\n[mine (Box 7), kind (MyBox 1)]", "[7,1]"],
-        [BOX_VIEW + "kind (VBox _) = 1\nkind _ = 0\n[kind (VBox 1), kind 2]", "[1,0]"],
-        ["f n = {\n    VB = view (a -> tag VB VB [a]) (untag VB)\n    g (VB x) = x\n    g (VB n)\n}\nf 3", "3"],
-        // Into a declared type, as a constructor declared into it would be.
-        ["Shape = Circle Float | Square Float\nC2 = view (r -> tag Shape C2 [r]) (untag C2)\n" +
-            "area (C2 r) = r * r\narea (Circle r) = r\n[area (C2 3), area (Circle 3), typeOf (C2 3)]", "[9,3.0,Shape]"],
-        ["Shape = Circle Float | Square Float\nC2 r = tag Shape C2 [r]\narea (C2 r) = r * r\narea (Circle r) = r\n[area (C2 3), area (Circle 3)]", "[9,3.0]"],
+        // A view's matcher takes a constructor's values apart by its pattern.
+        [CTOR + "MyBox = view Box (Box x -> [x])\nmine (MyBox x) = x\nkind (Box _) = 1\nkind _ = 0\n[mine (Box 7), kind (MyBox 1)]", "[7,1]"],
+        ["f n = {\n    VB = view (a -> a) (a -> [a])\n    g (VB x) = x\n    g (VB n)\n}\nf 3", "3"],
     ] as const) Deno.test(`core (checked=${checked}): ${source}`, () => {
         const actual = run(source, checked);
         if (actual !== expected) throw new Error(`${actual} != ${expected}`);
     });
     for (const [source, message] of [
-        [BOX + "unbox (Box x) = x\nunbox 5", checked ? "cannot use Int where Box is required" : "no clause"],
-        [BOX + "Box 5 + 1", checked ? "cannot combine Box and Int" : "cannot apply '+'"],
-        ["tag Int Int [1]", "tag's owner must be a type the program defines"],
-        [CTOR + "untag Box 5", "no clause of 'intrinsics.untag' matches"],
-        [CTOR + "untag 5 (Box 1)", "untag's constructor must be a capitalized definition"],
-        // The fields' types are the constructor's, either way it is written.
-        [CTOR + "MyBox = view Box (untag Box)\nmine (MyBox x) = x\nmine (Box True) + 1", checked ? "cannot combine Bool and Int" : "cannot apply '+'"],
-        [BOX_VIEW + "unbox (VBox x) = x\nunbox (VBox True) + 1", checked ? "cannot combine Bool and Int" : "cannot apply '+'"],
-        ["Box a = tag Box (x -> x) [a]\nBox 1", "tag's constructor must be a capitalized definition"],
+        [BOX + "unbox (Box x) = x\nunbox 5", checked ? "cannot use Int where Box a is required" : "no clause"],
+        [BOX + "Box 5 + 1", checked ? "cannot combine Box Int and Int" : "cannot apply '+'"],
+        // The fields' types are the constructor's, through a view too.
+        [CTOR + "MyBox = view Box (Box x -> [x])\nmine (MyBox x) = x\nmine (Box True) + 1", checked ? "cannot combine Bool and Int" : "cannot apply '+'"],
         [CTOR + 'Rect "a" 2', checked ? "cannot use String where Float is required" : "Float expects a number"],
         [CTOR + "Box 5 + 1", checked ? "cannot combine Box Int and Int" : "cannot apply '+'"],
         ["Bad [x] = _\n1", "a constructor's field is a name, a typed name or a record of typed fields"],

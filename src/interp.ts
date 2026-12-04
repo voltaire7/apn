@@ -260,9 +260,6 @@ export class Interpreter {
     // record of types is named where written as one (Point = [x : Float]), not
     // computed (ts = t :: ts), whose values are data first.
     private namedValue(name: string, value: Value, body: Expr): Value {
-        // A view bound to a capitalized name is that name's constructor: tag
-        // and untag know it by it (Box = view (a -> tag Box Box [a]) (untag Box)).
-        if (value.kind === "native" && value.view && !value.viewName && /^[A-Z]/.test(name)) value.viewName = name;
         while (body.t === "block" && body.stmts.length === 1) body = body.stmts[0];
         // Written as types: names of types, types applied, lists and records of them.
         const writtenType = (e: Expr): boolean => e.t === "var" ? /^[A-Z]/.test(e.name) : e.t === "placeholder" ? true
@@ -2767,8 +2764,8 @@ export class Interpreter {
                 }
                 // (A native the prelude defines keeps names as its definition does.)
                 const result = this.callNative(f.name, args, f.tag);
-                // (untag's no match is a pattern's; called, it is a clause that does not fit.)
-                if (result.kind === "nomatch" && !probe) throw new APNError("runtime", `no clause of '${f.name}' matches the given arguments`, { hint: "untag c v takes apart only a value c made" });
+                // (A matcher's no match is a pattern's; called, it is a clause that does not fit.)
+                if (result.kind === "nomatch" && !probe) throw new APNError("runtime", `no clause of '${f.name}' matches the given arguments`);
                 return result;
             }
             case "clauseFn": {
@@ -2934,10 +2931,10 @@ export class Interpreter {
     // constructor, which calls its own constructor's with its fields (Box x =
     // _ is Box x = h -> h.Box x): Some 1 [Some = y -> y, None = 0] is 1. A Bool
     // is one, of Bool = True | False: True [True = a, False = b] is a.
+    // A constructor's pattern is this application (see matchPattern).
     private construction(v: Value): { name: string; fields: Value[] } | undefined {
         if (v.kind === "bool") return { name: v.v ? "True" : "False", fields: [] };
-        if (v.kind !== "variant" || !v.family?.fields?.has(v.tag)) return undefined;
-        return { name: v.tag, fields: v.v };
+        return v.kind === "variant" ? { name: v.tag, fields: v.v } : undefined;
     }
     // Whether a clause of get, as a program extends it, names v's constructor first.
     private namesConstructor(get: Value, v: Value): boolean {
@@ -2957,14 +2954,14 @@ export class Interpreter {
         if (isNumeric(f)) throw new APNError("runtime", "cannot apply a number", {
             hint: "use a type constructor such as `Int`, or replace a default inside a template",
         });
+        // A named subtype's value is indexed as its base is (Name "hi" 1).
+        if (f.kind === "variant" && f.family?.base) return this.builtinGet(this.dataValue(f.v[0]), arg);
         const made = this.construction(f);
         if (made) return this.cases(f, made, arg);
         if (f.kind === "char") throw new APNError("runtime", "cannot apply a char", {
             hint: "use a type constructor or replace a default inside a template",
         });
         if (CALLABLE_KINDS.has(f.kind)) throw new APNError("runtime", "get takes a value, not a function");
-        // A named subtype's value is indexed as its base is (Name "hi" 1).
-        if (f.kind === "variant" && f.family?.base) return this.builtinGet(this.dataValue(f.v[0]), arg);
         switch (f.kind) {
             case "hashmap": return this.mapLookup(f, this.demand(arg));
             // (A String is its characters: "hi" 1 is 'i'.)
@@ -6063,7 +6060,6 @@ export class Interpreter {
                 return mkList([]);
             // (A view's name holds its definition until first read.)
             case "intrinsics.tag": return this.tagged(this.reference(args[0]), this.reference(args[1]), args[2]);
-            case "intrinsics.untag": return this.untagged(this.reference(args[0]), args[1]);
             case "intrinsics.get": return this.builtinGet(this.force(args[0]), args[1]);
             case "intrinsics.with": return this.assignItem(this.dataValue(args[0]), this.dataValue(args[1]), args[2]);
             case "intrinsics.union": return this.union([...this.elements(args[0])].map(x => this.reference(x)));
@@ -6986,66 +6982,24 @@ export class Interpreter {
     // Each family's declaration, which a constructor declared into it extends.
     private declarations = new WeakMap<VariantFamily, DataDef>();
 
-    // tag owner ctor fields: a value that remembers the constructor that made
-    // it, the type it belongs to and its fields (Some a = tag Option Some [a]).
-    // Patterns read the fields back; the value does nothing else.
+    // A constructor's own value, which its _ is (Percent x = ... : _): it
+    // remembers the constructor and its fields, and behaves as h -> h.Percent x.
     private tagged(owner: Value, ctor: Value, fields: Value): Value {
-        const name = this.constructorName(ctor, "tag");
-        if (!this.isList(fields)) throw new APNError("runtime", "tag's fields must be a list", { hint: `tag ${this.ownerName(owner) ?? "Option"} ${name} [x]` });
+        const name = this.constructorName(ctor);
         return { kind: "variant", tag: name, v: [...this.elements(fields)], family: this.ownerFamily(owner) };
     }
-    // The name a constructor tags its values with, as tag and untag read it.
-    private constructorName(ctor: Value, by: "tag" | "untag"): string {
-        const name = ctor.kind === "variant" ? ctor.tag : ctor.kind === "native" ? ctor.tag ?? ctor.viewName ?? ctor.name : ctor.kind === "clauseFn" || ctor.kind === "type" ? ctor.name : undefined;
-        if (!name || !/^[A-Z]/.test(name) && !(ctor.kind === "native" && ctor.tag)) {
-            throw new APNError("runtime", `${by}'s constructor must be a capitalized definition or constructor`, { hint: by === "tag" ? "Some a = tag Option Some [a]" : "untag Some (Some 5) is [5]" });
-        }
+    // The name a constructor makes its values with.
+    private constructorName(ctor: Value): string {
+        const name = ctor.kind === "variant" ? ctor.tag : ctor.kind === "native" ? ctor.tag ?? ctor.name : undefined;
+        if (!name) throw new APNError("runtime", "intrinsics.tag makes a constructor's own value: its _");
         return name;
     }
-    // untag ctor v: the fields of a value ctor made, matching nothing else: a
-    // constructor's pattern is the view view ctor (untag ctor).
-    private untagged(ctor: Value, value: Value): Value {
-        const name = this.constructorName(ctor, "untag"), v = this.dataValue(value);
-        return v.kind === "variant" && v.tag === name ? mkList(v.v) : { kind: "nomatch" };
-    }
-    // The type a tagged value belongs to: a declared one's family, or one per
-    // capitalized definition, so its values share it.
-    private owners = new WeakMap<object, VariantFamily>();
-    private ownerName(owner: Value): string | undefined {
-        return owner.kind === "type" || owner.kind === "clauseFn" ? owner.name : undefined;
-    }
+    // The type a constructor's own value belongs to.
     private ownerFamily(given: Value): VariantFamily {
-        // A constructor names its type here (Box x = _ is tag Box Box [x]).
+        // A constructor names its type here (the _ of Box x = ... : _).
         if ((given.kind === "native" && given.tag || given.kind === "variant") && given.family) return given.family;
-        const owner = given;
-        if (owner.kind === "type" && owner.family && !owner.family.base) return owner.family;
-        // A view named as a constructor is its own values' type, as the
-        // definition its builder is would be.
-        const view = owner.kind === "native" && owner.view && owner.viewName ? owner : undefined;
-        const key = view ?? (owner.kind === "type" ? owner.alias : owner.kind === "clauseFn" ? owner.clauses : undefined), name = view?.viewName ?? this.ownerName(owner);
-        if (!key || !name || !/^[A-Z]/.test(name)) {
-            throw new APNError("runtime", "tag's owner must be a type the program defines", { hint: "Some a = tag Option Some [a]" });
-        }
-        let family = this.owners.get(key);
-        if (!family) {
-            // A definition tagging its own values (Box a = tag Box Box [a]) is
-            // what Box x = _ declares: its parameters are its type's, each the
-            // type of the field in its place (typeOf (Box 3) is Box Int).
-            const build = view?.build && this.force(view.build);
-            const names = build?.kind === "closure" ? build.params : owner.kind === "type" ? owner.alias?.parameters : undefined;
-            const run = owner.kind === "type" ? owner.alias?.run : undefined;
-            const [clause] = run?.kind === "clauseFn" && run.clauses.length === 1 ? run.clauses : [];
-            let body = build?.kind === "closure" ? build.body : clause?.body;
-            while (body?.t === "block" && body.stmts.length === 1) body = body.stmts[0];
-            // Its fields as its tag lists them (tag Pt Pt [y,x]).
-            let head = body;
-            while (head?.t === "app") head = head.f;
-            const tags = head?.t === "var" && head.name === "tag" || head?.t === "recordAccess" && head.field === "tag";
-            const listed = tags && body?.t === "app" && body.a.t === "list" ? body.a.v : undefined;
-            family = names?.length && listed ? { name, parameters: names, fields: new Map([[name, listed]]), env: new Env(this.env) } : { name };
-            this.owners.set(key, family);
-        }
-        return family;
+        if (given.kind === "type" && given.family && !given.family.base) return given.family;
+        throw new APNError("runtime", "intrinsics.tag makes a constructor's own value: its _");
     }
 
     // Clauses for a visible function that are for a type this scope declares
@@ -7805,12 +7759,12 @@ export class Interpreter {
                 // fields, or does not match (a variant of the tag is its own).
                 const view = v.kind === "variant" && v.tag === p.tag ? undefined : this.viewNamed(p.tag);
                 if (view) return this.matchView(view, p, v, binds);
-                if (v.kind !== "variant" || v.tag !== p.tag) return false;
-                if (v.v.length !== p.args.length) return false;
-                for (let i = 0; i < p.args.length; i++) {
-                    if (!this.matchPattern(p.args[i], v.v[i], binds)) return false;
-                }
-                return true;
+                // A constructor's pattern is the value applied to a function
+                // per constructor (cases): its own takes the fields, and the
+                // value made by any other matches nothing.
+                const made = this.construction(v);
+                return !!made && made.name === p.tag && made.fields.length === p.args.length
+                    && p.args.every((q, i) => this.matchPattern(q, made.fields[i], binds));
             }
         }
     }

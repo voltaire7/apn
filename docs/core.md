@@ -29,7 +29,7 @@ as lambdas, and lists the ones that are not.
 | 1 | Names and application | `f x` | present |
 | 2 | Clauses: lambdas with patterns and guards, tried most specific first | `p \| g -> e` | present |
 | 3 | A scope binding its names for all of itself | `{ xs = 1 :: xs; ... }` | present |
-| 4 | Data: a tagged value, and its fields read back | `tag`, `untag` | present |
+| 4 | Data: a constructor's value, and its pattern, the value applied | `Box x = _`, `v [Box = f]` | present |
 | 5 | Views: a pattern defined by a function that takes a value apart | `view build match` | present |
 | 6 | Sets: types as values, union, intersection, refinement, membership | `A \| B`, `x : T` | present |
 | 7 | Actions as values, run only by statements and `<-` | `x <- m` | present |
@@ -53,14 +53,12 @@ needs.
 
 ### 4–5. Data and views
 
-`tag` makes a constructor's values and `untag` reads their fields back. A
+A constructor's value is a function of a record of functions by constructor
+([in lambdas](lambda.md#data): `Box x = _` is `h -> h.Box x`), and its
+pattern is that application, so data needs no primitive to be taken apart. A
 **view** is a builder and a matcher, given by functions rather than a keyword
-([views](semantics.md#patterns-variants-and-scope)), and it is the one way to
-take data apart by a pattern (a value is also taken apart by applying it to a
-function per constructor, [in lambdas](lambda.md#data)): a constructor is the
-view of `tag` and `untag`
-(`Box x = _` is `Box = view (x -> tag Box Box [x]) (untag Box)`), and a value
-not stored that way is taken apart by a matcher of its own: a number is not
+([views](semantics.md#patterns-variants-and-scope)): a value not stored as
+data is taken apart by a matcher of its own: a number is not
 stored as `S (S Z)`, nor a function as `Lambda` data. The built-in views are
 the prelude's: `Lambda` ([intrinsics](intrinsics.md#functions-lambda)), and
 `Z` and `S`:
@@ -76,9 +74,9 @@ them.
 
 The matcher gives the fields or does not match. One arity per name holds for
 free: the builder takes as many arguments as the matcher gives fields. The
-interpreter matches a constructor's pattern by its tag directly, a faster way
-to compute what `untag` gives; a nullary constructor (`None = _`) is the value
-it tags, as a nullary view is the value it builds.
+interpreter stores a constructor's value as its constructor and fields, a
+faster way to compute the application; a nullary constructor (`None = _`) is
+its value, as a nullary view is the value it builds.
 
 ### 6. Sets
 

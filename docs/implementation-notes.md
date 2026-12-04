@@ -640,17 +640,12 @@ Array helpers belong in `lib/std/array.apn`. Tests: `tests/array-test.ts`.
   type; the checker's `promotedOperands` where a user's operator clauses
   reject the operands) finds a `to` instance with `instance`/`instanceFor` and
   applies the operator's binding again.
-- `tag` makes a `variant` whose family is a declared
-  owner's or one per capitalized definition (`ownerFamily`); the checker types
-  `tag Owner Ctor [fields]` by its shape (`taggedType`): a declared
-  constructor's application, else a `fields` variant of the field types, which
-  a pattern of the tagging function binds. `untag` (`untagged`) reads a
-  variant's fields back, a `nomatch` that is an error outside a pattern; a
-  view's definition names it (`namedValue`), so `tag` takes it as constructor
-  and owner (`ownerFamily`, its builder's parameters its type's). A
-  constructor pattern matches by tag (`matchPattern`), as `untag` would. The
-  checker defines a view tagging and untagging itself as the constructor it
-  spells (`viewConstructor`, in blocks too), and types a view over `untag C` as `C`'s pattern.
+- A constructor's `_` is `intrinsics.tag`, which the parser writes: a
+  `variant` of the constructor's family (`ownerFamily`), typed by its shape
+  (`taggedType`). A constructor pattern is the value applied: `matchPattern`
+  and `cases` share `construction` (a value's constructor and fields). A view
+  pattern's matcher takes the value matched, so the checker unifies its input
+  with the value's type and types the fields from it.
   Tests: `tests/core-test.ts`.
 - A capitalized function is a `type` value with `alias`: its clauses as a
   `clauseFn` (`run`), so choosing among them is a function's; `construct`

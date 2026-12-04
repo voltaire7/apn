@@ -1286,16 +1286,14 @@ constructor, and one whose body holds `_` is a constructor with logic, its `_`
 the value itself. `Name fields : T = _` declares it into the type `T`
 (`Circle (r : Float) : Shape = _`), which a union declaration stands for; see
 [variants](templates-and-types.md#variants-parameters-and-distinct-wrappers).
-That value is `tag Box Box [x]`: `tag owner ctor fields` (the prelude's name
-for `intrinsics.tag`) makes a value that remembers the constructor that made
-it, the type it belongs to and its fields, and does nothing else; patterns of
-the constructor read the fields back:
+That value remembers the constructor that made it, the type it belongs to and
+its fields, and does nothing else; it is a function of a record of functions
+by constructor (below), and a pattern of the constructor is that application:
 
 ```apn
-Box a = tag Box Box [a]
+Box a = _
 Box 5                           # Box 5; typeOf (Box 5) is Box Int
-unbox (Box x) = x               # unbox (Box 5) is 5
-tag Option Some [5] == Some 5   # True: a declared constructor's own value
+unbox (Box x) = x               # unbox (Box 5) is 5: Box 5 [Box = x -> x]
 ```
 
 A **view** is a pattern defined by a function: `view build match` is a
@@ -1317,22 +1315,20 @@ Nat 4                           # 5
 The fields' types are what the matcher gives. Which values a view's pattern
 matches only the matcher decides, so the checker leaves it to the run.
 
-A constructor is a view too: `untag ctor v` (`intrinsics.untag`) gives the
-fields of a value `ctor` made and matches nothing else, so `Box x = _` is the
-view of `tag` and `untag`, and a view bound to a capitalized name tags its
-values by that name:
+A view's matcher takes a constructor's values apart by the constructor's own
+pattern, and the checker types the fields from the value matched:
 
 ```apn
-Box = view (a -> tag Box Box [a]) (untag Box)   # what Box a = _ declares
-untag Box (Box 5)               # [5]
-MyBox = view Box (untag Box)    # MyBox x matches Box 5, as Box x does
+MyBox = view Box (Box x -> [x]) # MyBox x matches Box 5, as Box x does
 ```
 
-A nullary constructor (`None = _`) is the value it tags, which no view of
-itself can build; `untag None None` is `[]`.
+A nullary constructor (`None = _`) is its value, which no view can build.
 
 A constructed value applied to a record of functions by constructor is
-taken apart by them: it gives its own constructor's function applied to its
+taken apart by them, and a constructor's pattern is that application (`f
+(Some y) = y + 1` and `f None = 0` are `f o = o [Some = y -> y + 1, None =
+0]`, each clause's pattern the next clause where its constructor's function
+does not match): it gives its own constructor's function applied to its
 fields (`Box x = _` is `h -> h.Box x`, as in the
 [lambda calculus](lambda.md#data)), and a record with none for it is an
 error. Its code names its constructor, so `Box 1` and `Wrapper 1` (for
@@ -1348,10 +1344,6 @@ Pair a b = _
 Pair 1 2 [Pair = a -> b -> a + b]   # 3
 True [True = 1, False = 2]          # 1
 ```
-
-The checker types a view over
-`untag C` as `C`'s pattern, and one tagging and untagging itself as the
-constructor it spells.
 
 A type in a pattern takes its parameters, then a value. Applied to exactly its
 parameters it matches a type value, each name binding the part in its place:
