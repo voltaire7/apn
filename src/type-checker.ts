@@ -893,9 +893,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     let firstUnknown: Expr | undefined, unknownLength = false;
     // get and with once a program's clauses extend them (overloads of the builtins).
     const extendedFunctions = new Map<string, Ty>();
-    // The constructors (True, Some) the first patterns of a program's own
-    // clauses for get name.
-    const getTags = new Set<string>();
     type Unbound = { expr: Expr; name: string; hint?: string; inPattern?: boolean; within?: Expr };
     let firstUnbound: Unbound | undefined;
     // The program's top-level scope, and the names defined in any other (see CheckOptions).
@@ -3860,12 +3857,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // A value that is not a function applies as get gives it: clauses for
         // get extend the builtin meaning (see extendedFunctions).
         const getter = extendedFunctions.get("get");
-        // A constructed value takes one handler per constructor of its type,
-        // where no clause of get takes it (see Interpreter.cases).
-        // (Unless a clause of get the program adds names its constructor, as
-        // a builtin rule ranks as the clause get (C fields) h would.)
-        if (f.k === "variant" && !f.base && f.constructors && !(getter && !builtin && f.constructors().some(c => getTags.has(c.tag)))) return handlersType(f, argument, e);
         if (getter && !builtin && gotten(f)) return application(application(getter, { type: f }, e), argument, e);
+        // A constructed value takes one handler per constructor of its type
+        // (see Interpreter.cases).
+        if (f.k === "variant" && !f.base && f.constructors) return handlersType(f, argument, e);
         if (!valueBlind(f)) argument = { ...argument, ...needed(argument) };
         // A Mutable cell applies as its contents (an index into a list cell).
         while (f.k === "mutable") f = resolve(f.value);
@@ -7445,13 +7440,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const t = resolve(scope.get("truthy")?.type ?? dynamic);
         return t.k === "intrinsic" && t.name === "truthy" && !t.args?.length;
     }
+    // (Clauses a program adds to get may take a Bool given its handlers.)
     function preludeSelection({ value }: CoreMatch, scope: Scope): boolean {
-        return (value.t === "bool" || namesTruthy(scope)) && !getNamesBool();
-    }
-    // Whether a clause for get the program adds names True or False, which
-    // then decides a Bool's application instead of the builtin rule.
-    function getNamesBool(): boolean {
-        return getTags.has("True") || getTags.has("False");
+        return (value.t === "bool" || namesTruthy(scope)) && !extendedFunctions.has("get");
     }
     // A match against written alternatives: a function whose clauses are the
     // alternatives, called with the value (a guarded one is not evaluated here).
@@ -8723,11 +8714,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const entry = scope.get(name);
         if (previous && entry) scope.set(name, { ...entry, type: { k: "overload", choices: [entry.type, previous], name } });
         if (previous && (name === "get" || name === "with")) extendedFunctions.set(name, scope.get(name)!.type);
-        if (previous && name === "get") for (const c of clauses) {
-            const p = c.params[0];
-            if (p?.p === "bool") getTags.add(p.v ? "True" : "False");
-            else if (p?.p === "constr" && !p.typed) getTags.add(p.tag);
-        }
     }
     // A value's type that applies as get gives it (not a function's).
     function gotten(t: Ty): boolean {
@@ -8744,8 +8730,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // intrinsics.get, then get True a = ...), when they take as many arguments.
     function overloaded(name: string, clauses: { params: Pattern[]; body: Expr }[], scope: Scope, previous: Entry | undefined): Ty | undefined {
         const params = clauses[0].params.length;
-        // (A prelude operator's clauses meet its intrinsic where it is applied.)
-        if (!previous || !params || PRELUDE_OPERATORS.has(name) || !travels(name, clauses, scope) && !ownDefinitions.get(scope)?.has(name)) return undefined;
+        // (A prelude operator's clauses meet its intrinsic where it is applied.
+        // At the top, a prelude function is the scope's own, as at runtime:
+        // clauses for not join its definition's.)
+        const own = ownDefinitions.get(scope)?.has(name) || scope === topScope && !!previous?.builtin;
+        if (!previous || !params || PRELUDE_OPERATORS.has(name) || !travels(name, clauses, scope) && !own) return undefined;
+        // Clauses rebinding each of the previous ones replace them, as at runtime (loop n = ...).
+        const earlier = previous.inherited ? previous.clauses : undefined;
+        if (earlier && mergeClauses(name, earlier, clauses, c => clauseHead(c, scope, name)).every(c => clauses.includes(c))) return undefined;
         let t = resolve(previous.type);
         while (t.k === "overload") t = resolve(t.choices[t.choices.length - 1]);
         let arity = t.k === "intrinsic" ? (t.arity ?? 1) - (t.args?.length ?? 0) : 0;
@@ -9660,6 +9652,9 @@ const PRELUDE_TYPINGS = new Map<string, [string, number]>([
     ["load", ["load", 1]],
     // not x is Bool x False True, which an action never reaches (as !x).
     ["not", ["not", 1]],
+    // get v k: the intrinsic's typing, which its clauses (each a case of
+    // intrinsics.get) restate; a program's clauses rank with them.
+    ["get", ["get", 2]],
     // enumFrom a and the rest are [a..] and the rest (see rangeType).
     ...[...RANGE_FUNCTIONS].map(([name, arity]): [string, [string, number]] => [name, [name, arity]]),
 ]);

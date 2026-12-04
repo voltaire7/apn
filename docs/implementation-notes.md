@@ -253,9 +253,14 @@ same way, and `evaluateOperator` is the builtin meaning a binop and a call of
 the intrinsic share (`evaluateBinop` only chooses a program's overload). Clauses joining a function
 get an `overload` type of themselves and the previous meaning (also for their own
 recursive calls); an overload's partial calls, an intrinsic's included, stay an
-`overload` for the next argument to decide. `apply` gives a value outside
-`CALLABLE_KINDS` to the `get` in `this.env` when clauses extend it
-(`extended`), else to `builtinGet` (which `intrinsics.get` runs); `assigned`
+`overload` for the next argument to decide. Clauses joining a function the
+prelude defines merge with its clauses (a native's through `definitionOf`) and
+rank with them; only a native with no definition is a `fallback`. `apply`
+gives a value outside `CALLABLE_KINDS` to the `get` in `this.env` when a
+program's clauses join it (`extended`: `extensionOf` records, at definition,
+what each function's clauses joined, so a `get url` of another arity joins
+nothing and leaves application alone), else to `builtinGet` (which
+`intrinsics.get` runs, as the prelude's `get` clauses do); `assigned`
 does the same for `with` and `assignItem`, from `setItem`, a collection's
 clause-spelled assignment and `setFields` on a value that is not a record. The
 checker's `application` does the same with `extendedFunctions`, and the

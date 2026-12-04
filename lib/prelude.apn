@@ -26,10 +26,16 @@ infixl 7 * / %
 infixr 8 ^
 infixr 9 \
 
-# get v k: what applying a value that is not a function gives: xs 2, r "x",
-# assoc "key". Clauses for get extend it, so a type can be indexed:
+# get v k: what applying a value that is not a function gives (xs 2 is
+# get xs 2): a record given a key or fields (r "x", r [x = 1]); any other
+# value given a record of functions, taken apart by them (Some 1 [Some = f]);
+# and given anything else, indexed or looked up (xs 2, assoc "key").
+# docs/intrinsics.md writes each in full. A program's clauses join these,
+# most specific first, so a type can be indexed:
 #     get (Grid cells) [Int r, Int c] = cells (3 * r + c)
-get = intrinsics.get
+get (r : Record) k = intrinsics.get r k
+get v (handlers : Record) = intrinsics.get v handlers
+get v k = intrinsics.get v k
 # truthy x: x's truth, which conditions read (c ? a : b, !x, a guard):
 # False, zero, empty and null values are False, anything else True.
 truthy = intrinsics.truthy

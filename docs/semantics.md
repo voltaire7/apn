@@ -817,16 +817,17 @@ field. `pairs` and iteration give each key's text;
 `obj.(expression)` evaluates with the record fields in scope; use `obj key` for computed lookup. Missing keys
 raise an error.
 Applying a value that is not a function is `get`: `xs 2` is `get xs 2`, the
-prelude's `intrinsics.get`, which indexes lists, records and HashMaps as
-described here, and the prelude's clauses `get True a = _ -> a` and
-`get False _ = b -> b`, so a Bool applied to two values is one of them
-(`True "yes" "no"` is `"yes"`; the other is never evaluated). Numbers, strings
-and characters cannot be applied. A parameter applied (`at xs n = xs n`) may
+prelude's clauses ([intrinsics](intrinsics.md)), which index lists, records
+and HashMaps as described here and take a constructed value apart by a record
+of functions (`True [True = "yes", False = "no"]` is `"yes"`; the other is
+never evaluated). Numbers, strings and characters cannot be applied. A parameter applied (`at xs n = xs n`) may
 be either, so the checker takes it as a function only where nothing else is
 given: `at [1,2] 1`, `at [a = 1] "a"` and `at (x -> x * 2) 4` all check. Assigning is its counterpart `with`: `xs 2 = x` binds `xs` to
 `with xs 2 x`, a copy with that slot replaced. Clauses for `get` and `with`
 extend them, so a type of the program's own can be indexed and assigned to,
 wherever it is applied (`map g`, too); other values keep the builtin meaning.
+A `get` of another arity (`get url = ...`) is a function of its own and
+leaves application alone.
 On a value that is not a record, `v.x` is `get v "x"` and `v.x = y` is
 `with v "x" y`:
 
@@ -936,9 +937,14 @@ rebinds; parameter names do not matter, and `_` is a name nothing uses).
 clause, so `f = (x : Float) -> ...` after it overloads `f` exactly as a second
 clause would. A lambda whose parameter has the definition's own name
 (`x = x -> x`) stays a lambda, since as a clause that parameter would mean
-equality with `x`. Clauses for a function the scope binds as another value
-(`get = intrinsics.get`, then `get True a = ...`) extend it too: what they do
-not take keeps its meaning. A definition in an inner scope shadows the visible
+equality with `x`. Clauses for a function the prelude defines join its
+clauses the same way, all ranked together, most specific first, a builtin
+the prelude writes in APN (`head`, `get`) being its definition's clauses
+([intrinsics](intrinsics.md)): `not (x : Int) = "mine"` makes `not 3` mine and
+leaves `not True` `False`, while `head xs = "mine"` still leaves `head []` to
+the prelude's more specific `head [] = fail ...`. Clauses for a native with no
+APN definition (`a + b`) extend it: what they do not take keeps its meaning. A
+definition in an inner scope shadows the visible
 function there, as any new version of a name does (a local `loop n = ...` is a
 function of its own).
 
@@ -1348,10 +1354,12 @@ does not match): it gives its own constructor's function applied to its
 fields (`Box x = _` is `h -> h.Box x`, as in the
 [lambda calculus](lambda.md#data)), and a record with none for it is an
 error. Its code names its constructor, so `Box 1` and `Wrapper 1` (for
-`Wrapper x = _`) differ though they hold the same. It is `get`'s meaning for such a value,
-ranked as the clause `get (C fields) h` would be: a clause a program adds that
-names the constructor (`get (Some x) h = ...`) comes first, and one that takes
-any value (`get x k = ...`, `get (b : Bool) k = ...`) does not take it:
+`Wrapper x = _`) differ though they hold the same. It is a clause of `get`,
+the prelude's `get v (handlers : Record)`, so a clause a program adds ranks
+with it as clauses do: one whose patterns it takes all of (`get True
+(h : Record) = ...`) comes first, and one more general on either argument
+(`get x k = ...`, `get (b : Bool) k = ...`, `get (Some x) h = ...`) does not
+take a value given its handlers:
 
 ```apn
 Some 123 [Some = y -> y, None = 0]  # 123

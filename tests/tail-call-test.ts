@@ -15,8 +15,8 @@ for (const [source, expected] of [
     ['loop n = n == 0 ? [42,missing] : loop (n - 1); head (loop 10000)', '42'],
     ['loop n = n ~ [0 -> 42, k | k > 0 -> loop (k - 1)]; loop 100000', '42'],
     // A ternary is Bool c a b as written there: clauses for get the program
-    // adds for a Bool are the ones it uses.
-    ['get True h = "mine"; f n = n ? "yes" : "no"; [f 0, f [1]]', '["no","mine"]'],
+    // adds for a Bool given its handlers are the ones it uses.
+    ['get True (h : Record) = "mine"; f n = n ? "yes" : "no"; [f 0, f [1]]', '["no","mine"]'],
     ['sum n total = n == 0 ? return total : { next <- return (total + n); sum (n - 1) next }\ns <- sum 10000 0\ns', '50005000'],
 ] as const) Deno.test(`tail call: ${source}`, () => {
     const actual = result(source);

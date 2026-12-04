@@ -270,8 +270,18 @@ an action is no condition: `truthy` of one is an error. `negate` flips a
 float's sign, zero's too (`negate 0.0` is `-0.0`), and each part of a complex
 number's. `$`, `\`, `&&` and `||` are the prelude's (`f $ x = f x`,
 `f \ g = x -> f (g x)`, `a && b = truthy a ? truthy b : False`). `++` joins strings as
-their characters. Applying a list to an index is `get`, and an item update
-`with`; a negative index counts from the end:
+their characters. Applying a value that is not a function is `get`, one
+function whose clauses (the prelude's) say what each kind of value does when
+applied, ranked as any function's are, a program's clauses with them:
+
+```apn
+get (r : Record) k = intrinsics.get r k             # a field, fields, an index
+get v (handlers : Record) = intrinsics.get v handlers  # v taken apart by them
+get v k = intrinsics.get v k                        # an index, indices, a key
+```
+
+Applying a list to an index is the last, and an item update `with`; a
+negative index counts from the end:
 
 ```apn
 get (x :: _) 0 = x

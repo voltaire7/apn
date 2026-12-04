@@ -800,10 +800,13 @@ export class Interpreter {
         if (clauses[0].params.length >= 1) {
             const arity = clauses[0].params.length;
             // More clauses for a function of this scope extend it (an
-            // equivalent one rebinds its clause), wherever they are defined.
-            const extended = previous?.kind === "clauseFn" && previous.arity === arity && this.scopeBinding(name) === previous;
+            // equivalent one rebinds its clause), wherever they are defined:
+            // all rank together, most specific first. A native the prelude
+            // defines (head) is that definition's clauses.
+            const own = previous === undefined || this.scopeBinding(name) !== previous ? undefined : this.definitionOf(this.reference(previous));
+            const extended = own?.kind === "clauseFn" && own.arity === arity;
             const scope = this.env;
-            clauses = mergeClauses(name, extended ? previous.clauses : [], clauses, c => this.clauseHead(c, scope));
+            clauses = mergeClauses(name, extended ? own.clauses.map(c => ({ ...c, env: c.env ?? own.env })) : [], clauses, c => this.clauseHead(c, scope));
             // Capture a shared env containing the binding itself, enabling recursion.
             const child = new Env(this.env);
             // Clauses for a function this scope binds otherwise (get =
@@ -811,10 +814,12 @@ export class Interpreter {
             // still applies to arguments no clause matches. Redefining the
             // clauses in the same scope keeps that fallback.
             const overloaded = previous === undefined || this.scopeBinding(name) !== previous || this.knownArity(previous) !== arity ? undefined
-                : previous.kind === "clauseFn" ? previous.fallback : previous;
+                : extended ? own.fallback : previous;
             const fn: Value = {
                 kind: "clauseFn", name, clauses, arity, env: child, applied: [], ...overloaded ? { fallback: overloaded } : {},
             };
+            const base = extended ? own : overloaded;
+            if (base) this.extensionOf.set(fn, this.reference(base));
             child.setLocal(name, fn);
             this.bindNames([[name, fn]]);
             return fn;
@@ -2683,7 +2688,7 @@ export class Interpreter {
             // (A constructed value's builtin rule ranks as the clause
             // get (C fields) h: only a clause naming its constructor takes it.)
             const get = this.extended("get");
-            return get && (!this.construction(f) || this.namesConstructor(get, f)) ? this.apply(this.apply(get, f), arg) : this.builtinGet(f, arg);
+            return get ? this.apply(this.apply(get, f), arg) : this.builtinGet(f, arg);
         }
         switch (f.kind) {
             // A function type takes no value either: f : Int -> Int makes a contract.
@@ -2838,8 +2843,8 @@ export class Interpreter {
         return truthy?.kind === "native" && truthy.name === "intrinsics.truthy" && !truthy.applied.length;
     }
     private preludeSelection({ value }: CoreMatch): boolean {
-        const get = this.extended("get");
-        if (get && (this.namesConstructor(get, mkBool(true)) || this.namesConstructor(get, mkBool(false)))) return false;
+        // (Clauses a program adds to get may take a Bool given its handlers.)
+        if (this.extended("get")) return false;
         return value.t === "bool" || this.namesTruthy();
     }
     // A matched value demanded at once: truthy x with the prelude's truthy
@@ -2894,13 +2899,23 @@ export class Interpreter {
             .sort((a, b) => b.score - a.score || a.place - b.place).map(x => x.item);
     }
 
-    // get or with, when clauses in scope extend the builtin one.
+    // get or with as a program extends it: other than the prelude's own,
+    // whose clauses the builtin is. A function merely named so (get url = ...)
+    // extends nothing and leaves application alone.
     private extended(name: "get" | "with"): Value | undefined {
         const f = this.env.get(name);
         if (!f) return undefined;
         if (this.joins(f)) return f;
-        return f.kind === "clauseFn" && f.fallback ? f : undefined;
+        const own = this.reference(f), builtin = this.preludeBindings.get(name);
+        return own !== builtin && builtin && this.extends(own, this.reference(builtin)) ? f : undefined;
     }
+    // Whether f extends base: base itself, or clauses defined on it.
+    private extends(f: Value, base: Value): boolean {
+        for (let g: Value | undefined = f; g; g = this.extensionOf.get(g)) if (g === base || this.definitionOf(g) === base) return true;
+        return false;
+    }
+    // What each function's clauses extend (joined to it, or falling back to it).
+    private extensionOf = new WeakMap<Value, Value>();
     // xs i = v binds xs to with xs i v: the builtin's copy, or what clauses for with give.
     private assigned(collection: Value, key: Value, value: Expr): Value {
         const w = this.extended("with");
@@ -2975,12 +2990,6 @@ export class Interpreter {
             if (!(v.kind === "variant" && v.family?.base)) return undefined;
             v = this.dataValue(v.v[0]);
         }
-    }
-    // Whether a clause of get, as a program extends it, takes v by its constructor.
-    private namesConstructor(get: Value, v: Value): boolean {
-        if (get.kind !== "clauseFn") return true;
-        return get.clauses.some(({ params: [p] }) => !!p && (p.p === "constr" && !p.typed || p.p === "bool" || p.p === "cons" || p.p === "list")
-            && this.matchPattern(p, v, new Map()));
     }
     // v given a record of functions: the function of the key whose pattern
     // takes v apart (the constructor or view the key names, given a field for

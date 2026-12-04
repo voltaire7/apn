@@ -83,13 +83,19 @@ for (const [form, lambdas, expected] of [
     });
 }
 
-// The rule ranks as the clause get (C fields) h: a clause of get naming the
-// constructor takes it, one taking any value does not.
+// The rule is the prelude's clause get v (handlers : Record), which a
+// program's clauses rank with, most specific first: one whose patterns it
+// takes all of comes first, one more general on either argument does not.
 for (const [source, expected] of [
-    ['get x k = "http"\n[True [True = 1, False = 2], 1 < 2 ? "y" : "n"]', '[1, "y"]'],
+    ['get x k = "http"\n[True [True = 1, False = 2], 1 < 2 ? "y" : "n", [1,2] 0]', '[1, "y", "http"]'],
     [option + 'get x k = "http"\nSome 1 [Some = y -> y, None = 0]', "1"],
     ['get (b : Bool) k = "mine"\nTrue [True = 1, False = 2]', "1"],
-    ['get True h = "own"\nh = [True = 1, False = 2]\n[True h, False h]', '["own", 2]'],
+    ['get True h = "own"\nh = [True = 1, False = 2]\n[True h, False h]', "[1,2]"],
+    ['get True (h : Record) = "own"\nh = [True = 1, False = 2]\n[True h, False h]', '["own", 2]'],
+    // Every function's clauses rank so: a prelude definition's too.
+    ['not (x : Int) = "mine"\n[not 3, not True]', '["mine", False]'],
+    // A get of other arity extends nothing: application keeps its meaning.
+    ['get url = "fetched"\n[get "a", [1,2] 1, [x = 3].x]', '["fetched", 2, 3]'],
 ] as const) {
     Deno.test(`a program's get: ${source.replaceAll("\n", "; ")}`, () => {
         for (const checked of [true, false]) {
