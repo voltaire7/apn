@@ -756,6 +756,14 @@ export function fieldExpansion(e: Extract<Expr, { t: "recordAccess" }>): Expr {
     sugar.set(e, core);
     return core;
 }
+// v.(e) is { [..] = v; e }: e with v's names in scope.
+export function scopedExpansion(e: Extract<Expr, { t: "recordAccess" }>): Expr {
+    let core = sugar.get(e);
+    if (core) return core;
+    core = placed({ t: "block", stmts: [placed(opening(e.rec), e), e.argument!], style: "{" }, e);
+    sugar.set(e, core);
+    return core;
+}
 // -x is negate x and !x is not x, with whatever those mean where written.
 export function prefixExpansion(e: Extract<Expr, { t: "unop" }>): Expr {
     let core = sugar.get(e);

@@ -56,9 +56,19 @@ for (const source of [
     });
 }
 
+// Opening a Dynamic record leaves the names the check cannot find to the run.
+for (const source of ['d = [x = 1, y = 2] : Dynamic\nd.(x + y)', 'd = [x = 1, y = 2] : Dynamic\n{ [..] = d; x + y }']) {
+    Deno.test(`a Dynamic record's names are checked when it runs: ${source}`, () => {
+        const i = new Interpreter();
+        i.enableChecking();
+        const actual = i.renderString(i.run(parseDocument(source)));
+        if (actual !== "3") throw new Error(actual);
+    });
+}
 Deno.test("a list's names are known only at runtime: xs.(e) is rejected", () => {
     const issues = checkSource('xs = [["x", 1]]; xs.(x + 1)').issues.map(i => i.message).join("; ");
-    if (!issues.includes("scoped evaluation requires a record")) throw new Error(issues || "accepted");
+    // (xs.(e) is { [..] = xs; e }.)
+    if (!issues.includes("[..] needs a statically known record")) throw new Error(issues || "accepted");
 });
 
 // On a list or HashMap, v.x is get v "x" and v.x = y is with v "x" y, checked

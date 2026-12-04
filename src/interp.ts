@@ -19,7 +19,7 @@ import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_T
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, scopedExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -1899,21 +1899,7 @@ export class Interpreter {
                         if (e.items) this.recordCode.set(r, { exprs: e.items, env: outer });
                         break;
                     }
-                    case "recordAccess": {
-                        if (!e.scoped) { next = new TailCall(fieldExpansion(e), this.env); break; }
-                        const rec = this.dataValue(this.eval(e.rec));
-                        if (rec.kind !== "record") throw new APNError("runtime", "scoped evaluation requires a record", this.isList(rec) || rec.kind === "hashmap"
-                            ? { hint: "its names are known only at runtime: open a record (to Record xs).(e)" }
-                            : CALLABLE_KINDS.has(rec.kind) ? { hint: "a function converts to a function type by ascription: (f : a -> a)" } : undefined);
-                        const outer = this.env;
-                        const local = new Env(outer);
-                        for (const [key, value] of rec.v) {
-                            if (/^[A-Za-z_][A-Za-z0-9_']*$/.test(key) && key !== "_" && !KEYWORDS.has(key)) local.setLocal(key, value);
-                        }
-                        this.env = local;
-                        try { r = this.eval(e.argument!); } finally { this.env = outer; }
-                        break;
-                    }
+                    case "recordAccess": next = new TailCall(e.scoped ? scopedExpansion(e) : fieldExpansion(e), this.env); break;
                     case "pluck": {
                         const rec = this.dataValue(this.eval(e.rec));
                         if (e.quoted === false && this.isList(rec)) throw new APNError("runtime", "a list has no fields", { hint: LIST_FIELDS });

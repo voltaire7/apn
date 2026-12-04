@@ -115,10 +115,9 @@ an association list whose keys appear once. `v.x` is `v "x"` (the parser's
 (`json.user.name = "b"`), so the dot is the same on records, association lists
 and HashMaps ([records](semantics.md#records)).
 
-The parser still keeps record access and update as nodes of their own rather
-than expanding `v.(e)` to `{ [..] = v; e }`, which it behaves as: `[..]` needs
-the names it binds before the run, and a `Dynamic` record's are known only
-during it ([record-scoped expressions](semantics.md#record-scoped-expressions)).
+`v.(e)` is `{ [..] = v; e }` (`scopedExpansion`); opening a `Dynamic` record
+leaves the names the checker cannot find there to the run
+([record-scoped expressions](semantics.md#record-scoped-expressions)).
 
 ## Order of work
 

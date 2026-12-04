@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion, fieldExpansion } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion, fieldExpansion, scopedExpansion } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -4981,6 +4981,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     entry = ahead.scope.get(e.name);
                     if (entry) scope.set(e.name, entry);
                 }
+                if (!entry && scope.has(OPENED_DYNAMIC)) { runtimeChecks++; return explicitDynamic; }
                 if (!entry && openNames && !options.runtimeNames?.has(e.name)) {
                     if (!openNames.has(e.name)) openNames.set(e.name, { expr: e, name: e.name, within: locatedExpression ?? checkingExpression });
                     return variable();
@@ -5204,7 +5205,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                         }
                         else if (t.k === "record") for (const [name, type] of t.fields) scope.set(name, { ...fieldEntry(t, name, type), opened: a });
                         else if (t.k === "list" && t.items) t.items.forEach(open);
-                        else if (isExplicit(t)) { runtimeChecks++; opaqueUse = true; }
+                        // (Its names are known when it runs: those not found here are Dynamic.)
+                        else if (isExplicit(t)) { runtimeChecks++; opaqueUse = true; scope.set(OPENED_DYNAMIC, { type: explicitDynamic }); }
                         // A record not known here (an import the check cannot read) was
                         // counted unknown where it was made: it opens unknown names.
                         else if (t.k === "dynamic") opaqueUse = true;
@@ -5520,18 +5522,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (e.values) infer(e.values, scope);
                 return unknown();
             }
-            case "recordAccess": {
-                if (!e.scoped) return infer(fieldExpansion(e), scope, expected);
-                let rec = resolve(infer(e.rec, scope));
-                while (rec.k === "mutable") rec = resolve(rec.value);
-                if (isExplicit(rec) || rec.k === "atom" && rec.name === "Record" || rec.k === "dynamic" || rec.k === "var") { runtimeChecks++; return explicitDynamic; }
-                if (rec.k === "list" || rec.k === "map") return problem("scoped evaluation requires a record", e, "its names are known only at runtime: open a record (to Record xs).(e)");
-                if (rec.k === "fn" || rec.k === "overload") return problem("scoped evaluation requires a record", e, "a function converts to a function type by ascription: (f : a -> a)");
-                if (rec.k !== "record") return problem("scoped evaluation requires a record", e);
-                const local = new Map(scope);
-                for (const [name, type] of rec.fields) local.set(name, { type, mono: true });
-                return infer(e.argument!, local);
-            }
+            case "recordAccess": return infer(e.scoped ? scopedExpansion(e) : fieldExpansion(e), scope, expected);
             case "ternary": {
                 // A condition whose value is known takes its branch, as the run
                 // does: the other, which never runs, is typed only where it can
@@ -7417,11 +7408,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // f $ x applies f to x.
             case "pipe": return evaluateKnown({ t: "app", f: e.f, a: e.x }, env, scope, depth);
             // v.x: a record's field, or what get gives another value for "x".
-            case "recordAccess": {
-                if (!e.scoped) return evaluateKnown(fieldExpansion(e), env, scope, depth);
-                incomplete = true;
-                return undefined;
-            }
+            case "recordAccess": return evaluateKnown(e.scoped ? scopedExpansion(e) : fieldExpansion(e), env, scope, depth);
             // Code this evaluator does not follow may have effects: mark it skipped.
             default: incomplete = true; return undefined;
         }
@@ -9639,6 +9626,9 @@ function signatureText(type: Ty): string | undefined {
 // Prelude functions the checker types by a rule, as an intrinsic would be,
 // where inferring their definitions could not decide their monad: the
 // prelude still defines each (>> is m >>= _ -> k). Name: [rule, arity].
+// A scope's entry once it opens a Dynamic record ([..] = d, d.(e)): a key no
+// program can write, its other names then known when it runs.
+const OPENED_DYNAMIC = "[..] Dynamic";
 const PRELUDE_TYPINGS = new Map<string, [string, number]>([
     [">>", ["then", 2]], ["=<<", ["bindFlip", 2]], ["sequence", ["sequence", 1]], ["mapM", ["mapM", 2]],
     ["when", ["when", 2]], ["unless", ["when", 2]],
