@@ -59,27 +59,28 @@ fact 5                          # 120
 
 ## Data
 
-A constructed value is a function of one handler per constructor of its type,
-in the order they are declared, giving its own constructor's handler applied
-to its fields (the Scott encoding;
-[variants](semantics.md#patterns-variants-and-scope)):
+A constructed value is a function of a record of functions by constructor,
+giving its own constructor's applied to its fields (the Scott encoding, with
+the handlers named; [variants](semantics.md#patterns-variants-and-scope)).
+Its code names its constructor, so values of two constructors that hold the
+same still differ:
 
 | Written | In lambdas |
 | --- | --- |
-| `Box x = _` | `Box = x -> k -> k x` |
-| `Option a = Some a \| None` | `Some = x -> s -> n -> s x`, `None = s -> n -> n` |
-| `unbox (Box x) = x` | `unbox b = b (x -> x)` |
-| `o ~ [Some y -> y + 1, None -> 0]` | `o (y -> y + 1) 0` |
-| `True`, `False` | `True = a -> b -> a`, `False = a -> b -> b` |
-| `c ? a : b` | `truthy c a b` |
+| `Box x = _` | `Box = x -> h -> h.Box x` |
+| `Option a = Some a \| None` | `Some = x -> h -> h.Some x`, `None = h -> h.None` |
+| `unbox (Box x) = x` | `unbox b = b [Box = x -> x]` |
+| `o ~ [Some y -> y + 1, None -> 0]` | `o [Some = y -> y + 1, None = 0]` |
+| `True`, `False` | `True = h -> h.True`, `False = h -> h.False` |
+| `c ? a : b` | `truthy c [True = a, False = b]` |
 
 ```apn
 [..] <- import "std/option"
-Some 123 (y -> y) 0             # 123
-None (y -> y) 0                 # 0
+Some 123 [Some = y -> y, None = 0]  # 123
+None [Some = y -> y, None = 0]      # 0
 Pair a b = _
-Pair 1 2 (a -> b -> a + b)      # 3
-True 1 2                        # 1
+Pair 1 2 [Pair = a -> b -> a + b]   # 3
+True [True = 1, False = 2]          # 1
 ```
 
 A list is `Cons` and `Nil`, so in lambdas `x :: xs` is

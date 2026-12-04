@@ -13,7 +13,7 @@ expansions in every way, and `tests/sugar-test.ts` holds each beside it.
 | `f x y = e` | `f = x, y -> e`, `f = x -> y -> e` | [functions](semantics.md#functions-and-conditionals) |
 | `f p = a`, `f q = b` | `f x = x ~ [p -> a, q -> b]`, `f = (p -> a) \| (q -> b)` | [functions](semantics.md#functions-and-conditionals) |
 | `x ~ [p -> a, q -> b]` | `((p -> a) \| (q -> b)) x` | [functions](semantics.md#functions-and-conditionals) |
-| `o ~ [Some y -> a, None -> b]` | `o (y -> a) b` | [variants](semantics.md#patterns-variants-and-scope) |
+| `o ~ [Some y -> a, None -> b]` | `o [Some = y -> a, None = b]` | [variants](semantics.md#patterns-variants-and-scope) |
 | `f (x : Int) : Int = x + x` | `f : Int -> Int`, then `f x = x + x` | [declarations](semantics.md#declarations-and-ascription) |
 | `f : Int -> Int -> Int = x -> y -> x + y` | `f = x -> y -> x + y : Int -> Int -> Int` | [declarations](semantics.md#declarations-and-ascription) |
 | `Int -> Int -> Int` | `Int -> (Int -> Int)` | [operators](semantics.md#operator-precedence-and-associativity) |
@@ -32,7 +32,7 @@ expansions in every way, and `tests/sugar-test.ts` holds each beside it.
 | `f $ x` | `($) f x` | [sugar](semantics.md#sugar) |
 | `f =<< m` | `m >>= f` | [monads](semantics.md#monads-and-instances) |
 | `print * [1,2,3]` | `[1,2,3] * print` | [functions](semantics.md#functions-and-conditionals) |
-| `c ? a : b` | `truthy c a b` | [sugar](semantics.md#sugar) |
+| `c ? a : b` | `truthy c [True = a, False = b]` | [sugar](semantics.md#sugar) |
 
 ## Lists
 

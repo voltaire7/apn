@@ -1960,13 +1960,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // A named subtype is its base wherever the base is expected; a plain
         // value is not one (converting makes one: List Count [1]).
         if (actual.k === "variant" && actual.base && expected.k !== "variant") return unify(expected, actual.base, e, seen);
-        // A Bool applied to two values is one of them (True a b is a): it is a
-        // function of two arguments giving either.
+        // A Bool is a function of a record of functions by constructor (True
+        // [True = a, False = b] is a), giving either.
         if (actual.k === "atom" && actual.name === "Bool" && expected.k === "fn") {
-            const rest = resolve(expected.output);
-            if (rest.k === "fn") return unify(rest.output, union([expected.input, rest.input]), e, seen);
-            const other = variable();
-            return unify(rest, fn(other, union([expected.input, other])), e, seen);
+            return unify(expected.output, handlersType(actual, { type: expected.input }, e ?? { t: "placeholder" }), e, seen);
         }
         problem(
             cannotUse(actual, expected),
@@ -3837,9 +3834,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // where no clause of get takes it (see Interpreter.cases).
         // (Unless a clause of get the program adds names its constructor, as
         // a builtin rule ranks as the clause get (C fields) h would.)
-        if (f.k === "variant" && !f.base && f.constructors && !(getter && !builtin && f.constructors().some(c => getTags.has(c.tag)))) return casesType(f, argument, e);
-        // A Bool applied to a value is a function giving it or the next one.
-        if (f.k === "atom" && f.name === "Bool" && !getNamesBool()) { const other = variable(); return fn(other, union([argument.type, other])); }
+        if (f.k === "variant" && !f.base && f.constructors && !(getter && !builtin && f.constructors().some(c => getTags.has(c.tag)))) return handlersType(f, argument, e);
+        if (f.k === "atom" && f.name === "Bool" && !getNamesBool()) return handlersType(f, argument, e);
         if (getter && !builtin && gotten(f)) return application(application(getter, { type: f }, e), argument, e);
         if (!valueBlind(f)) argument = { ...argument, ...needed(argument) };
         // A Mutable cell applies as its contents (an index into a list cell).
@@ -4850,17 +4846,25 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // A constructed value given its first handler: the function taking the
     // others, one per constructor in declaration order, each taking that
     // constructor's fields and giving what all give.
-    function casesType(v: Extract<Ty, { k: "variant" }>, argument: Entry, e: Expr): Ty {
-        const result = variable();
-        const handlers = v.constructors!().map(({ type: made }) => {
-            let t = resolve(copy(made));
+    // A constructed value (a Bool too) given a record of functions by
+    // constructor: what its own gives, applied to its fields; any of them, so
+    // the union of what each gives (see Interpreter.cases).
+    function handlersType(v: Ty, argument: Entry, e: Expr): Ty {
+        const given = resolve(argument.type);
+        if (given.k === "var" || given.k === "dynamic") return given.k === "dynamic" ? given : variable();
+        if (given.k !== "record") return problem(`${text(v)} takes a record of functions by constructor, not ${text(given)}`, e, "write [Name = ...] with a function for each constructor");
+        const made = v.k === "variant" && v.constructors ? v.constructors().map(({ tag, type }) => {
+            let t = resolve(copy(type));
             const fields: Ty[] = [];
             for (; t.k === "fn"; t = resolve(t.output)) fields.push(t.input);
             unify(t, v, e);
-            return fields.reduceRight((out: Ty, input) => fn(input, out), result);
+            return { tag, fields };
+        }) : [{ tag: "True", fields: [] as Ty[] }, { tag: "False", fields: [] as Ty[] }];
+        const results = made.flatMap(({ tag, fields }) => {
+            const own = given.fields.get(tag);
+            return own ? [fields.reduce((f: Ty, field) => application(f, { type: field }, e), own)] : [];
         });
-        unify(handlers[0], argument.type, e);
-        return handlers.slice(1).reduceRight((out: Ty, handler) => fn(handler, out), result);
+        return results.length ? union(results) : variable();
     }
     function overloadAccepts(f: Ty, l: Ty, r: Ty): boolean {
         if ([f, l, r].some(x => ["var", "operation", "dynamic"].includes(resolve(x).k))) return false;
@@ -8775,10 +8779,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         return arity === params ? previous.type : undefined;
     }
     function defineClauses(name: string, clauses: { params: Pattern[]; body: Expr }[], scope: Scope, location: Expr): void {
-        // An existing constructor destructures (Some v = Some 123), also one
-        // imported, which the parser cannot see; as at runtime (evalDef).
+        // An existing constructor given fields destructures (Some v = Some
+        // 123), also one imported, which the parser cannot see; a bare name
+        // is defined (Some = f), as at runtime (evalDef).
         const cons = boundAs(name, scope).kind === "cons";
-        if (/^[A-Z]/.test(name) && (isConstructor(scope.get(name)) || cons)) {
+        if (/^[A-Z]/.test(name) && (isConstructor(scope.get(name)) || cons) && clauses[0].params.length) {
             for (const c of clauses) infer({ t: "patDef", pattern: constructorPattern(name, c.params, cons), value: c.body }, scope);
             return;
         }
@@ -9450,7 +9455,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (indexed) indexedFamilies.set(d.name, { def: d, scope });
         invariance.set(d.name, invariantParameters(d));
         // (Its constructors travel with it, imported too: a value applied to
-        // one handler per constructor is typed by them, see casesType.)
+        // one handler per constructor is typed by them, see handlersType.)
         let constructors: { tag: string; type: Ty }[] = [];
         const result: Ty = { k: "variant", name: d.name, args: [...parameters.values()], ...indexed ? { indexed } : { constructors: () => constructors } };
         scope.set(d.name, { type: { k: "type", value: result }, declaration: d });

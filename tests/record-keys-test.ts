@@ -12,7 +12,7 @@ function result(source: string): string {
 for (const [name, source, expected] of [
     ["named field access", 'obj = [field = 123]\n[obj.field, obj "field"]', '[123,123]'],
     ["a backticked key", 'obj = [`Content-Type` = "json", `my field` = 1]\n[obj.`Content-Type`, obj "my field"]', '["json", 1]'],
-    ["a backticked name is the name", 'obj = [`x` = 1]\nobj.x', '1'],
+    ["a backticked key is any text", 'obj = [`my x` = 1]\nobj.`my x`', '1'],
     ["a dotted string reads its field", 'obj = [`a b` = 1]\nobj."a b"', '1'],
     ["computed keys", 'obj = [field = 123]\nkey = "field"\nobj key', '123'],
     ["list indexing", 'arr = [10,20]\narr 0', '10'],

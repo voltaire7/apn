@@ -23,10 +23,10 @@ The few primitives these are written in are [the core](core.md).
 
 ```apn
 Bool = True | False
-# A Bool applied to two values is one of them, as any constructed value takes
-# one function per constructor: True a b is a, False a b is b. So c ? a : b
-# is truthy c a b, and not swaps the two.
-not x = truthy x False True
+# A Bool given a record with a value per constructor is its own, as any
+# constructed value is: True [True = a, False = b] is a. So c ? a : b is
+# truthy c [True = a, False = b], and not swaps the two.
+not x = truthy x [True = False, False = True]
 ```
 
 `True` and `False` are spelled as keywords; they are these two constructors. A

@@ -471,7 +471,7 @@ print (SingleBar 7)
 `, ["42", "0", "SingleBar 7"]);
 
 
-failure("a backticked name is a name, not infix", "1 `add` 2", "cannot apply a number");
+failure("a name is written without backticks", "1 `add` 2", "write it without backticks");
 failure("an unterminated backticked name is rejected", "1 `add", "ends on its line");
 example("ordinary named calls replace backtick infix", "add a b = a + b\nprint (add 1 2)", ["3"]);
 example("operator precedence and associativity", `
@@ -630,7 +630,7 @@ example("literal pattern bindings", `
 "x" = "x"
 [a,1] = [5,1]
 print a`, ["5"]);
-for (const source of ["1 = 2", "[a,1] = [5,2]", 'std <- import "std"; [..] = std.option\nNone = Some 1']) {
+for (const source of ["1 = 2", "[a,1] = [5,2]", 'std <- import "std"; [..] = std.option\nSome 2 = Some 1']) {
     failure(`a binding that does not match: ${source}`, source, "binding pattern did not match its value");
 }
 

@@ -1608,7 +1608,7 @@ Deno.test("a shadowed built-in type is not the program's type", () => {
 
 // A binding whose pattern its known value can never match is a static error,
 // as a call no clause matches is.
-for (const source of ["1 = 2", "[a,1] = [5,2]", 'std <- import "std"; [..] = std.option\nNone = Some 1', '"x" = "y"']) {
+for (const source of ["1 = 2", "[a,1] = [5,2]", 'std <- import "std"; [..] = std.option\nSome x = None', '"x" = "y"']) {
     Deno.test(`a binding that can never match is rejected statically: ${JSON.stringify(source)}`, () => rejected(session(), source));
 }
 for (const source of ["1 = 1", "[a,1] = [5,1]", "f x = { 1 = x; x }"]) {

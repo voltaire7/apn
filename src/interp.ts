@@ -736,9 +736,10 @@ export class Interpreter {
 
     evalDef(name: string, clauses: DefClause[]): Value {
         if (/^[A-Z]/.test(name)) {
-            // An existing constructor destructures (Some x = Some 1); each
-            // clause is a binding of its own.
-            if (this.isConstructorName(name)) {
+            // An existing constructor given fields destructures (Some x =
+            // Some 1), each clause a binding of its own; a bare name, as
+            // any name, is defined (Some = f).
+            if (this.isConstructorName(name) && clauses[0].params.length) {
                 let last: Value = { kind: "list", v: [] };
                 for (const clause of clauses) last = this.evalPatBinding({ pattern: constructorPattern(name, clause.params, this.binding(name).kind === "cons"), value: clause.body });
                 return last;
@@ -1839,9 +1840,9 @@ export class Interpreter {
                     }
                     case "app": {
                         if (!shape) { shape = this.nameShapeAt(e); shapeScope = this.env; }
-                        // A Bool applied to two values, with the prelude's get and
-                        // Bool, is the match on it its clauses make.
-                        const selection = e.f.t === "app" ? boolSelection(e) : undefined;
+                        // A Bool given [True = a, False = b], with the prelude's get
+                        // and Bool, is the match on it they make.
+                        const selection = boolSelection(e);
                         if (selection && this.preludeSelection(selection)) { next = this.coreMatch(selection); break; }
                         // The builtin match with written alternatives runs here,
                         // its chosen body in place of the match.
@@ -2929,16 +2930,14 @@ export class Interpreter {
     // The builtin get: indexing a list (by position, a list or record of
     // positions, or an association key), a record (by key or position; given
     // fields, a copy with them) or a HashMap.
-    // A constructed value is the function taking one handler for each
-    // constructor of its type, in the order they are declared, which calls
-    // its own with its fields (as Box x = _ is Box = x -> k -> k x):
-    // Some 1 (y -> y) 0 is 1, None (y -> y) 0 is 0. A Bool is one, of
-    // Bool = True | False: True a b is a, False a b is b.
-    private construction(v: Value): { index: number; count: number; fields: Value[] } | undefined {
-        if (v.kind === "bool") return { index: v.v ? 0 : 1, count: 2, fields: [] };
+    // A constructed value is the function of a record of functions by
+    // constructor, which calls its own constructor's with its fields (Box x =
+    // _ is Box x = h -> h.Box x): Some 1 [Some = y -> y, None = 0] is 1. A Bool
+    // is one, of Bool = True | False: True [True = a, False = b] is a.
+    private construction(v: Value): { name: string; fields: Value[] } | undefined {
+        if (v.kind === "bool") return { name: v.v ? "True" : "False", fields: [] };
         if (v.kind !== "variant" || !v.family?.fields?.has(v.tag)) return undefined;
-        const tags = [...v.family.fields.keys()];
-        return { index: tags.indexOf(v.tag), count: tags.length, fields: v.v };
+        return { name: v.tag, fields: v.v };
     }
     // Whether a clause of get, as a program extends it, names v's constructor first.
     private namesConstructor(get: Value, v: Value): boolean {
@@ -2946,13 +2945,13 @@ export class Interpreter {
         return get.clauses.some(({ params: [p] }) => v.kind === "bool" ? p?.p === "bool" && p.v === v.v
             : p?.p === "constr" && !p.typed && v.kind === "variant" && p.tag === v.tag);
     }
-    // v given its first handler: given the rest, its own one applied to its fields.
-    private cases(v: Value, made: { index: number; count: number; fields: Value[] }, first: Value): Value {
-        const chosen = (handlers: Value[]) => made.fields.reduce((f: Value, field) => this.apply(f, field), handlers[made.index]);
-        if (made.count === 1) return chosen([first]);
-        // (It shows as v given them: True 1.)
-        const shown = this.renderString(v);
-        return { kind: "native", name: /\s/.test(shown) ? `(${shown})` : shown, arity: made.count, applied: [first], invoke: chosen };
+    // v given a record of functions: its constructor's, applied to its fields.
+    private cases(v: Value, made: { name: string; fields: Value[] }, handlers: Value): Value {
+        const record = this.demand(handlers);
+        if (record.kind !== "record") throw new APNError("runtime", `${this.renderString(v)} takes a record of functions by constructor, not ${this.renderString(record)}`, { hint: `write [${made.name} = ...] with a function for each constructor` });
+        const own = record.v.find(([key]) => key === made.name)?.[1];
+        if (own === undefined) throw new APNError("runtime", `${this.renderString(v)} finds no function for ${made.name}`, { hint: `add ${made.name} = ... to the record` });
+        return made.fields.reduce((f: Value, field) => this.apply(f, field), own);
     }
     builtinGet(f: Value, arg: Value): Value {
         if (isNumeric(f)) throw new APNError("runtime", "cannot apply a number", {
@@ -3342,7 +3341,7 @@ export class Interpreter {
             // Some v = m takes a value apart, as a pattern binding does.
             const existing = expr.t === "stmDef" && /^[A-Z]/.test(expr.name) ? this.env.get(expr.name) : undefined;
             const pattern: Pattern | undefined = expr.t === "patDef" ? expr.pattern
-                : existing && (existing.kind === "native" && existing.tag || existing.kind === "variant") && expr.t === "stmDef"
+                : existing && (existing.kind === "native" && existing.tag || existing.kind === "variant") && expr.t === "stmDef" && expr.clauses[0].params.length
                     ? { p: "constr", tag: expr.name, args: expr.clauses[0].params } : undefined;
             if (pattern) this.matchItem(pattern, expr.t === "patDef" ? expr.value : (expr as Extract<Expr, { t: "stmDef" }>).clauses[0].body);
             else this.evalDef((expr as Extract<Expr, { t: "stmDef" }>).name, (expr as Extract<Expr, { t: "stmDef" }>).clauses);

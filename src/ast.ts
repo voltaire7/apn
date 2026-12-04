@@ -730,13 +730,13 @@ export const literals = new WeakMap<Expr[], Expr>();
 // printing and tools, and each part keeps its place in the source.
 const sugar = new WeakMap<Expr, Expr>();
 const placed = <E extends Expr>(x: E, source: Expr): E => { const place = sourceLocations.get(source); if (place) sourceLocations.set(x, place); return x; };
-// c ? a : b is Bool c a b: Bool gives the condition's truthiness, and a Bool
-// applied to two values is one of them.
+// c ? a : b is truthy c [True = a, False = b]: truthy gives the condition's
+// truth, and a Bool given a function (here a value) per constructor is its own.
 export function ternaryExpansion(e: Extract<Expr, { t: "ternary" }>): Expr {
     let core = sugar.get(e);
     if (core) return core;
     const truth = placed({ t: "app", f: { t: "var", name: "truthy" }, a: e.cond }, e.cond);
-    core = placed({ t: "app", f: placed({ t: "app", f: truth, a: e.then }, e), a: e.els }, e);
+    core = placed({ t: "app", f: truth, a: placed({ t: "record", v: [["True", e.then], ["False", e.els]] }, e) }, e);
     sugar.set(e, core);
     return core;
 }
@@ -766,17 +766,17 @@ export function listPatternExpansion(p: Extract<Pattern, { p: "list" }>): Patter
 export type PatternLambda = Extract<Expr, { t: "patternLambda" }>;
 export type CoreMatch = { value: Expr; alternatives: PatternLambda[] };
 const expansions = new WeakMap<Expr, CoreMatch>();
-// A Bool applied to two values (truthy c a b, True a b), which the prelude's
-// clauses for get make a match on it: [True -> a, False -> b]. The caller
-// finds that Bool and get are the prelude's.
+// A Bool given [True = a, False = b] (truthy c [...], True [...]), a match on
+// it: [True -> a, False -> b]. The caller finds that Bool and get are the
+// prelude's.
 export function boolSelection(e: Expr): CoreMatch | undefined {
-    if (e.t !== "app" || e.f.t !== "app") return undefined;
-    const head = e.f.f;
-    if (head.t !== "bool" && !(head.t === "app" && head.f.t === "var" && head.f.name === "truthy")) return undefined;
+    if (e.t !== "app" || e.a.t !== "record" || e.a.v.length !== 2) return undefined;
+    const head = e.f, given = new Map(e.a.v), yes = given.get("True"), no = given.get("False");
+    if (!yes || !no || head.t !== "bool" && !(head.t === "app" && head.f.t === "var" && head.f.name === "truthy")) return undefined;
     let core = expansions.get(e);
     if (core) return core;
     const branch = (v: boolean, body: Expr): PatternLambda => placed({ t: "patternLambda", params: [{ p: "bool", v }], body }, body);
-    core = { value: head, alternatives: [branch(true, e.f.a), branch(false, e.a)] };
+    core = { value: head, alternatives: [branch(true, yes), branch(false, no)] };
     expansions.set(e, core);
     return core;
 }

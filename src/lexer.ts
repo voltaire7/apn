@@ -239,7 +239,10 @@ export function lex(src: string): Token[] {
             const end = src.indexOf("`", pos + 1);
             if (end < 0 || src.slice(pos + 1, end).includes("\n")) throw new APNError("lex", "a backticked name ends on its line with '`'", { pos: start });
             if (end === pos + 1) throw new APNError("lex", "a backticked name is not empty", { pos: start });
-            toks.push({ k: "ident", v: src.slice(pos + 1, end), pos: start, quoted: true });
+            const text = src.slice(pos + 1, end);
+            // (Backticks spell what no name can: a name is written bare.)
+            if (/^[A-Za-z_][A-Za-z0-9_']*$/.test(text) && !KEYWORDS.has(text)) throw new APNError("lex", `\`${text}\` is a name: write it without backticks`, { pos: start, hint: `write ${text}` });
+            toks.push({ k: "ident", v: text, pos: start, quoted: true });
             pos = end + 1;
             continue;
         }
@@ -252,6 +255,14 @@ export function lex(src: string): Token[] {
         toks.push({ k: "dedent", pos: src.length });
     }
     toks.push({ k: "eof", pos: src.length });
+    // True or False starting a statement or an item, before =, is the name it
+    // defines, as any capitalized name there is (Bool's constructors are
+    // names: [True = a, False = b]); in a pattern (f True = 1) it is the value.
+    toks.forEach((t, n) => {
+        const before = toks[n - 1], after = toks[n + 1];
+        const starts = !before || ["newline", "indent", "dedent"].includes(before.k) || before.k === "sym" && ["[", ",", "{", ";"].includes(before.v);
+        if (t.k === "kw" && (t.v === "True" || t.v === "False") && starts && after?.k === "sym" && after.v === "=") toks[n] = { k: "ident", v: t.v, pos: t.pos };
+    });
     return toks;
 }
 

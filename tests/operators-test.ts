@@ -89,7 +89,7 @@ for (const [source, message, kind] of [
     ["print (1 <%%> 2)", "unbound operator '<%%>'", "type"],
     ["print (1+-2)", "unbound operator '+-'", "type"],
     ["print (get (x -> x) 1)", "get takes a value, not a function", "type"],
-    ["Grid (cells : List Int) = _\nprint (Grid [1] 0)", "cannot use Int where List Int -> a is required", "type"],
+    ["Grid (cells : List Int) = _\nprint (Grid [1] 0)", "takes a record of functions by constructor", "type"],
 ] as const) Deno.test(`operators reject: ${source}`, () => fails(source, message, kind));
 
 // An operator written infix, as (op) or as its intrinsic is checked the same

@@ -43,17 +43,18 @@ for (const [form, lambdas, expected] of [
         '[fix] <- import "std/combinator"\n[even,odd] = fix (r -> [\n' +
         "    even = n -> n == 0 ? True : r.odd (n - 1)\n    odd = n -> n == 0 ? False : r.even (n - 1)\n])\n[even 4, odd 4]",
         "[True,False]"],
-    // Data: a constructed value applied to one function per constructor.
-    ["Box x = _\nunbox (Box x) = x\nunbox (Box 5)", "box = x -> k -> k x\nunbox b = b (x -> x)\nunbox (box 5)", "5"],
-    ["Box x = _\nBox 5 (x -> x + 1)", "box = x -> k -> k x\nbox 5 (x -> x + 1)", "6"],
-    [option + "o = Some 2\no ~ [Some y -> y + 1, None -> 0]", option + "o = Some 2\no (y -> y + 1) 0", "3"],
-    [option + "o : Option Int = None\no ~ [Some y -> y + 1, None -> 0]", option + "o : Option Int = None\no (y -> y + 1) 0", "0"],
-    [option + "[Some 2 (y -> y + 1) 0, None (y -> y + 1) 0]",
-        "some = x -> s -> n -> s x\nnone = s -> n -> n\n[some 2 (y -> y + 1) 0, none (y -> y + 1) 0]", "[3,0]"],
-    ["Pair a b = _\nPair 1 2 (a -> b -> a + b)", "pair = a -> b -> k -> k a b\npair 1 2 (a -> b -> a + b)", "3"],
-    [option + "Ok 20 (x -> x) (e -> 0)", "ok = x -> o -> e -> o x\nok 20 (x -> x) (e -> 0)", "20"],
-    ["[True 1 2, False 1 2]", "t = a -> b -> a\nf = a -> b -> b\n[t 1 2, f 1 2]", "[1,2]"],
-    ["1 < 2 ? 1 : 2", "truthy (1 < 2) 1 2", "1"],
+    // Data: a constructed value applied to a record of functions by
+    // constructor, its code naming its own (Box x = _ is h -> h.Box x).
+    ["Box x = _\nunbox (Box x) = x\nunbox (Box 5)", "box = x -> h -> h.Box x\nunbox b = b [Box = x -> x]\nunbox (box 5)", "5"],
+    ["Box x = _\nBox 5 [Box = x -> x + 1]", "box = x -> h -> h.Box x\nbox 5 [Box = x -> x + 1]", "6"],
+    [option + "o = Some 2\no ~ [Some y -> y + 1, None -> 0]", option + "o = Some 2\no [Some = y -> y + 1, None = 0]", "3"],
+    [option + "o : Option Int = None\no ~ [Some y -> y + 1, None -> 0]", option + "o : Option Int = None\no [Some = y -> y + 1, None = 0]", "0"],
+    [option + "h = [Some = y -> y + 1, None = 0]\n[Some 2 h, None h]",
+        "some = x -> h -> h.Some x\nnone = h -> h.None\nh = [Some = y -> y + 1, None = 0]\n[some 2 h, none h]", "[3,0]"],
+    ["Pair a b = _\nPair 1 2 [Pair = a -> b -> a + b]", "pair = a -> b -> h -> h.Pair a b\npair 1 2 [Pair = a -> b -> a + b]", "3"],
+    [option + "Ok 20 [Ok = x -> x, Err = e -> 0]", "ok = x -> h -> h.Ok x\nok 20 [Ok = x -> x, Err = e -> 0]", "20"],
+    ["h = [True = 1, False = 2]\n[True h, False h]", 'h = [True = 1, False = 2]\n[h "True", h "False"]', "[1,2]"],
+    ["1 < 2 ? 1 : 2", "truthy (1 < 2) [True = 1, False = 2]", "1"],
     // Forcing is a match on the views that take every value.
     ['intrinsics.seq 5 "ok"', 'seq a b = a ~ [Lambda _ _ -> b, _ -> b]\nseq 5 "ok"', '"ok"'],
     // x -> x is S K K.
@@ -70,11 +71,10 @@ for (const [form, lambdas, expected] of [
 // The rule ranks as the clause get (C fields) h: a clause of get naming the
 // constructor takes it, one taking any value does not.
 for (const [source, expected] of [
-    ['get x k = "http"\n[True 1 2, 1 < 2 ? "y" : "n"]', '[1, "y"]'],
-    [option + 'get x k = "http"\nSome 1 (y -> y) 0', "1"],
-    ['get (b : Bool) k = "mine"\nTrue 1 2', "1"],
-    ['get True a = _ -> "own"\n[True 1 2, False 1 2]', '["own", 2]'],
-    ["True 1", "True 1"],
+    ['get x k = "http"\n[True [True = 1, False = 2], 1 < 2 ? "y" : "n"]', '[1, "y"]'],
+    [option + 'get x k = "http"\nSome 1 [Some = y -> y, None = 0]', "1"],
+    ['get (b : Bool) k = "mine"\nTrue [True = 1, False = 2]', "1"],
+    ['get True h = "own"\nh = [True = 1, False = 2]\n[True h, False h]', '["own", 2]'],
 ] as const) {
     Deno.test(`a program's get: ${source.replaceAll("\n", "; ")}`, () => {
         for (const checked of [true, false]) {
@@ -96,7 +96,7 @@ for (const value of ["(x : Int) -> x + 1", "x -> x", "x, y -> x", "(+)", "5"]) {
 }
 
 // A handler of the wrong type is an error, as the match it translates is.
-for (const source of [option + 'Some 1 (y -> y ++ "a") 0', "Grid (cells : List Int) = _\nGrid [1] 0"]) {
+for (const source of [option + 'Some 1 [Some = y -> y ++ "a", None = 0]', "Grid (cells : List Int) = _\nGrid [1] 0", "True 1"]) {
     Deno.test(`lambdas reject: ${source.replaceAll("\n", "; ")}`, () => {
         const got = result(source, true);
         if (!got.startsWith("error: ")) throw new Error(got);

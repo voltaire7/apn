@@ -140,6 +140,18 @@ it on `PATH` before `./apn` or `deno test`.
 
 ### Next: data is lambdas (decided; to discuss more before building)
 
+Built so far: the record form of 1 and 4. A constructed value, a Bool too,
+applied to a record of functions by constructor gives its own's applied to
+its fields (`Interpreter.cases`, `construction`; the checker's
+`handlersType`, the union of what each gives); `c ? a : b` is
+`truthy c [True = a, False = b]` (`ternaryExpansion`, `boolSelection`). For
+that: a bare capitalized name on the left of `=` always defines it, never a
+pattern (`evalDef`, the checker's `defineClauses`), `True`/`False` there being
+names (the lexer's last pass), and a backticked name that is a name is an
+error. Left: patterns as application (2, deleting `tag`/`untag`), numbers as
+`Z | S` data (3), what becomes of `view` (`Lambda` is one), and whether a
+hand-written `h -> h.Circle 1` may be `==` to `Circle 1`.
+
 Decided by the user: data is functions (the Scott encoding), so `tag`, `untag`
 and `view` go, and features come from syntax over `->`. What stays primitive:
 `->` (binding a name in code's scope), reading a function's code (`Lambda`'s

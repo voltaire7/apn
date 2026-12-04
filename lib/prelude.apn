@@ -68,7 +68,7 @@ a & b = intrinsics.intersection [a,b]
 f \ g = x -> f (g x)
 # Prefix - and ! are these functions: -x is negate x, !x is not x.
 negate = intrinsics.negate
-not x = truthy x False True
+not x = truthy x [True = False, False = True]
 # [a..] is enumFrom a, [a,b..] enumFromThen a b, [a..c] enumFromTo a c and
 # [a,b..c] enumFromThenTo a b c: numbers count, and a type repeats, [Int..]
 # being [Int,Int,Int..], a list that is its own tail. ([] is no bound.)

@@ -170,9 +170,11 @@ parentheses around a pattern follow the rule above: `f (Some x)`,
 an item (`xs (i) = v`).
 
 `Name args = value` defines `Name`, unless `Name` is a constructor where it
-runs, which makes it a pattern binding: `Some v = Some 5` binds `v`,
-`Cons x xs = [1,2]` binds `x` and `xs`, and `Int x = x + 1` defines a
-function `Int` (a built-in type's name is a name like any other).
+runs and is given its fields, which makes it a pattern binding: `Some v = Some
+5` binds `v`, `Cons x xs = [1,2]` binds `x` and `xs`, and `Int x = x + 1`
+defines a function `Int` (a built-in type's name is a name like any other). A
+bare name on the left, `Name = value`, always defines it, a constructor's
+name, `True` and `False` too (in a record, the field: `[Some = f, True = 1]`).
 
 Lists print the same way: `print [1,2,[3]]` shows `[1,2,[3]]` and records show
 `[x = 1, y = 2]`. A list prints its items once its `,` is decided: when an item
@@ -247,11 +249,12 @@ giving its first item's type. A clause may have a guard (`f n | n > 0 =
 n`, see [pattern functions](pattern-functions.md)).
 
 There is no `if`/`then`/`else`; use the ternary `cond ? a : b`, which is
-`truthy cond a b` as if written in its place: the condition's
-[truth](#empty-results-and-truthiness) is a Bool, which applied to the two
-branches is one of them, as a constructed value is (`Bool = True | False`,
-[variants](#patterns-variants-and-scope)); a clause for `get` a program adds
-that names `True` or `False` is what a ternary there uses. Only the
+`truthy cond [True = a, False = b]` as if written in its place: the
+condition's [truth](#empty-results-and-truthiness) is a Bool, which given a
+record with a value per constructor is its own, as a constructed value is
+(`Bool = True | False`, [variants](#patterns-variants-and-scope)); a clause
+for `get` a program adds that names `True` or `False` is what a ternary there
+uses. A record's fields are lazy, so only the
 selected branch runs, and the branches may differ in type (`x ? "yes" : False`;
 see [choices](gradual-and-dependent-types.md), as for `match` and clauses).
 The ternary's `:` is not cons (`::`), so a branch may
@@ -564,7 +567,7 @@ written. `tests/sugar-test.ts` holds each form beside its expansion.
 | `-x`, `!x` | `negate x`, `not x` |
 | `[a, b]` (a value or a pattern) | `a :: b :: []` |
 | `[a..]`, `[a,b..]`, `[a..c]`, `[a,b..c]` | `enumFrom a`, `enumFromThen a b`, `enumFromTo a c`, `enumFromThenTo a b c` |
-| `c ? a : b` | `truthy c a b` |
+| `c ? a : b` | `truthy c [True = a, False = b]` |
 | `v.x` | `get v "x"` |
 | `xs i = v`, `v.x = y` | `xs = with xs i v`, `v = with v "x" y` |
 | `f x = e` | `f = x -> e` |
@@ -776,8 +779,9 @@ association list. It prints as a record. `to Record` makes one from an
 association list with String keys, a repeated key keeping its first place
 and last value as in code: `to Record [["x", 1], ["y", 2]]` is `[x = 1, y = 2]`.
 
-A field's name is its key: a name, or any text in backticks, which printing
-writes when the key is not a name. A string names a field too:
+A field's name is its key: a name, or any other text in backticks, which
+printing writes when the key is not a name (a name in backticks is an error:
+write it bare). A string names a field too:
 
 ```apn
 obj = [field = 123, `my value` = 1]
@@ -1327,20 +1331,25 @@ MyBox = view Box (untag Box)    # MyBox x matches Box 5, as Box x does
 A nullary constructor (`None = _`) is the value it tags, which no view of
 itself can build; `untag None None` is `[]`.
 
-A constructed value applied to a function is taken apart by functions: it
-takes one function per constructor of its type, in the order they are
-declared, and gives its own constructor's applied to its fields (as in the
-[lambda calculus](lambda.md#data)). It is `get`'s meaning for such a value,
+A constructed value applied to a record of functions by constructor is
+taken apart by them: it gives its own constructor's function applied to its
+fields (`Box x = _` is `h -> h.Box x`, as in the
+[lambda calculus](lambda.md#data)), and a record with none for it is an
+error. Its code names its constructor, so `Box 1` and `Wrapper 1` (for
+`Wrapper x = _`) differ though they hold the same. It is `get`'s meaning for such a value,
 ranked as the clause `get (C fields) h` would be: a clause a program adds that
 names the constructor (`get (Some x) h = ...`) comes first, and one that takes
 any value (`get x k = ...`, `get (b : Bool) k = ...`) does not take it:
 
 ```apn
-Some 123 (y -> y) 0             # 123
-None (y -> y) 0                 # 0
+Some 123 [Some = y -> y, None = 0]  # 123
+None [Some = y -> y, None = 0]      # 0
 Pair a b = _
-Pair 1 2 (a -> b -> a + b)      # 3
-``` The checker types a view over
+Pair 1 2 [Pair = a -> b -> a + b]   # 3
+True [True = 1, False = 2]          # 1
+```
+
+The checker types a view over
 `untag C` as `C`'s pattern, and one tagging and untagging itself as the
 constructor it spells.
 

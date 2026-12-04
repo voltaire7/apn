@@ -102,7 +102,7 @@ for (const [source, error] of [
     ['xs = [Int]\nxs 1 = 1', 'out of range'],
     ['Option a = Some a | None\n(Some (.2 : Float) : Option Int)', 'lossy conversion'],
     ['Option a = Some a | None\n(Some "hi" : Option Int)', 'expects a number'],
-    ['Option a = Some a | None\nNone = Some 1', 'pattern'],
+    ['Option a = Some a | None\nSome 2 = Some 1', 'pattern'],
     ['Option a = Some a | None\nSome a = | Replacement a', 'cannot redeclare value constructor'],
     ['Bad a a = One a | Two a', 'distinct lowercase'],
     ['Bad = | Int', 'built-in type'],
