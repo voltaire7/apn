@@ -263,10 +263,10 @@ Each changes meaning somewhere, so each needs the user's yes before code.
 
 | Rule today | Could become | Note |
 | --- | --- | --- |
-| Applying a list, string or record indexes it (`xs 0`, `r "x"`); applying data is Scott elimination | one of them | lists are `Cons`/`Nil` data, so Scott would make `xs c n` the match; indexing is the convenient one. The user's call |
+| Applying a list, string or record indexes it (`xs 0`, `r "x"`); applying data is Scott elimination | one of them | decided by the user: keep both. A list given an index indexes; given a record of handlers it is taken apart |
 | Typed patterns decide by the type the checker inferred (`(xs : List Int)` matches `[1,2.5]`), and clauses with equivalent patterns and different result types overload on the result | the checker picks the clause and passes it explicitly (as Haskell's type classes do) | the run stops depending on inference; large |
-| `x : T` is membership, plus a declared conversion (`to` clauses) | membership only, conversions by name | changes `(1 : Float)` and the fixed-width types; ask |
-| `Mutable` and `Pointer` take values where other types take types (`CONSTRUCTING_TYPES`) | constructors of their own | small |
+| `x : T` is membership, plus a declared conversion (`to` clauses) | membership only, conversions by name | decided by the user: keep the conversion (`x : Float = 1`, `v : Vector3 = []`, `(5 : Int32)` stay) |
+| `Mutable` and `Pointer` take values where other types take types (`CONSTRUCTING_TYPES`) | constructors of their own | settled: each is a type declared alone, as `Box x = _` is (`docs/intrinsics.md`) |
 | Record access and update are parser nodes, not `{ [..] = v; e }` | the expansion | needs names known before the run (see core.md, Records) |
 | The interpreter and the checker each implement every surface form | one core both read | step 5 |
 
