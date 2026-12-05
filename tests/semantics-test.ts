@@ -807,8 +807,12 @@ print [typeOf shape, typeOf parts]`, ["[Vect,Int]", "[Vect,3,Float]", "one", "[[
 // everything a file does, its types declared for it alone.
 // A block is do of its statements: a binding last is its value, its field.
 example("a block ending in a binding yields its field, as do does",
-    "print [{ y = 1 }, do [y = 1], { a = 2; b = a * 3 }]\nx <- { y <- return 5 }\nprint x\nprint [{ [a,b] = [1,2] }, do [[a,b] = [1,2]], { _ = 5 }, [_ = 5, 3]]",
-    ['[["y", 1], ["y", 1], ["b", 6]]', "5", '[[["a", 1], ["b", 2]], [["a", 1], ["b", 2]], [], [3]]']);
+    "print [{ y = 1 }, do [y = 1], { a = 2; b = a * 3 }]\nprint [{ [a,b] = [1,2] }, do [[a,b] = [1,2]], { _ = 5 }, [_ = 5, 3]]",
+    ['[["y", 1], ["y", 1], ["b", 6]]', '[[["a", 1], ["b", 2]], [["a", 1], ["b", 2]], [], [3]]']);
+// As Haskell's do: a block ends in what it gives, so { x <- m } is written m,
+// and an action's block ends in an action (return [] yields the unit).
+failure("a block may not end in a <- binding", "x <- { y <- return 5 }", "write m, not x <- m");
+failure("an IO block ends in an action, not the unit", "a = { print 1; [] }\nx <- a", "must be an action");
 failure("an IO block ending in a binding ends in no action",
     "a = {\n    print 1\n    y = 5\n}\nx <- a", "must be an action");
 example("a file may end in a binding after its actions",

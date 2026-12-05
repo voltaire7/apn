@@ -1339,9 +1339,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // m >>= f: f's result is a container of the same kind; m >> k is k.
         const next = op === "then" ? other : application(other, { type: value }, at);
         const shape = rebuild(container, variable());
-        // [], the unit (what print yields), ends an action: print 1 >> [].
-        const r = resolve(next);
-        if (isIO(container) && r.k === "list" && (r.items?.length === 0 || !!r.length && !r.length.terms.size && r.length.constant === 0n)) return io(r);
         const wrong = otherMonad(container, next);
         if (wrong) return wrong;
         if (container.k === "list") { unify(list((shape as Extract<Ty, { k: "list" }>).element), next); return list(monadHeld(next) ?? variable()); }

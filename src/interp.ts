@@ -4002,8 +4002,6 @@ export class Interpreter {
     private inMonad(v: Value, target: Value): Value {
         const made = this.realize(v, target), monad = this.monadTypeOf(this.force(made));
         if (monad && this.headOf(monad) === this.headOf(target)) return made;
-        // [], the unit (what print yields), ends an action: print 1 >> [].
-        if (this.headOf(target) === "IO" && this.isList(made) && this.cell(made) === null) return made;
         const head = this.headOf(target) ?? "monad";
         throw new APNError("runtime", `the last statement of a do-block, or what '>>=' is given, must be ${head === "IO" ? "an action" : withArticle(head) + " value"}, not ${this.typeText(made)}`, {
             hint: head === "IO" ? "end the chain or block with an action, such as `return x`" : `give ${withArticle(head)} value, such as \`return x\``,

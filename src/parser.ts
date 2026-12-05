@@ -1244,6 +1244,9 @@ class Parser {
                                 this.statementIndent = outerIndent;
                                 this.next();
                                 this.applyDeclarations(stmts);
+                                // As Haskell's do: { x <- m } would be m, so it is written m.
+                                const last = stmts[stmts.length - 1];
+                                if (last?.t === "patDef" && last.eager) throw new Error("Parser: the last statement of a do-block must be an expression: write m, not x <- m");
                                 const block: Expr = { t: "block", stmts, style: close === ")" ? "(" : "{" };
                                 // An ascription's parentheses are its own syntax: (e : T) is e : T.
                                 if (ascribing) { this.unnecessary.set(open, false); this.ascriptionGroups.set(stmts[0], open); return stmts[0] as Expr; }
