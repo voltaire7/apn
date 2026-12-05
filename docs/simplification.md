@@ -51,28 +51,23 @@ innermost expression of the program running it ([errors](errors.md)), which
 gives `fail "x"` a place it lacked. Changes: the messages, in the showcase and
 the tests that print them.
 
-## 4. Clauses are tried in an order the patterns alone decide
+## 4. Clause order: kept as it is (decided)
 
-Now: each call ranks the clauses by scoring every pattern against its
-argument (a literal 1, a constructor's pattern 1, 0 or -1000 by whether it
-would convert the value, a type's bare name by the type given), then by the
-most specific first. The order depends on the value, so it cannot be written
-as a tree, and both the run and the checker carry the scoring.
+The rule: each call tries first the clause that takes its value as it is,
+then one that converts it (a typed pattern converts: `(x : Int8)` takes 5,
+`(x : Pos)` a plain 3, `Percent (x : Float)` 150), then by the most specific
+pattern. The order depends on the value, so the tree runner reads it as a host
+leaf.
 
-Becomes: the most specific clause first, judged on the patterns (one clause
-before another when every argument the first takes, the second takes too:
-`clausePlaces`, which exists), then as written. The value never reorders
-them. Deletes `patternScore` and its helpers (`bareType`, `closedType` as a
-rank), the per-call ranking in `choose`, `coreMatch` and the partial-call
-paths, and the checker's ranking by argument.
-
-Changes: a clause that takes its value by converting it is no longer moved
-last. `idKind (_ : AccountId) = "account"; idKind (_ : Int) = "int"` gives
-`idKind 1` as `"account"`: `(p : T)` matches what `1 : T` makes (step 5 of
-[one core](one-core.md)), `1 : AccountId` is an `AccountId`, and that clause
-is the more specific. Every test whose result changes is listed in the commit
-and judged; a change that reads wrong is a reason to stop and ask, not to
-keep a ranking by value.
+Both fixed orders were built and measured. Converting with the most specific
+first changed 23 tests to read wrong (`f 3` taking `Small` over `Int`,
+`1 ~ [(x : Float) -> .., (x : Int) -> ..]` taking `Float`); a catch-all then
+beat a converting typed clause (48). Typed patterns that never convert gave
+the dispatch wanted, but broke conversion where no clause competes (89):
+`Percent 150` for a `Float` field, typed bindings
+(`[(a : UInt8), b] = [3, 3]`), the library's `take` and `drop` on `UInt`, and
+`Char` from `Int`. The user chose to keep the ranking by value: it is the one
+rule that gives every one of those its meaning.
 
 ## 5. The run needs the checker only for what types alone decide
 
@@ -83,7 +78,7 @@ places: a typed pattern chooses by the argument's inferred type
 returns is named a `String`.
 
 Becomes: a typed pattern tests the value, as `v : T` does, never its inferred
-type; with step 4 its clause's place is the pattern's. The other two are what
+type. The other two are what
 Haskell's types alone decide (a `return` has no value to ask), so they stay,
 read through one function (`elaboration`, which the tree runner already
 uses) instead of three lookups. Changes: about 19 tests where a static type
@@ -94,19 +89,17 @@ types table.
 ## 6. Every function runs as a tree
 
 Now (the tree runner, `apn --sk`): a block and a record of definitions run
-as closures; the clauses' order is a host leaf, since it depends on the
-value; a guard's quoted message differs, so the showcase is left out of the
-comparison.
+as closures.
 
 Becomes: a block is lambdas (`{ x = e; rest }` is `(x -> rest) e`, a
 definition that uses itself `fix`, names that use each other one `fix` over
 the record of them), as [lambda calculus](lambda.md) already writes it, so
-records (step 2) are too; the order is the tree (step 4); the showcase is in
-the comparison (step 3). The checker keeps typing a block as a scope, which
+records (step 2) are too; the showcase is in the comparison (step 3). The
+clauses' order stays a host leaf (step 4). The checker keeps typing a block as a scope, which
 generalizes its definitions as `let` does: only the trees read the lambdas.
 
 ## Order
 
-1, then 2 (records rest on blocks), 3, 4, 5 (it rests on 4), and 6 last, as
-it rests on all. Steps 3, 4 and 5 change what programs mean; their commits
-list every changed result.
+1, then 2 (records rest on blocks), 3, 4 (kept as it is), 5, and 6 last, as
+it rests on all. Steps 3 and 5 change what programs mean; their commits list
+every changed result.
