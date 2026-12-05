@@ -20,23 +20,19 @@ Becomes: `[..] = r` is `x = r.x` for each field `x`: a definition, as the
 same name written there would be. Nothing that ran before changes; programs
 the checker refused are accepted.
 
-## 2. A record is a block's bindings
+## 2. A record is a block's bindings (done)
 
-Now: two scoping rules. A written record of definitions sees all its fields
-(`[f n = g n, g n = n + 1]`) and the plain record its expansions make sees
-only the fields before each. A field named like a constructor does not shadow
-it while another capitalized name does: `[True = 5, b = True]` keeps
-`b = True`, `[A = 5, B = A]` gives `B = 5`.
+Now: a written record already runs as a block's bindings
+(`[f n = g n, g n = n + 1]`, `[Box = 5, b = Box]` gives `b = 5` as
+`{ Box = 5; b = Box }` does; `True` in `[True = 5, b = True]` is a literal, not
+a name, in a block too). The records the language's own expansions make
+(`c ? a : b`'s handlers, selections, updates) were lambdas binding each field
+for those after it, a second rule no expansion wants: their values never name
+their own fields, and `c ? d : True` saw a field `True`.
 
-Becomes: a record's fields are a block's statements and its value the record
-of the names they bind: `[x = 1, y = x + 1]` is
-`{ x = 1; y = x + 1; intrinsics.record [["x",x],["y",y]] }`, a spread
-`[..] = r` the same statement in the block. A field is a name defined in the
-block like any other, so `[True = 5, b = True]` gives `b = 5`, as
-`{ True = 5; b = True }` does. A record of slots (`[x : Float]`, a template)
-stays its own. Deletes the run's record case and `recordBlock` beside the
-block's rules, and the checker's two record branches. `c ? a : b` keeps its
-record of pairs, which binds nothing.
+Becomes: a record an expansion makes is `intrinsics.record` given its pairs,
+binding nothing; a written record is a block's bindings. Deletes the nested
+lambdas and the second way `c ? a : b`'s handlers were read.
 
 ## 3. A function sees values, not how they were written
 

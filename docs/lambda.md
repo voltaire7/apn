@@ -85,11 +85,10 @@ True [True = 1, False = 2]          # 1
 A list is `Cons` and `Nil`, so in lambdas `x :: xs` is `h -> h.Cons x xs`
 and `[]` is `h -> h.Nil`: `[1,2] [Cons = x -> xs -> x, Nil = 0]` is `1`. A
 record is made from the list of its (key, value) pairs (`intrinsics.record
-[["x", 1]]`), and `r.x` is a lookup in it; fields that see those before them are
-lambdas around that: `[x = 1, y = x + 1]` is `(x -> (y -> intrinsics.record
-[["x",x],["y",y]]) (x + 1)) 1`. A number is stored as a bigint, not as
-`Succ (Succ Zero)`, but it is that data: `Zero` is `h -> h.Zero` and `Succ k`
-is `h -> h.Succ k`.
+[["x", 1]]`), and `r.x` is a lookup in it; a written record is a block's
+bindings and that record of the names they bind. A number is stored as a
+bigint, not as `Succ (Succ Zero)`, but it is that data: `Zero` is
+`h -> h.Zero` and `Succ k` is `h -> h.Succ k`.
 
 ```apn
 5 [Zero = 0, Succ = k -> k]            # 4
