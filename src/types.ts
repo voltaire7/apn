@@ -115,8 +115,7 @@ export type PendingStep =
     | { op: "return" | "throw"; value: Value }
     // A call of overloads that differ only in result type: the context chooses.
     | { op: "call"; fn: Extract<Value, { kind: "clauseFn" }>; args: Value[]; choices: DefClause[] }
-    | { op: "bind"; m: Value; f: Value }
-    | { op: "do"; block: Expr; env: Env; start: number; first?: Value };
+    | { op: "bind"; m: Value; f: Value };
 
 // What an IO action continues with: its last step, run by the caller's loop.
 export class IOTail { constructor(public next: Value) {} }

@@ -127,9 +127,8 @@ std <- import "std"
     } : [left,tokens]) : [left,tokens]
     mpArguments stop tokens collected = mpStarts tokens ? {
         [argument] = [mpExpr 10 stop tokens]
-        seq (snd argument) []
         next = mpArguments stop (snd argument) (collected ++ [fst argument])
-        next
+        seq (snd argument) next
     } : [collected,tokens]
     mpOperator minimum stop left tokens = {
         [op] = [mpText tokens]
@@ -223,18 +222,16 @@ std <- import "std"
     } : read
     mpBlock tokens definitions = mpDefinition tokens ? {
         [definition] = [mpReadDefinition tokens]
-        seq (snd definition) []
         next = mpBlock (mpSkip (snd definition)) (prepend (fst definition) definitions)
-        next
+        seq (snd definition) next
     } : {
         [body] = [mpExpr 1 "" tokens]
         [prepend "{}" (reverse (prepend (fst body) definitions)), mpRequire "}" (mpSkip (snd body))]
     }
     mpProgram tokens definitions = mpDefinition tokens ? {
         [definition] = [mpReadDefinition tokens]
-        seq (snd definition) []
         next = mpProgram (mpSkip (snd definition)) (prepend (fst definition) definitions)
-        next
+        seq (snd definition) next
     } : (null tokens ? prepend "{}" (reverse definitions) : {
         [body] = [mpExpr 1 "" tokens]
         null (mpSkip (snd body))

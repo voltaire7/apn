@@ -93,8 +93,8 @@ piped
 piped
 `, ["3", "3", "4", "4"]);
 
-example("a block of bindings and the unit stays a value", `
-twice x = { []; y = x * 2; y }
+example("a block of bindings stays a value", `
+twice x = { y = x * 2; y }
 print (twice 3 + 1)
 `, ["7"]);
 

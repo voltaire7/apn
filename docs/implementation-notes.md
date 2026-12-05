@@ -145,6 +145,12 @@ intentional evaluation change.
   has no place of its own (types recorded by place are the access's), and the
   mark is all the checker reads of it, to infer an unknown value given its key
   as an open record (which `unify` lets a function of keys satisfy).
+- A do-block is `doExpansion`, Haskell's `>>=`/`>>` chain under `return [] >>=
+  _ -> ...`. The run evaluates that body (`return x >>= f` is `f x`): an action
+  becomes one that evaluates the body anew each run (cells read then), any other
+  monad's value is the block's. IO's `bind` references what the action yields,
+  as a top-level `<-` does. A top-level statement is not a block: a file runs
+  its statements as it goes (`runStmt`, `dropped`).
 - Field/pluck assignment is a pattern binding `vec = setFields(vec, entries,
   rhs)` whose value is `updateExpansion`: nested keyed updates (`setItem`, the
   run's `assigned`), the RHS read once under a name no program can write, each

@@ -43,7 +43,8 @@ for (const [name, source, expected] of [
         ["[IO [], IO Int]", "IO String", "IO a"]],
     ["a block with an action statement is an action", 'f n = { print n; return (n * 2) }\ny <- f 3\nprint y', ["3", "6"]],
     ["a block of bindings stays a value", "f n = { m = n + 1; m * 2 }\nprint (f 3 + 1)", ["9"]],
-    ["a discarded unit keeps a block pure", "f n = { []; n * 2 }\nprint (f 3)", ["6"]],
+    // A block is >>= and >>, as Haskell's do: [] >> k is the list monad's nothing.
+    ["a discarded [] is the list monad's nothing", "f n = { []; [n * 2] }\nprint (f 3)", ["[]"]],
     ["a <- binding makes a block an action", "f n = { m <- return (n + 1); return (m * 2) }\ny <- f 3\nprint y", ["8"]],
     ["each run of an action repeats it", 'a = { print "run"; return 1 }\nx <- a\ny <- a\nprint (x + y)', ["run", "run", "2"]],
     ["a stored action reads cells again at each run", 'c = Mutable 0\nxs = [set c (c + 1)]\nhead xs\nhead xs\nprint (c + 0)', ["2"]],
@@ -73,8 +74,8 @@ for (const [name, source, expected] of [
 for (const [source, message, kind] of [
     ["x = print 5\nprint (x + 1)", "bind its result first", "type"],
     ["f n = { print n; return n }\ny = f 1 + 1", "cannot use an action", "type"],
-    ['f = { print "hi"; 42 } : IO Int', "the last statement of a do-block must be an action", "type"],
-    ["x = print 1 >>= v -> 5", "IO", "type"],
+    ['f = { print "hi"; 42 } : IO Int', "the last statement of a do-block, or what '>>=' is given, must be an action", "type"],
+    ["x = print 1 >>= v -> 5", "must be an action, not Int", "type"],
     ["x = (+ 1) <$> 5", "map needs an action", "type"],
     ["x <- 2 + 3", "<- runs an action, not Int", "type"],
     ['sayHello = IO { print "hello" }', "IO is a type, not a function", "type"],

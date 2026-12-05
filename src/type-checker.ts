@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, prefixExpansion, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion, declaration } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, prefixExpansion, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion, declaration, doExpansion } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -1213,6 +1213,16 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         requirements.push(result);
         return resolve(result);
     }
+    // What m >>= f's f gives (a do-block's last statement), when it is known
+    // to be no value of m's monad: its error.
+    function otherMonad(m: Ty, given: Ty): Ty | undefined {
+        const r = resolve(given);
+        if (["var", "operation", "dynamic", "apply", "union"].includes(r.k) || isPending(r) || isExplicit(r)) return undefined;
+        const monadic = isIO(r) || r.k === "list" || r.k === "variant" && !!instanceFor(">>=", [r]);
+        if (monadic && monadKind(r) === monadKind(m)) return undefined;
+        const wanted = isIO(m) ? "an action" : `${withArticle(monadKind(m))} value`;
+        return problem(`the last statement of a do-block, or what '>>=' is given, must be ${wanted}, not ${text(r)}`, undefined, "`return x` is the action yielding `x`");
+    }
     // map, <*>, >>=, >>, =<<, sequence and mapM over an action, a list, or
     // an Option-like variant (mapping its first type parameter).
     function monadicType(op: string, a: Ty, b: Ty): Ty {
@@ -1245,8 +1255,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // when none is known yet); undecided ones (return x) join it.
             const choices = (t: Ty): Ty[] => { const r = resolve(t); return r.k === "union" ? r.choices.flatMap(choices) : [r]; };
             const elements = a.items ? a.items.flatMap(choices) : choices(a.element);
-            const m = elements.find(t => !isPending(t) && t.k !== "var") ?? elements[0];
-            const holding = (inner: Ty): Ty | undefined => isIO(m) || m.k === "var" ? io(inner) : isPending(m) ? pendingTy(inner)
+            // (One not decided yet, a var or a deferred operation, is an action's until it is.)
+            const undecided = (t: Ty) => t.k === "var" || t.k === "operation";
+            const m = elements.find(t => !isPending(t) && !undecided(t)) ?? elements[0];
+            const holding = (inner: Ty): Ty | undefined => isIO(m) || undecided(m) ? io(inner) : isPending(m) ? pendingTy(inner)
                 : m.k === "list" ? list(inner)
                 : m.k === "variant" && instanceFor(">>=", [m]) ? { k: "variant", name: m.name, args: [inner, ...m.args.slice(1)] }
                 : m.k === "apply" ? { k: "apply", head: m.head, args: [inner, ...m.args.slice(1)] } : undefined;
@@ -1291,9 +1303,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (container.k === "variant" && !isIO(container)) {
             const method = op === "map" ? "map" : op === "ap" ? "<*>" : ">>=";
             const k = op === "then" ? fn(variable(), other) : other;
-            const direct = viaInstance(method, op === "map" ? [other, container] : [container, k]);
             // m >>= k and m >> k stay in m's monad (f a -> (a -> f b) -> f b),
             // whatever the instance's own clauses give: every choice k gives.
+            if (op === "bind" || op === "then") {
+                if (!instanceFor(">>=", [container])) return problem(STEP_NOT_MONADIC(text(container)), undefined, "define >>= for it, such as `Some x >>= f = f x`");
+                const wrong = otherMonad(container, op === "then" ? other : application(copy(other), { type: monadHeld(container) ?? variable() }, at));
+                if (wrong) return wrong;
+            }
+            const direct = viaInstance(method, op === "map" ? [other, container] : [container, k]);
             if (direct && (op === "bind" || op === "then")) unify({ k: "variant", name: container.name, args: container.args.map(() => variable()) }, direct);
             if (direct) return direct;
             // The instance takes m but not k: report why, rather than no instance.
@@ -1305,7 +1322,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             return problem(`no ${name} instance for ${text(container)}`, undefined, "define one, such as `map f (Some x) = Some (f x)`");
         }
         const held = (m: Ty): Ty => isIO(m) ? (m as Extract<Ty, { k: "variant" }>).args[0] : m.k === "list" ? m.element
-            : problem(`${name} needs an action, a list or a monadic value, not ${text(m)}`);
+            : problem(op === "bind" || op === "then" ? STEP_NOT_MONADIC(text(m)) : `${name} needs an action, a list or a monadic value, not ${text(m)}`);
         const rebuild = (m: Ty, inner: Ty): Ty => isIO(m) ? io(inner) : m.k === "list" ? list(inner)
             : { k: "variant", name: (m as Extract<Ty, { k: "variant" }>).name, args: [inner, ...(m as Extract<Ty, { k: "variant" }>).args.slice(1)] };
         const value = held(container);
@@ -1322,10 +1339,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // m >>= f: f's result is a container of the same kind; m >> k is k.
         const next = op === "then" ? other : application(other, { type: value }, at);
         const shape = rebuild(container, variable());
-        if (container.k === "list") { unify(list((shape as Extract<Ty, { k: "list" }>).element), next); return list(monadHeld(next) ?? variable()); }
         // [], the unit (what print yields), ends an action: print 1 >> [].
         const r = resolve(next);
         if (isIO(container) && r.k === "list" && (r.items?.length === 0 || !!r.length && !r.length.terms.size && r.length.constant === 0n)) return io(r);
+        const wrong = otherMonad(container, next);
+        if (wrong) return wrong;
+        if (container.k === "list") { unify(list((shape as Extract<Ty, { k: "list" }>).element), next); return list(monadHeld(next) ?? variable()); }
         unify(shape, next);
         return isPending(resolve(next)) ? io(monadHeld(next) ?? variable()) : next;
     }
@@ -4770,6 +4789,26 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // The do-blocks being inferred, innermost last, each with its monad once
     // a statement decides it (IO, a list, or a monadic variant).
     const doBlocks: { monad?: Ty }[] = [];
+    // m >>= (x -> ...), a do-block's x <- m: x is what m holds, known before
+    // the function's body is typed, as a typed call's parameter is.
+    // (A typed parameter, (x : T) <- m, has its own type, converting what it takes.)
+    function giveBound(m: Expr, k: Expr, scope: Scope): void {
+        const p = k.t === "patternLambda" ? k.params[0] : undefined;
+        if (p && (p.p === "schema" || p.p === "constr" && p.typed)) return;
+        // (Read once the lambda is typed, after m: m's own type, not a copy.)
+        if (k.t === "lambda" || k.t === "patternLambda") lambdaGiven.set(k, () => [heldBy(resolve(inferred.get(m) ?? infer(m, scope)))]);
+    }
+    // Parameter types a lambda written in place is given: x's in m >>= (x -> ...).
+    const lambdaGiven = new WeakMap<Expr, () => Ty[]>();
+    // What m >>= f passes f: an action's result, a list's element, what a
+    // monadic variant holds; any other value's, its run type.
+    function heldBy(m: Ty): Ty {
+        if (m.k === "union") return union(m.choices.map(choice => heldBy(resolve(choice))));
+        if (isPending(m) || isIO(m)) return (m as Extract<Ty, { k: "variant" }>).args[0];
+        if (m.k === "list") return m.element;
+        if (m.k === "variant") return monadHeld(m) ?? variable();
+        return runType(m);
+    }
     // What x <- m binds: m's value in the enclosing do-block's monad (top
     // level and IO blocks: an action's result).
     function boundBy(v: Ty, rhs: Expr): Ty {
@@ -4944,6 +4983,20 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             const t = narrowed(e, scope, inferExpression(e, scope, expected));
             inferred.set(e, t);
             recordValueType(e, t);
+            // m >>= f and m >> k stay in m's monad (m a -> (a -> m b) -> m b),
+            // whatever an instance's clauses give, as in Haskell.
+            const step = e.t === "binop" && (e.op === ">>=" || e.op === ">>") ? e.l
+                : e.t === "app" && e.f.t === "app" && e.f.f.t === "var" && (e.f.f.name === ">>=" || e.f.f.name === ">>") ? e.f.a : undefined;
+            const m = step && resolve(inferred.get(step) ?? dynamic);
+            if (m && (isIO(m) || m.k === "list" || m.k === "variant" && !isPending(m) && !!instanceFor(">>=", [m]))) {
+                const wrong = otherMonad(m, t);
+                if (wrong) return wrong;
+            }
+            // (After return x, any monad's value: never a plain one.)
+            const given = resolve(t);
+            if (m && isPending(m) && (given.k === "record" || given.k === "fn" || given.k === "atom" && !isExplicit(given))) {
+                return problem(`the last statement of a do-block, or what '>>=' is given, must be an action or a monadic value, not ${text(given)}`, undefined, "`return x` is the action yielding `x`");
+            }
             // A >>= chain or a call in a monad: its value may be undecided at
             // run time (unless c (Err e) >> return x when c holds).
             if (e.t === "binop" || e.t === "app" || e.t === "pipe") {
@@ -5083,15 +5136,16 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return rangeType(infer(e.lo, scope), bounds, !!e.second, !!e.hi, e, size);
             }
             case "lambda":
-                return functionType(e.params.map((name) => ({ p: "var", name })), e.body, scope);
+                return functionType(e.params.map((name) => ({ p: "var", name })), e.body, scope, undefined, undefined, lambdaGiven.get(e)?.());
             case "patternLambda":
-                return functionType(e.params, e.body, scope, undefined, e.guard);
+                return functionType(e.params, e.body, scope, undefined, e.guard, lambdaGiven.get(e)?.());
             case "app":
             case "pipe": {
                 const infix = infixSpelling(e, scope);
                 if (infix) return infer(infix, scope, expected);
                 const tagged = e.t === "app" ? taggedType(e, scope) : undefined;
                 if (tagged) return tagged;
+                if (e.t === "app" && e.f.t === "app" && e.f.f.t === "var" && e.f.f.name === ">>=") giveBound(e.f.a, e.a, scope);
                 if (e.t === "pipe" && builtinOperator(scope.get("$")?.type) !== "$") {
                     const call: Expr = { t: "binop", op: "$", l: e.f, r: e.x };
                     const loc = sourceLocations.get(e);
@@ -5446,6 +5500,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             case "binop": {
                 if (e.reassociate) return infer(regrouped(e, scope), scope, expected);
+                if (e.op === ">>=") giveBound(e.l, e.r, scope);
                 // Against a type, a lambda written in place is read as one, as
                 // at runtime: (a -> b) == typeOf f.
                 if (e.op === "==" || e.op === "!=") {
@@ -5524,83 +5579,24 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // -x is negate x and !x is not x, with what those mean here.
             case "unop": return infer(prefixExpansion(e), scope, expected);
             case "block": {
+                // A do-block is its expansion: >>= and >>, as Haskell's.
+                const done = doExpansion(e);
+                if (done) return infer(done, scope, expected);
                 const child: Scope = new BlockScope(scope);
-                let result: Ty = list(variable(), constant(0n)), action = false;
-                const block: { monad?: Ty } = {};
-                const discards: Array<[Expr, Ty]> = [];
-                doBlocks.push(block);
-                try {
-                    const scoped = declaresNames(e);
-                    declareAhead(e.stmts.flatMap(s => s.t === "stmDef" ? [{ name: s.name, clauses: s.clauses, statement: s }] : []), child);
-                    for (const [n, s] of e.stmts.entries()) {
-                        if (scoped) readPatterns(s, child);
-                        // (One its use defined already.)
-                        result = s.t === "stmDef" && analyzed.has(s) ? list(dynamic, constant(0n)) : infer(s, child);
-                        const binds = s.t === "patDef" || s.t === "stmDef" || s.t === "typeDef";
-                        // A <- binding, or a discarded statement in a monad, makes the
-                        // block a do-block: its last statement is the action (or the
-                        // Option, ...) whose result it yields, in the block's monad.
-                        // A discarded list is pure ([] is also the unit value) unless
-                        // the block is a list block.
-                        const discarded = !binds && n < e.stmts.length - 1 ? resolve(result) : undefined;
-                        if (discarded) discards.push([s, discarded]);
-                        const monadic = !!discarded && discarded.k === "variant" && !isIO(discarded) && !isPending(discarded) && !!instanceFor(">>=", [discarded]);
-                        if (s.t === "patDef" ? s.eager : discarded && (isIO(discarded) || isPending(discarded) || monadic)) action = true;
-                        if (discarded && isIO(discarded)) {
-                            if (block.monad && !isIO(resolve(block.monad))) problem(`an IO action cannot run in ${withArticle(monadKind(block.monad))} do-block`, s);
-                            block.monad ??= discarded;
-                        }
-                        if (monadic) {
-                            if (block.monad && monadKind(block.monad) !== monadKind(discarded)) problem(`${withArticle(monadKind(discarded))} value cannot run in ${withArticle(monadKind(block.monad))} do-block`, s);
-                            block.monad ??= discarded;
-                        }
-                    }
-                } finally { doBlocks.pop(); }
-                for (const [s, type] of discards) discarded(s, type, block.monad);
-                // A binding last is the block's value, as do's last item (a
-                // block is do of its statements): its fields (see fieldsType);
-                // x <- m's is m.
-                const last = e.stmts[e.stmts.length - 1], unit = list(variable(), constant(0n));
-                const endsInBinding = !!last && (last.t === "patDef" && !last.eager || last.t === "stmDef" || last.t === "typeDef");
-                if (endsInBinding) {
-                    result = last.t === "typeDef" ? unit : fieldsType(bindingNames(last, child).map(name => [name, child.get(name)!.type]));
+                let result: Ty = list(variable(), constant(0n));
+                const scoped = declaresNames(e);
+                declareAhead(e.stmts.flatMap(s => s.t === "stmDef" ? [{ name: s.name, clauses: s.clauses, statement: s }] : []), child);
+                for (const s of e.stmts) {
+                    if (scoped) readPatterns(s, child);
+                    // (One its use defined already.)
+                    result = s.t === "stmDef" && analyzed.has(s) ? list(dynamic, constant(0n)) : infer(s, child);
                 }
-                // (An IO block's x <- m last gives what m gives, as do [x <- m] is m.)
-                if (last?.t === "patDef" && last.eager && (!block.monad || isIO(resolve(block.monad)))) result = io(result);
-                if (!action) return result;
-                // The block's monad, for the run: a block of returns and guards
-                // takes it from here, as types decide in Haskell.
-                if (block.monad) recordMonad(e, monadKind(block.monad));
-                const monad = block.monad && resolve(block.monad);
-                // [], the unit (what print yields), ends an IO block, as a binding
-                // last does (followed by {}); a list block's [] holds nothing.
-                const empty = (t: Ty) => t.k === "list" && (t.items?.length === 0 || !!t.length && !t.length.terms.size && t.length.constant === 0n);
-                const final = resolve(result);
-                if (empty(final) && (!monad || isIO(monad))) return monad ? io(unit) : pendingTy(unit);
-                if (endsInBinding && monad && monad.k !== "list") return problem("the last statement of a do-block must be an action, not a binding", last, "end the block with an action, such as `return x`");
-                if (isExplicit(final)) return final;
-                const notAction = () => final.k === "variant" && monad && (isIO(final) || !!instanceFor(">>=", [final]))
-                    ? problem(`${withArticle(monadKind(final))} value cannot run in ${withArticle(monadKind(monad))} do-block`, last)
-                    : problem(`the last statement of a do-block must be an action, not ${text(final)}`, last, "`return x` is the action yielding `x`");
-                // A list or variant monad: the last value is one, or return.
-                if (monad && !isIO(monad)) {
-                    const held = isPending(final) ? (final as Extract<Ty, { k: "variant" }>).args[0] : undefined;
-                    if (monad.k === "list") {
-                        if (held) return list(held);
-                        if (final.k === "list" || final.k === "var") { unify(list(variable()), final, last); return final; }
-                        return notAction();
-                    }
-                    if (held || final.k === "var") return { k: "variant", name: (monad as Extract<Ty, { k: "variant" }>).name, args: (monad as Extract<Ty, { k: "variant" }>).args.map(() => variable()) };
-                    if (monadKind(final) === monadKind(monad)) return final;
-                    return notAction();
-                }
-                if (isIO(final)) return final;
-                // Undecided (a block of returns): pending until used.
-                if (isPending(final)) return monad ? io((final as Extract<Ty, { k: "variant" }>).args[0]) : final;
-                // (So does one a call still waiting decides: when c { ... } given
-                // a block whose type a recursive call has yet to find.)
-                if (final.k === "var" || final.k === "operation") { const t = monad ? io(variable()) : pendingTy(variable()); unify(t, final, last); return t; }
-                return notAction();
+                // A binding last is the block's value, as do's last item (a block
+                // is do of its statements): its fields (see fieldsType).
+                const last = e.stmts[e.stmts.length - 1];
+                if (last && (last.t === "patDef" || last.t === "stmDef")) result = fieldsType(bindingNames(last, child).map(name => [name, child.get(name)!.type]));
+                if (last?.t === "typeDef") result = list(variable(), constant(0n));
+                return result;
             }
             case "stmDef":
                 define(e.name, e.clauses, scope, e);
@@ -9517,6 +9513,9 @@ function signatureText(type: Ty): string | undefined {
 // Prelude functions the checker types by a rule, as an intrinsic would be,
 // where inferring their definitions could not decide their monad: the
 // prelude still defines each (>> is m >>= _ -> k). Name: [rule, arity].
+// A do-block's statement, m in m >>= f and m >> k, that is no action or
+// monadic value (the run says the same).
+const STEP_NOT_MONADIC = (what: string) => `a statement in a do-block, or the left of '>>=' or '>>', must be an action or a monadic value, not ${what}`;
 // A scope's entry once it opens a Dynamic record ([..] = d, d.(e)): a key no
 // program can write, its other names then known when it runs.
 const OPENED_DYNAMIC = "[..] Dynamic";

@@ -11,14 +11,13 @@ std <- import "std"
         ]
         step state = {
             depth = state.depth + 1
-            seq depth []
             visit acc node = has node (fst acc)
                 ? acc
                 : [insert [[node,depth]] (fst acc), prepend node (snd acc)]
             [next] = [foldl visit [state.distances,[]] (concatMap neighbors state.frontier)]
-            seq (fst next)
+            seq depth (seq (fst next)
                 (seq (snd next)
-                    [frontier = reverse (snd next), distances = fst next, depth = depth])
+                    [frontier = reverse (snd next), distances = fst next, depth = depth]))
         }
         [finished] = [head (filter (state -> null state.frontier) (iterate step initial))]
         finished.distances

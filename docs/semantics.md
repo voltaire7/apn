@@ -1041,8 +1041,9 @@ that runs its statements in order, and a discarded `Err e` or `None` stops it.
 Each such statement is in the block's monad, an action in an IO block; a plain
 value (`{ 123; print "x" }`) would be computed and dropped, so it is an error
 (check a condition with `guard c`, or `assert c x`, which is `x` once `c`
-holds, as Haskell's). One statement is dropped instead: `[]`, the unit (what
-`print` yields; inside a list do-block it is chained). (A binding, `[..] = r`
+holds, as Haskell's). `[]` is no exception: `{ []; [x] }` is `[] >> [x]`,
+the list monad's nothing, and a value is forced with `seq x e` around what
+follows (`next = ...; seq x next`), not as a statement. (A binding, `[..] = r`
 among them, is no statement value, but last.) What the check cannot decide (a parameter's result) is checked when
 the statement runs. A do-block's last statement must itself be an action,
 whose result the block yields: end with `return x` to yield a plain value. The
@@ -1068,8 +1069,13 @@ answer = { 42 } : Int         # an Int
 action = { return 42 } : IO Int # an action yielding an Int
 ```
 
-Each run of a do-block starts a fresh scope for the statements from that point
-on, so running an action twice repeats its effects and its bindings. A recursive
+The whole chain is `return [] >>= _ -> ...`, the same by `return x >>= f = f
+x`, so each run of a do-block reads its statements anew, a cell's contents
+too: `loop { set c (c + 1); ... }` counts, where `loop (set c (c + 1) >> ...)`,
+an action made once, sets the same value each time. Each run starts a fresh
+scope for its statements, so running an action twice repeats its effects and
+its bindings. `x <- m`, as `m >>= x -> ...` for an action, reads the outer
+value of what `m` yields before binding it. A recursive
 action (`loop n = { print n; loop (n + 1) }`) runs its last statement in place,
 in constant stack. Using an action where a value is needed is an error that
 says so: `print 1 + 1`, `(readFile "f").x`, `action ? a : b`. Bind the result first.

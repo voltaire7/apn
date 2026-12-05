@@ -19,7 +19,7 @@ import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_T
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion, doExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -1595,7 +1595,7 @@ export class Interpreter {
     // statement: one whose value must be in the block's monad (see dropped).
     runStmt(v: Value, tailLoad = false, statement?: Expr): Value {
         const value = this.demand(v, tailLoad);
-        if (statement) this.dropped(statement, value, false);
+        if (statement) this.dropped(statement, value);
         const action = value.kind === "io" || value.kind === "pending";
         const result = action ? this.runIO(value) : value;
         this.ranAction = action;
@@ -1616,16 +1616,12 @@ export class Interpreter {
         return current;
     }
 
-    // Run the rest of a do-block from its first action, in a fresh scope per
-    // run: each statement's IO runs in order; the last statement's action is
-    // the block's continuation.
-    // As in Haskell, a block's statement that binds nothing, but the last, is in
-    // its monad (see the checker): what the check could not decide is checked
-    // here. [] is the unit, and a list block takes lists.
-    private dropped(s: Expr, value: Value, listBlock: boolean): void {
+    // A file's statement that binds nothing, but the last, is an action (the
+    // top level is a block run as it goes): [] is the unit.
+    private dropped(s: Expr, value: Value): void {
         if (["io", "pending"].includes(value.kind)) return;
         if (value.kind === "variant" && value.family && this.familiesOf(">>=").has(value.family)) return;
-        if (this.isList(value) && (listBlock || this.cell(value) === null)) return;
+        if (this.isList(value) && this.cell(value) === null) return;
         const at = sourceLocations.get(s);
         const error = new APNError("runtime", `a statement in a do-block must be an action, not ${this.typeText(value)}: its value would be dropped`, {
             hint: "bind it (`x = ...`), or remove it", ...at ? { pos: at.start, len: Math.max(1, at.end - at.start) } : {},
@@ -1633,48 +1629,6 @@ export class Interpreter {
         if (at) error.src = at.source;
         throw error;
     }
-    private runDoBlock(e: Extract<Expr, { t: "block" }>, env: Env, start: number, first?: Value): Value | IOTail {
-        const caller = this.env;
-        this.env = new Env(env);
-        try {
-            // (A binding last is the block's value, as do's last item: an
-            // x <- m's the result m gives, another's its boundValue.)
-            let bound: Value | undefined, ran = false;
-            for (let i = start; i < e.stmts.length; i++) {
-                const s = e.stmts[i], lastOne = i === e.stmts.length - 1;
-                if (declaresNames(e)) this.readPatterns(s);
-                if (i === start && first) {
-                    const result = this.runIO(first);
-                    if (s.t === "patDef") this.bindResult(s, result);
-                    bound = result; ran = true;
-                }
-                else if (s.t === "stmDef") { this.evalDef(s.name, s.clauses); if (lastOne) { bound = this.boundValue(this.definedNames(s)); ran = false; } }
-                else if (s.t === "typeDef") { this.declare(s.def, this.env); bound = mkList([]); ran = false; }
-                else if (s.t === "patDef") { const v = this.evalPatBinding(s); bound = s.eager ? v : this.boundValue(patternVariables(s.pattern)); ran = !!s.eager; }
-                else if (i < e.stmts.length - 1) {
-                    const value = this.demand(this.eval(s));
-                    this.dropped(s, value, false);
-                    this.runStmt(value);
-                    this.adoptPublished();
-                }
-                else {
-                    // The last statement is the action whose result the block yields.
-                    const last = this.realize(this.eval(s), { kind: "type", name: "IO" });
-                    // [], the unit (what print yields), ends it as {} does.
-                    if (this.isList(last) && this.cell(last) === null) return last;
-                    if (last.kind !== "io") throw new APNError("runtime", `the last statement of a do-block must be an action, not a ${last.kind}`, { hint: "`return x` is the action yielding `x`" });
-                    return new IOTail(last);
-                }
-            }
-            if (ran || !bound) return bound ?? mkList([]);
-            // [], the unit, ends it as {} does; any other value is no action.
-            if (this.isList(bound) && this.cell(bound) === null) return bound;
-            const value = this.demand(bound);
-            if (value.kind === "io") return new IOTail(value);
-            throw new APNError("runtime", `the last statement of a do-block must be an action, not ${this.typeText(value)}`, { hint: "`return x` is the action yielding `x`" });
-        } finally { this.env = caller; }
-    }
-
     eval(e: Expr, tailLoad = false): Value {
         // (A name is what it is bound to, as evaluate finds it, unless that is
         // an undecided value, which evaluate realizes where it is used.)
@@ -1941,6 +1895,20 @@ export class Interpreter {
                         break;
                     }
                     case "block": {
+                        // A do-block is its expansion, return [] >>= (_ -> body): body,
+                        // as return x >>= f is f x, in every monad but IO, where it is
+                        // an action reading body anew each run (saying what it gives).
+                        const done = doExpansion(e);
+                        if (done) {
+                            const body = ((done as Extract<Expr, { t: "app" }>).a as Extract<Expr, { t: "patternLambda" }>).body, here = this.env;
+                            const made = this.force(this.eval(body));
+                            r = made.kind !== "io" ? made : { kind: "io", result: this.blockResult(e, here), run: () => {
+                                const caller = this.env;
+                                this.env = here;
+                                try { return new IOTail(this.eval(body)); } finally { this.env = caller; }
+                            } };
+                            break;
+                        }
                         // (One expression, declaring nothing, has nothing for a
                         // scope of its own to hold: (f x) is f x, forced.)
                         if (e.stmts.length === 1 && !declaresNames(e)) { forceResult = true; next = new TailCall(e.stmts[0], this.env); break; }
@@ -1958,48 +1926,14 @@ export class Interpreter {
                                 const lastOne = si === e.stmts.length - 1;
                                 if (s.t === "stmDef") { this.evalDef(s.name, s.clauses); r = lastOne ? this.boundValue(this.definedNames(s)) : r; continue; }
                                 if (s.t === "typeDef") { this.declare(s.def, this.env); r = mkList([]); continue; }
-                                if (s.t === "patDef" && !(s.eager && !(s.update && this.env.get(s.update.name)))) { this.evalPatBinding(s); r = lastOne ? this.boundValue(patternVariables(s.pattern)) : r; continue; }
-                                if (s.t !== "patDef" && si === e.stmts.length - 1) {
-                                    forceResult = true;
-                                    next = new TailCall(s, this.env);
-                                    break;
-                                }
-                                // A <- binding, or a discarded statement in a monad, makes the
-                                // rest of the block a do-block: the block is the action (or
-                                // the Option, ...) that runs it, as in Haskell.
-                                // Its monad: IO for an action (or a load), undecided for
-                                // return and the like, else the value's own (a list, an Option).
-                                // A discarded list is pure: [] is also the unit value.
-                                const value = s.t === "patDef" ? this.reference(this.eval(s.value)) : this.demand(this.eval(s));
-                                // The rest of the block runs in the scope as it is here.
-                                const block = e, start = si, here = this.env;
-                                if (!value || value.kind === "io") {
-                                    r = { kind: "io", result: this.blockResult(block, here, start), run: () => this.runDoBlock(block, here, start, value) };
-                                    break;
-                                }
-                                if (value.kind === "pending") {
-                                    // Undecided, unless the checker found the block's monad.
-                                    const target = this.checkedMonad(block);
-                                    r = target ? this.desugarDo(block, here, start, target, value) : { kind: "pending", step: { op: "do", block, env: here, start, first: value } };
-                                    break;
-                                }
-                                if (s.t === "patDef") {
-                                    const target = this.monadTypeOf(value);
-                                    if (!target) throw new APNError("runtime", `<- runs an action, not a ${value.kind}`, { hint: "bind a value with `=`" });
-                                    r = this.desugarDo(block, here, start, target, value);
-                                    break;
-                                }
-                                if (value.kind === "variant" && value.family && this.familiesOf(">>=").has(value.family)) {
-                                    r = this.desugarDo(block, here, start, this.monadTypeOf(value)!, value);
-                                    break;
-                                }
-                                // do { e; ss } is e >> do { ss }: a plain e is an error (see dropped).
-                                this.dropped(s, value, false);
-                                r = value;
+                                if (s.t === "patDef") { this.evalPatBinding(s); r = lastOne ? this.boundValue(patternVariables(s.pattern)) : r; continue; }
+                                if (lastOne) { forceResult = true; next = new TailCall(s, this.env); break; }
+                                // ([..] = r opens r: it binds, and gives nothing.)
+                                this.demand(this.eval(s));
                                 this.adoptPublished();
                             }
                             // Reveal the last value without traversing a returned list.
-                            if (!next && r.kind !== "io") r = this.force(r);
+                            if (!next) r = this.force(r);
                         } finally {
                             this.env = old;
                         }
@@ -3982,7 +3916,6 @@ export class Interpreter {
         if (m.kind !== "pending") return m;
         const step = m.step;
         if (step.op === "bind") return this.bind(this.realize(step.m, target), step.f);
-        if (step.op === "do") return this.desugarDo(step.block as Extract<Expr, { t: "block" }>, step.env, step.start, target, step.first);
         if (step.op === "call") {
             const head = this.headOf(this.reference(target));
             const choice = step.choices.find(c => this.clauseHead(c, step.fn.env) === head);
@@ -4019,8 +3952,20 @@ export class Interpreter {
         const m = this.dataValue(mIn);
         if (m.kind === "pending") return { kind: "pending", step: { op: "bind", m, f } };
         const target = this.monadTypeOf(m);
-        if (!target) throw new APNError("runtime", `'>>=' needs an action, a list or a monadic value, not a ${m.kind}`);
-        if (m.kind === "io") return { kind: "io", run: () => new IOTail(this.inMonad(this.continueWith(f, this.runIO(m)), target)) };
+        if (!target) throw new APNError("runtime", `a statement in a do-block, or the left of '>>=' or '>>', must be an action or a monadic value, not ${this.typeText(m)}`);
+        // (An action runs in the scope it is chained in, as a do-block's
+        // statement does, repl seeing its names; what it yields is referenced
+        // before f takes it: x <- m is m >>= x -> ...)
+        if (m.kind === "io") {
+            const here = this.env;
+            return { kind: "io", run: () => {
+                const caller = this.env;
+                this.env = here;
+                let result: Value;
+                try { result = this.reference(this.runIO(m)); } finally { this.env = caller; }
+                return new IOTail(this.inMonad(this.continueWith(f, result), target));
+            } };
+        }
         // Any other monad's are clauses of >>= (the prelude's for lists), given
         // f with what it returns made in m's monad.
         // (An f already made so for this monad, as rest >>= f passes it on, is
@@ -4060,7 +4005,7 @@ export class Interpreter {
         // [], the unit (what print yields), ends an action: print 1 >> [].
         if (this.headOf(target) === "IO" && this.isList(made) && this.cell(made) === null) return made;
         const head = this.headOf(target) ?? "monad";
-        throw new APNError("runtime", `'>>=' needs a function giving ${head === "IO" ? "an action" : withArticle(head)}, not ${this.typeText(made)}`, {
+        throw new APNError("runtime", `the last statement of a do-block, or what '>>=' is given, must be ${head === "IO" ? "an action" : withArticle(head) + " value"}, not ${this.typeText(made)}`, {
             hint: head === "IO" ? "end the chain or block with an action, such as `return x`" : `give ${withArticle(head)} value, such as \`return x\``,
         });
     }
@@ -4095,11 +4040,11 @@ export class Interpreter {
     // last statement evaluated (an action made, never run) where the block runs.
     // A definition last yields []; one reading a bound name (x <- e; return x)
     // yields what the checker inferred, when it inferred one type.
-    private blockResult(block: Extract<Expr, { t: "block" }>, here: Env, start: number): () => string {
+    private blockResult(block: Extract<Expr, { t: "block" }>, here: Env): () => string {
         return () => {
             const last = block.stmts[block.stmts.length - 1];
             if (!last || last.t === "stmDef" || last.t === "typeDef" || last.t === "patDef" && !last.eager) return "[]";
-            const bound = new Set(block.stmts.slice(start).flatMap(s => s.t === "patDef" ? patternVariables(s.pattern) : s.t === "stmDef" ? [s.name] : []));
+            const bound = new Set(block.stmts.flatMap(s => s.t === "patDef" ? patternVariables(s.pattern) : s.t === "stmDef" ? [s.name] : []));
             if (last.t === "patDef" || mentions(last, bound)) return this.checkedResult(block);
             const caller = this.env;
             this.env = here;
@@ -4113,69 +4058,6 @@ export class Interpreter {
                 throw error;
             } finally { this.env = caller; }
         };
-    }
-    // A do-block in a monad other than IO: its statements chained with >>=.
-    private desugarDo(e: Extract<Expr, { t: "block" }>, env: Env, start: number, target: Value, first?: Value): Value {
-        if (this.isIOType(target)) return { kind: "io", result: this.blockResult(e, env, start), run: () => this.runDoBlock(e, env, start, first) };
-        const lastAction = (what: string): never => {
-            throw new APNError("runtime", `the last statement of a do-block must be an action, not ${what}`, { hint: "end the block with `return x`" });
-        };
-        const go = (scope: Env, from: number, given?: Value): Value => {
-            const caller = this.env;
-            this.env = scope;
-            try {
-                let bound: Value = mkList([]);
-                for (let i = from; i < e.stmts.length; i++) {
-                    const s = e.stmts[i], last = i === e.stmts.length - 1;
-                    if (declaresNames(e)) this.readPatterns(s);
-                    if (s.t === "stmDef") { this.evalDef(s.name, s.clauses); if (last) bound = this.boundValue(this.definedNames(s)); continue; }
-                    if (s.t === "typeDef") { this.declare(s.def, this.env); continue; }
-                    if (s.t === "patDef" && !s.eager) { this.evalPatBinding(s); if (last) bound = this.boundValue(patternVariables(s.pattern)); continue; }
-                    const m = given ?? (s.t === "patDef" ? this.reference(this.eval(s.value)) : this.demand(this.eval(s)));
-                    given = undefined;
-                    if (last) {
-                        const value = this.realize(m, target);
-                        if (!this.monadTypeOf(value)) lastAction(`a ${value.kind}`);
-                        return value;
-                    }
-                    // A discarded statement outside any monad (assert ...) is pure,
-                    // as is a list outside a list block ([] is also the unit value);
-                    // an action or another monad's value cannot run here.
-                    if (m.kind === "io") throw new APNError("runtime", `an IO action cannot run in ${withArticle(valueToString(target))} do-block`);
-                    if (s.t !== "patDef" && m.kind !== "pending" && !this.sameMonad(m, target)) {
-                        const other = m.kind === "variant" && m.family && this.familiesOf(">>=").has(m.family) ? this.monadTypeOf(m) : undefined;
-                        if (other) throw new APNError("runtime", `${withArticle(valueToString(other))} value cannot run in ${withArticle(valueToString(target))} do-block`);
-                        continue;
-                    }
-                    const next = i + 1, binding = s, here = this.env;
-                    return this.bind(this.realize(m, target), { kind: "native", name: "<do>", arity: 1, applied: [], invoke: ([x]) => {
-                        let child = new Env(here);
-                        if (binding.t === "patDef") {
-                            const old = this.env;
-                            this.env = child;
-                            try { this.bindResult(binding, x); child = this.env; } finally { this.env = old; }
-                        }
-                        return go(child, next);
-                    } });
-                }
-                // A binding last is the block's value (see boundValue): a value
-                // of a list monad only.
-                return this.sameMonad(bound, target) ? bound : lastAction(e.stmts.length ? "a binding" : "nothing");
-            } finally { this.env = caller; }
-        };
-        return go(new Env(env), start, first);
-    }
-    private sameMonad(v: Value, target: Value): boolean {
-        const t = this.monadTypeOf(v);
-        return !!t && target.kind === "type" && t.name === target.name && t.family === target.family;
-    }
-    // Bind a <- binding's pattern to the result its action yielded.
-    private bindResult(b: { pattern: Pattern }, result: Value): Value {
-        const v = this.reference(result);
-        const binds = new Map<string, Value>();
-        if (!this.matchPattern(b.pattern, v, binds)) throw new APNError("runtime", "binding pattern did not match its value");
-        this.bindNames(binds);
-        return v;
     }
 
     append(xs: Value, ys: Value): Value {
@@ -4454,7 +4336,7 @@ export class Interpreter {
     // Nothing named the type an undecided value should have.
     ambiguous(v: Extract<Value, { kind: "pending" }>): never {
         const step = v.step;
-        if (step.op === "bind" || step.op === "do") throw new APNError("runtime", "ambiguous: nothing decides which monad this is", { hint: "name it, as in `Option Int { ... }` or `IO [] { ... }`" });
+        if (step.op === "bind") throw new APNError("runtime", "ambiguous: nothing decides which monad this is", { hint: "name it, as in `Option Int { ... }` or `IO [] { ... }`" });
         const name = step.op === "call" ? step.fn.name : step.op;
         throw new APNError("runtime", `ambiguous: nothing decides which ${name}`, { hint: `name the type it should have, as in \`Int (${name} ...)\`` });
     }
@@ -4476,7 +4358,6 @@ export class Interpreter {
             if (ignored) { const k = this.reference(ignored); return `${left} >> ${k.kind === "pending" ? this.undecidedText(k, true) : right(k)}`; }
             return `${left} >>= ${right(f)}`;
         }
-        if (step.op === "do") return exprToSource(step.block);
         if (nested) return `${step.op} ${argument(step.value)}`;
         // The list's value first (lists are built in), then each instance's.
         const lines = [this.renderString(mkList(step.op === "throw" ? [] : [step.value])), ...(this.instances.get(step.op) ?? []).map(instance => {

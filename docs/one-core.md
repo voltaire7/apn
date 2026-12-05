@@ -97,21 +97,17 @@ own code for the form. Order, least risk first:
    reader's own, values in the run and types in the checker, as evaluating
    and typing an application do. Learned: sharing the decision moved a rule
    the run alone had (a constructor redeclared for another type) to both.
-4. Do-blocks and statements: `>>=` and the run of an action. Tried and
-   reverted: a do-block is not `>>=` sugar today, in three ways an expansion
-   must keep. Each run of a block reads its statements anew (a cell's
-   contents too: `loop { set c (c + 1); ... }` counts), where `m >>= f`
-   evaluates `m` once (`loop (set c (c + 1) >> ...)` never ends); writing
-   it `return [] >>= (_ -> ...)` keeps that, and by `return x >>= f = f x`
-   means the same in every monad. A discarded statement whose value is `[]`,
-   the unit, is skipped (`seq x []` forcing a value, in `std/meta`), where
-   `[] >>= f` is the list monad's nothing; whether a `[]` is the unit or a
-   list block's nothing depends on the block's monad, which neither the
-   syntax nor the continuation's value tells. And `x <- m` references what
-   `m` yields before matching, which IO's `>>=` would then do too. The first
-   two need a decision for the user: keep do-blocks a rule of their own, or
-   make a discarded statement always a step (a unit discard then written
-   `_ = seq x []`).
+4. Do-blocks and statements: `>>=` and the run of an action. Done for
+   blocks: `doExpansion` is Haskell's `>>=` and `>>` (the user's call), under
+   `return [] >>= _ -> ...`, which by `return x >>= f = f x` changes nothing
+   but keeps each run of a block reading its statements anew (a cell's
+   contents are read in pure code, so `set c (c + 1)` built once would set one
+   value forever). The run's and the checker's own do-block rules are gone;
+   `>>=`'s typing checks what Haskell's does (the function gives m's monad),
+   whatever an instance's clauses give. Learned: a discarded `[]` was the
+   unit, skipped; as `>>`, it is the list monad's nothing, and the library's
+   `seq x []` statements became `seq x next`. A file's top level still runs
+   statements as it goes.
 5. Typed patterns and ascription: membership, and the declared conversion.
 6. Last, the remaining checker-only rules (strictness, cells read in order),
    which become analyses of the core rather than of each form.

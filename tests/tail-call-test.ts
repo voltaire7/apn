@@ -75,7 +75,8 @@ Deno.test('a load before the end nests and runs out of stack as a call does', ()
     const log = console.log;
     console.log = () => {};
     try { i.run(parseDocument('load "nested"')); } catch (error) {
-        if (String(error).includes('call stack overflow')) return;
+        // (The host's stack may run out while the next copy is parsed.)
+        if (/call stack overflow|nests too deeply/.test(String(error))) return;
         throw error;
     } finally { console.log = log; }
     throw new Error('a nested load ran forever');

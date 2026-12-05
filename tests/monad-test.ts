@@ -119,7 +119,7 @@ for (const [name, source, expected] of [
         ['[Err "x"]', '[Ok 2, Err "not positive"]', "None"]],
     // assert c x is x, as Haskell's: a value, or an action in any monad.
     // do is Haskell's (do [e] = e; do (e :: es) = e >> do es); [] and bindings drop.
-    ["do chains its statements; bindings and the unit yield nothing", 'print (do [x = 1, x + 1])\ng n = { []; m = n * 2; m }\nprint (g 3)\ndo [print "a", print "b"]',
+    ["do chains its statements; bindings yield nothing", 'print (do [x = 1, x + 1])\ng n = { m = n * 2; m }\nprint (g 3)\ndo [print "a", print "b"]',
         ["2", "6", "a", "b"]],
     ["assert c x is x once c holds", "double n = assert (n > 0) (n * 2)\nprint (double 3)\nxs = {\n    x <- [1,2]\n    assert (x > 0) (return x)\n}\nprint xs\nassert True (print \"ran\")",
         ["6", "[1,2]", "ran"]],
@@ -145,28 +145,29 @@ for (const [source, message, kind] of [
     // m >>= k needs a function k: a value to run after m is m >> k.
     ['std <- import "std"; [..] = std.option\nprint (Some 1 >>= 5)', "'>>=' needs a function on its right, not Int", "type"],
     ['std <- import "std"; [..] = std.option\ncheck n = unless (n > 0) (Err "x") >>= guard (n < 100) >>= return (n * 2)', "'>>=' needs a function on its right, not m []", "type"],
-    ['std <- import "std"; [..] = std.option\nx = {\n    a <- Some 1\n    a + 1\n} : Option Int', "the last statement of a do-block must be an action", "type"],
-    ["xs = {\n    a <- [1,2]\n    print a\n    return a\n} : List Int", "an IO action cannot run in a List do-block", "type"],
+    ['std <- import "std"; [..] = std.option\nx = {\n    a <- Some 1\n    a + 1\n} : Option Int', "must be an Option value, not Int", "type"],
+    ["xs = {\n    a <- [1,2]\n    print a\n    return a\n} : List Int", "must be a List value, not IO Int", "type"],
     ["return a b = a", "return takes one argument", "parse"],
     ['f x = 1\nf x = "one"\nprint (f 0 + 1)', "ambiguous: nothing decides which f", "type"],
     ["print (return 1 + 1)", "ambiguous: nothing decides which return", "type"],
-    ['std <- import "std"; [..] = std.option\nmixed n = {\n    Some 1\n    Ok n\n}', "a Result value cannot run in an Option do-block", "type"],
-    ['std <- import "std"; [..] = std.option\nmixed n = {\n    _ <- Some n\n    Ok n\n    return n\n}', "a Result value cannot run in an Option do-block", "type"],
+    ['std <- import "std"; [..] = std.option\nmixed n = {\n    Some 1\n    Ok n\n}', "must be an Option value, not Result", "type"],
+    ['std <- import "std"; [..] = std.option\nmixed n = {\n    _ <- Some n\n    Ok n\n    return n\n}', "must be an Option value, not Result", "type"],
     ['Tree = Leaf Int | Node Tree Tree\nprint (empty : Tree)', "no throw instance for Tree", "runtime"],
     ['act n = {\n    guard (n > 0)\n    print n\n}\nact 0', "guard failed: n > 0", "runtime"],
     ['std <- import "std"; [..] = std.option\nprint (sequence [Some 1, [2]])', "cannot use Vect 1 Int where Option a is required", "type"],
     ["print (sequence [1,2])", "sequence needs a list of actions or monadic values, not Int", "type"],
-    // As in Haskell, a do-block's statements that bind nothing are in its monad.
-    ['func = {\n    123\n    print "hello"\n    return (1 + 1)\n}', "a statement in a do-block must be an action, not Int", "type"],
-    ['func = {\n    print "hello"\n    [1,2]\n    return 2\n}', "a statement in a do-block must be an action, not Vect 2 Int", "type"],
-    ['std <- import "std"; [..] = std.option\nf n = {\n    _ <- Some n\n    5\n    return n\n}', "a statement in a do-block must be an Option value, not Int", "type"],
-    ["xs = {\n    x <- [1,2]\n    x > 0\n    return x\n}", "a statement in a do-block must be a List value, not Bool", "type"],
-    ['h f = {\n    f []\n    print "a"\n    return 2\n}\nh (_ -> 1)', "a statement in a do-block must be an action, not Int", "runtime"],
+    // As in Haskell, a do-block is >>= and >>: a statement that binds
+    // nothing is m in m >> k, and the last is what >>= is given.
+    ['func = {\n    123\n    print "hello"\n    return (1 + 1)\n}', "must be an action or a monadic value, not Int", "type"],
+    ['func = {\n    print "hello"\n    [1,2]\n    return 2\n}', "must be an action, not List Int", "type"],
+    ['std <- import "std"; [..] = std.option\nf n = {\n    _ <- Some n\n    5\n    return n\n}', "must be an action or a monadic value, not Int", "type"],
+    ["xs = {\n    x <- [1,2]\n    x > 0\n    return x\n}", "must be an action or a monadic value, not Bool", "type"],
+    ['h f = {\n    f []\n    print "a"\n    return 2\n}\nh (_ -> 1)', "must be an action or a monadic value, not Int", "type"],
     // { e; ss } is e >> { ss } in any block, as Haskell's do: a plain e is an error.
-    ['f = {\n    123\n    print "x"\n}', "a statement in a do-block must be an action, not Int", "type"],
-    ["x = { 1 + 1; 5 }", "a statement in a do-block must be an action, not Int", "type"],
-    ['h f = {\n    f []\n    print "x"\n}\nh (_ -> 1)', "a statement in a do-block must be an action, not Int", "runtime"],
-    ["print (do [1,2])", "a statement in a do-block must be an action, not Int", "type"],
+    ['f = {\n    123\n    print "x"\n}', "must be an action or a monadic value, not Int", "type"],
+    ["x = { 1 + 1; 5 }", "must be an action or a monadic value, not Int", "type"],
+    ['h f = {\n    f []\n    print "x"\n}\nh (_ -> 1)', "must be an action or a monadic value, not Int", "type"],
+    ["print (do [1,2])", "must be an action or a monadic value, not Int", "type"],
 ] as const) Deno.test(`monads reject: ${JSON.stringify(source)}`, () => fails(source, message, kind));
 // A block of returns and guards takes the monad its other statements name, as
 // types decide in Haskell: the checker finds it, and the run uses it.
@@ -262,5 +263,5 @@ for (const [source, text] of [
     // Two monads are no one f.
     ["m = t > 0 ? Some 1 : [2]\nprint (m >>= x -> return (x + 1))", "not Option Int | Vect 1 Int"],
     // A statement of an IO block is an action whichever branch is taken.
-    ['act = t > 0 ? print "a" : Some 1\n{\n    act\n    print "b"\n}', "must be an action, not IO [] | Option Int"],
+    ['act = t > 0 ? print "a" : Some 1\n{\n    act\n    print "b"\n}', "must be an action or a monadic value, not IO [] | Option Int"],
 ] as const) Deno.test(`monads: a choice stays in one monad: ${source}`, () => fails(unknownTime + source, text, "type"));
