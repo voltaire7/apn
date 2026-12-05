@@ -234,13 +234,14 @@ on values it cannot run to a solver, which proves them or names a
 counterexample, with no proofs written by the program. Not started; a
 project of its own.
 
-### Functions as SK terms (decided as the meaning, not the run)
+### Functions as SK terms (decided: the core, run as closures)
 
 Decided by the user: `S` and `K` are what a program means (`docs/lambda.md`,
-"Combinators: what a program means"); `->` is their sugar, and the
-interpreter keeps running closures as the faster way to compute the same.
-Running on trees for real was not chosen. What follows below was the option
-as first written; the pattern form of taking a tree apart is not built.
+"Combinators: what a program means", which fixes the translation), and they
+are the core the one-core work bottoms out at ([one core](one-core.md), step
+7). The interpreter runs closures as the faster way to compute the same; a
+second runner that rewrites the trees is wanted too, for testing and for fun.
+What follows below was the option as first written.
 
 #### The option as first written
 

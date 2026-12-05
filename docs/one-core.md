@@ -150,6 +150,23 @@ own code for the form. Order, least risk first:
    Every form that needs no scope is now read through its core by the run,
    the checker and the analyses alike.
 
+7. S and K, the bottom of the core (the user's call: `S` and `K` are what a
+   program means, `docs/lambda.md`, which fixes the translation). The core
+   above stops at lambdas and clauses; this step takes it the rest of the way
+   while the run keeps closures:
+   - `S`, `K` and `abstract` (the three rules over code) in the prelude, and
+     the successor renamed so the two `S`s do not clash;
+   - `Lambda [x] [e]` builds `abstract x e`, so `intrinsics.lambda` goes, and
+     a function's tree (its source translated) is what `Lambda`, `==`, `<=`
+     and `&` read, so `intrinsics.clause` goes;
+   - clauses, guards and typed patterns translated by the pattern table, the
+     match the run already performs written as its tree;
+   - a tree runner beside the closure run (`apn --sk`), rewriting by the two
+     rules with the host's leaves, and a test that runs programs both ways
+     and compares what they print: the closures must compute what the trees
+     do.
+   The checker keeps typing the lambdas, the readable form of the same trees.
+
 Each step is measured by the lines it deletes from both files; a step that
 adds more than it deletes is wrong and is reconsidered.
 

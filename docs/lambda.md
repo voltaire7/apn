@@ -144,7 +144,90 @@ A program is then a tree of `S`, `K`, applications and what the host supplies
 (below), and running it rewrites the tree by the two rules.
 
 So nothing binds a name: `->` is syntax, and a name is only where an argument
-goes. What follows from it:
+goes.
+
+### The translation
+
+The translation takes what the sections above leave (lambdas whose parameter
+may be a pattern, applications, names, literals) to a tree. It is fixed,
+because a program can see it (`==` compares trees, and a function can be
+taken apart as one). Write `⟦e⟧` for the tree of `e`, and `[x] t` for taking
+the name `x` out of the tree `t`:
+
+```
+⟦f a⟧        = ⟦f⟧ ⟦a⟧
+⟦x -> e⟧     = [x] ⟦e⟧
+⟦x, y -> e⟧  = [x] ([y] ⟦e⟧)          the same tree as x -> y -> e
+⟦x⟧          = x                       a name, or a leaf (below)
+
+[x] x        = S K K
+[x] t        = K t                     when x is not in t
+[x] (f a)    = S ([x] f) ([x] a)
+```
+
+The three abstraction rules are tried in that order and are the only ones: no
+`I`, `B` or `C`, and no eta rule, so `x -> f x` is `S (K f) (S K K)`, not
+`f`. Examples:
+
+| Written | Tree |
+| --- | --- |
+| `x -> x`, `y -> y` | `S K K` |
+| `x -> 5` | `K 5` |
+| `x, y -> x`, `x -> y -> x` | `S (K K) (S K K)` |
+| `(+ 1)`, `x -> x + 1` | `S (S (K (+)) (S K K)) (K 1)` |
+| `x -> 1 + x` | `S (K ((+) 1)) (S K K)` |
+| `x -> f x` | `S (K f) (S K K)` |
+
+`x + 1` is the call `(+) x 1`, so the section and the lambda are one tree, and
+`1 + x` is another.
+
+**Names.** A name an enclosing `->` binds is taken out by `[x]`. Any other
+name stands for the tree of what it names, shared rather than copied; a
+definition that mentions itself makes the tree a cycle, which is what `fix`
+means (`fix f = f (fix f)`). So `f = x -> x` and `g = y -> y` are one tree,
+and `f == g`.
+
+**Leaves.** What the host supplies (below) is a leaf: a number, a character
+or a string written as a literal (a string is the list of its characters, a
+leaf only for speed), a native, the world. `S` and `K` are leaves too, and
+also ordinary definitions: the prelude's `K x y = x` and `S f g x = f x (g x)`.
+
+**Patterns.** A function of several clauses (or a match's alternatives) is
+one lambda over a fresh name per parameter, whose body tries the clauses in
+the order the run does (the most specific first, then as written). Each
+clause tests its patterns in turn; `next` stands for the clauses after it,
+given the same arguments, and is written once, not copied into each test:
+
+| Pattern on `v` | Tests and binds |
+| --- | --- |
+| a name `x` | `(x -> rest) v` |
+| `_` | `rest` |
+| `C p q` of a type with constructors `C`, `D` | `v [C = a -> b -> rest, D = next]`, with `rest` matching `p` on `a` and `q` on `b` |
+| a literal `0`, `'a'`, `"s"` | `truthy (v == 0) [True = rest, False = next]` |
+| `(p : T)` | `truthy (isType T v) [True = rest, False = next]`, with `rest` matching `p` on `v : T` |
+| a guard `\| g` | `truthy g [True = rest, False = next]` |
+
+After the last clause, `next` is `fail "no clause of f matches"`. A record of
+handlers is data (a list of pairs), and `truthy`, `==`, `isType` and `get`
+are functions, so a match is S, K and leaves as well.
+
+**Building a function from code.** The rules are a function over code, which
+APN can write, so `Lambda [x] [e]` needs no primitive: it is `[x]` taken over
+the code `e` (a parameter that is a pattern goes through the table above
+first).
+
+```
+abstract x x = S K K
+abstract x e | !(mentions e x) = K e
+abstract x (f a) = S (abstract x f) (abstract x a)
+Lambda [p] [e] = abstract p e
+Lambda (p :: ps) b = Lambda [p] [Lambda ps b]
+```
+
+What stays the host's is the quote: being handed code as written (`[x + 1]`,
+in the scope it was written in).
+
+What follows from the translation:
 
 - **Equality.** Functions written alike are the same tree, whatever their
   parameters are called, so `==` comparing code written alike, parameters
@@ -154,10 +237,13 @@ goes. What follows from it:
   primitive of its own. `Lambda ps b` shows it as written, its patterns and
   body, rather than as the tree: every function keeps the source it was
   written from, which is the same function told readably.
-- **How it runs.** The interpreter does not rewrite trees: it runs lambdas as
-  closures, a faster way to compute the same thing, as it stores numbers as
-  integers rather than as `S (S Z)` (the prelude's `S`, the successor, is
-  unrelated to this one). Whatever it computes must be what the tree computes.
+- **How it runs.** The interpreter runs lambdas as closures, a faster way to
+  compute the same thing, as it stores numbers as integers rather than as
+  `S (S Z)`. Whatever it computes must be what the tree computes. A second
+  runner rewrites the trees themselves by the two rules, for testing that the
+  two agree and for fun.
+- **Two `S`s.** This `S` is not the successor of `UInt = Z | S UInt`; one of
+  the two needs another name before both are in the prelude.
 
 ## What the host supplies
 
