@@ -230,9 +230,15 @@ What follows from the translation:
   written from, which is the same function told readably.
 - **How it runs.** The interpreter runs lambdas as closures, a faster way to
   compute the same thing, as it stores numbers as integers rather than as
-  `Succ (Succ Zero)`. Whatever it computes must be what the tree computes. A second
-  runner rewrites the trees themselves by the two rules, for testing that the
-  two agree and for fun.
+  `Succ (Succ Zero)`. Whatever it computes must be what the tree computes.
+  `apn --sk` runs the trees instead (`src/sk.ts`, `tests/sk-test.ts` comparing
+  the two): a function of one clause of names becomes its tree, applied by
+  the built-in `S` and `K`, with each part of its body that mentions none of
+  its names a leaf. A body whose bound names stand in a form the core does not
+  yet make applications of (a match, a list, a block) runs as a closure,
+  until that form has its expansion. An argument's source (`guard`'s and
+  `assert`'s messages quote it) is the quote, the host's: a tree's argument
+  has none, so the message shows its value.
 
 ## What the host supplies
 

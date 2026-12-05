@@ -103,7 +103,9 @@ characters; put `--loose`
 first (`apn --loose file.apn`) to relax it. `apn --no-prelude file.apn` runs (and
 checks) a file without the prelude: only `intrinsics.*` and what it defines, so even `+`
 is the program's to bind. `apn --check-budget=N` (or `none`) sets how many steps the
-checker evaluates a value before leaving it to the run. `apn --version` prints the version.
+checker evaluates a value before leaving it to the run. `apn --sk file.apn` runs each function
+as its tree of `S` and `K` ([lambda calculus](docs/lambda.md)). `apn --version` prints the
+version.
 Try live diagnostics, completion, hover, and an outline in a temporary Neovim
 session with `./editors/neovim/try-apn examples/editor-playground.apn`.
 The launcher loads your usual Neovim/LazyVim setup; its configuration files stay untouched.

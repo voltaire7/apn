@@ -10,9 +10,10 @@ import { fieldSource, keySource } from "./record-keys.ts";
 import doSource from "../lib/std/do.apn" with { type: "text" };
 import preludeSource from "../lib/prelude.apn" with { type: "text" };
 import { captureSnapshot } from "./snapshot.ts";
+import { lambdaTree, treeRunner, type Tree } from "./sk.ts";
 import { buildExecutable } from "./compile.ts";
 import { standardNative } from "./standard-natives.ts";
-import { ACTIONS, CONSTRUCTOR_NATIVES, MODELED, NATIVE_EXPORTS, NATIVES, RETIRED_NATIVES, STANDARD_NAMES, STANDARD_NATIVES, TAKES_UNDECIDED } from "./natives.ts";
+import { ACTIONS, CONSTRUCTOR_NATIVES, MODELED, nativeArity, NATIVE_EXPORTS, NATIVES, RETIRED_NATIVES, STANDARD_NAMES, STANDARD_NATIVES, TAKES_UNDECIDED } from "./natives.ts";
 import { parseLiteral, textNatives } from "./text-natives.ts";
 import { bundledText, IMPORT_ONE, loadPath, type ModuleFile, readLoad, resolveModule, sourcePath, unknownModule } from "./modules.ts";
 import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_TYPES, OWN_SCALAR_TYPES, SCALAR_TYPES, numericWithin, numericType, numericPayload, matchesType, castNumeric, implicitOperands, typedArithmetic, typedPower, numericHash } from "./type-system.ts";
@@ -2545,6 +2546,8 @@ export class Interpreter {
                     //   addTwo = add 2   addTwo 10  ==  (add 2) 10
                     return this.apply(this.callBlockFn(f), arg);
                 }
+                const tree = treeRunner && !f.applied?.length && f.env ? this.treeOf(f, f.params, f.body, f.env) : undefined;
+                if (tree) return this.apply(tree, arg);
                 const child = new Env(f.env);
                 child.setLocal(f.params[0], arg);
                 if (f.params.length === 1) {
@@ -2579,6 +2582,11 @@ export class Interpreter {
                 return result;
             }
             case "clauseFn": {
+                const [only] = f.clauses;
+                const tree = treeRunner && f.clauses.length === 1 && !f.applied.length && !f.fallback && !only.guard
+                    && only.params.every(p => p.p === "var") && !this.attachments.get(this.functionKey(f))
+                    ? this.treeOf(f, only.params.map(p => (p as { name: string }).name), only.body, only.env ?? f.env) : undefined;
+                if (tree) return this.apply(tree, arg);
                 const raw = [...f.applied, arg];
                 if (raw.length < f.arity) return { ...f, applied: raw };
                 // Patterns demand only the structure they inspect. Shared
@@ -4557,6 +4565,21 @@ export class Interpreter {
             return { kind: "record", v: fields };
         }
         return undefined;
+    }
+    // A function of one clause of names as its tree of S and K (apn --sk;
+    // docs/lambda.md), the leaves evaluated in its scope; none where its body
+    // has a form the translation does not reach.
+    private trees = new WeakMap<Value, Value | null>();
+    private treeOf(f: Value, params: string[], body: Expr, env: Env): Value | undefined {
+        if (!this.trees.has(f)) {
+            const tree = lambdaTree(params, body);
+            const value = (t: Tree): Value => t.t === "leaf" ? mkThunk(t.expr, env)
+                : t.t === "app" ? mkDeferred(() => this.apply(value(t.f), value(t.a)))
+                : t.t === "name" ? mkThunk({ t: "var", name: t.name }, env)
+                : { kind: "native", name: t.t, arity: nativeArity(t.t)!, applied: [] };
+            this.trees.set(f, tree ? value(tree) : null);
+        }
+        return this.trees.get(f) ?? undefined;
     }
     // The prelude's definition of each native it models (see MODELED): what
     // typeOf describes the native as.

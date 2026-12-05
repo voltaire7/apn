@@ -3,12 +3,12 @@ import { Interpreter } from "../src/interp.ts";
 import { parseDocument, setPreludeUsed } from "../src/parser.ts";
 import { checkSource, setCheckBudget } from "../src/type-checker.ts";
 
-for (const args of [[], ['--help'], ['-h'], ['--lsp'], ['--version'], ['--loose'], ['--loose', 'file.apn'], ['--loose', '--check', 'a.apn'], ['--loose', '--lsp'], ['--no-prelude', 'file.apn'], ['--no-prelude', '--loose', 'file.apn'], ['--loose', '--no-prelude'], ['--check-budget=1000', 'file.apn'], ['--check-budget=none', '--loose', '--check', 'a.apn'], ['--lint', '--types', '--json', 'file.apn'], ['--check', 'a.apn', 'b.apn'], ['--html', 'source.apn', 'out.html'], ['script.apn', '--ssdfls', '--help']]) {
+for (const args of [[], ['--help'], ['-h'], ['--lsp'], ['--version'], ['--loose'], ['--loose', 'file.apn'], ['--loose', '--check', 'a.apn'], ['--loose', '--lsp'], ['--no-prelude', 'file.apn'], ['--no-prelude', '--loose', 'file.apn'], ['--sk', 'file.apn'], ['--loose', '--no-prelude'], ['--check-budget=1000', 'file.apn'], ['--check-budget=none', '--loose', '--check', 'a.apn'], ['--lint', '--types', '--json', 'file.apn'], ['--check', 'a.apn', 'b.apn'], ['--html', 'source.apn', 'out.html'], ['script.apn', '--ssdfls', '--help']]) {
     Deno.test(`CLI accepts ${JSON.stringify(args)}`, () => {
         if (readCliOptions(args).error) throw new Error(JSON.stringify(readCliOptions(args)));
     });
 }
-for (const args of [['--checked'], ['--checked', '--help'], ['--ssdfls'], ['-wat'], ['--checked', '--ssdfls'], ['--check', '--wat'], ['--lint', '--wat'], ['--html', '--wat'], ['--lsp', 'file.apn'], ['--help', 'file.apn'], ['--version', 'x'], ['--check', '--loose', 'a.apn'], ['--loose', '--loose'], ['--no-prelude', '--no-prelude'], ['--check', '--no-prelude', 'a.apn'], ['--check-budget=x', 'a.apn'], ['--check-budget=0', 'a.apn'], ['--check-budget', 'a.apn'], ['--check-budget=1', '--check-budget=2', 'a.apn'], ['--']]) {
+for (const args of [['--checked'], ['--checked', '--help'], ['--ssdfls'], ['-wat'], ['--checked', '--ssdfls'], ['--check', '--wat'], ['--lint', '--wat'], ['--html', '--wat'], ['--lsp', 'file.apn'], ['--help', 'file.apn'], ['--version', 'x'], ['--check', '--loose', 'a.apn'], ['--loose', '--loose'], ['--no-prelude', '--no-prelude'], ['--sk', '--sk'], ['--check', '--no-prelude', 'a.apn'], ['--check-budget=x', 'a.apn'], ['--check-budget=0', 'a.apn'], ['--check-budget', 'a.apn'], ['--check-budget=1', '--check-budget=2', 'a.apn'], ['--']]) {
     Deno.test(`CLI rejects ${JSON.stringify(args)}`, () => {
         if (!readCliOptions(args).error) throw new Error('accepted invalid options');
     });

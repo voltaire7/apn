@@ -168,10 +168,12 @@ own code for the form. Order, least risk first:
      written once, in the tree runner. `intrinsics.clause` is already gone;
    - clauses, guards and typed patterns translated by the pattern table, the
      match the run already performs written as its tree;
-   - a tree runner beside the closure run (`apn --sk`), rewriting by the two
-     rules with the host's leaves, and a test that runs programs both ways
-     and compares what they print: the closures must compute what the trees
-     do.
+   - done: a tree runner beside the closure run (`apn --sk`, `src/sk.ts`),
+     rewriting by the two rules with the host's leaves, and a test that runs
+     programs both ways and compares what they print (`tests/sk-test.ts`,
+     which also checks `lambda.md`'s table of trees). It translates the core
+     as it stands, so each form given an expansion (matches by the pattern
+     table, lists, blocks) widens what runs as trees.
    The checker keeps typing the lambdas, the readable form of the same trees.
 
 Each step is measured by the lines it deletes from both files; a step that
