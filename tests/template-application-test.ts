@@ -1,5 +1,6 @@
 import { Interpreter } from "../src/interp.ts";
 import { parseDocument } from "../src/parser.ts";
+import { checkSource } from "../src/type-checker.ts";
 
 function result(source: string): string {
     const i = new Interpreter();
@@ -226,3 +227,10 @@ for (const checked of [true, false]) for (const source of ['[Int,String..]', '[I
         throw new Error("accepted");
     });
 }
+
+// What a declaration makes is decided once (ast.ts declaration): the check
+// rejects what the run does, before it runs.
+Deno.test("the check rejects redeclaring another type's constructor", () => {
+    const issues = checkSource("Option a = Some a | None\nSome a = | Replacement a").issues.map(i => i.message).join("; ");
+    if (!issues.includes("cannot redeclare value constructor Some; it belongs to Option")) throw new Error(issues || "accepted");
+});

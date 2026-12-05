@@ -89,7 +89,14 @@ own code for the form. Order, least risk first:
    outward. Left: `v._ = r`, a merge that keeps the old values' types where
    `with` converts them, stays a node of its own.
 3. Data declarations: constructors and a union, `declare` in the checker and
-   `evalTypeDef` in the run becoming one expansion.
+   `evalTypeDef` in the run becoming one expansion. Done as far as it goes:
+   what a declaration makes (the type `List`, a family of lists' clauses, a
+   union of types, an extension, new constructors and an enumeration's `to`)
+   is one decision, `declaration` in `ast.ts`; every kind but new constructors
+   already expands to definitions. Making the constructors stays each
+   reader's own, values in the run and types in the checker, as evaluating
+   and typing an application do. Learned: sharing the decision moved a rule
+   the run alone had (a constructor redeclared for another type) to both.
 4. Do-blocks and statements: `>>=` and the run of an action.
 5. Typed patterns and ascription: membership, and the declared conversion.
 6. Last, the remaining checker-only rules (strictness, cells read in order),

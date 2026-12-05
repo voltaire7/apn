@@ -4,7 +4,7 @@ import { type NameShape, PRELUDE_FILE, PRELUDE_PLACES } from "./type-checker.ts"
 import { checkInterrupt } from "./interrupt.ts";
 export { checkInterrupt, setInterruptFlag, resetInterrupt } from "./interrupt.ts";
 import { describeElementType, describeType } from "./type-description.ts";
-import { isForTypes, METHOD_INTRINSICS, literals, sourceLocations, boolSelection, ternaryExpansion, writtenMatch, type CoreMatch, type PatternLambda } from "./ast.ts";
+import { isForTypes, METHOD_INTRINSICS, literals, sourceLocations, boolSelection, ternaryExpansion, writtenMatch, type CoreMatch, type PatternLambda, declaration } from "./ast.ts";
 import { builtinZero } from "./zero-values.ts";
 import { fieldSource, keySource } from "./record-keys.ts";
 import doSource from "../lib/std/do.apn" with { type: "text" };
@@ -497,26 +497,19 @@ export class Interpreter {
     // A type declaration (Color = Red | Green), at the top level or in a block,
     // declared for its whole scope (scope), as a new name is. A union of
     // existing types is a definition instead: the value it makes.
-    private declare(def: DataDef, scope: Env): Value | undefined {
-        def = listAlternatives(def, tag => this.binding(tag));
-        if (listUnion(def)) { scope.setLocal(def.name, { kind: "type", name: "List" }); return undefined; }
-        if (def.variants.some(v => v.result && (v.tag === "[]" || v.tag === "::"))) return this.evalDef(def.name, listClauses(def.variants));
-        // Constructors declared into a type declared before join it.
-        if (def.extends) {
-            const bound = this.env.get(def.name), type = bound && this.reference(bound);
-            const into = type?.kind === "type" && type.family && this.declarations.get(type.family);
-            if (into) def = extendedDeclaration(into, def);
-        }
-        const written = def, kind = def.extends ? "declaration" : unionKind(def, name => this.alternative(name, written.name));
-        if (kind === "union") return this.evalDef(def.name, [unionClause(def)]);
-        if (kind !== "declaration") throw new APNError("runtime", kind);
+    private declare(written: DataDef, scope: Env): Value | undefined {
+        const made = declaration(written, {
+            bound: tag => this.binding(tag),
+            declared: name => { const bound = this.env.get(name), type = bound && this.reference(bound); return type?.kind === "type" && type.family ? this.declarations.get(type.family) : undefined; },
+            alternative: (name, owner) => this.alternative(name, owner),
+            owner: name => { const previous = this.scopeBinding(name); return previous && (previous.kind === "native" && previous.tag || previous.kind === "variant") ? previous.family?.name : undefined; },
+        });
+        if ("error" in made) throw new APNError("runtime", made.error);
+        if ("list" in made) { scope.setLocal(written.name, { kind: "type", name: "List" }); return undefined; }
+        if ("clauses" in made) return this.evalDef(written.name, made.clauses);
+        if ("union" in made) return this.evalDef(written.name, [made.union]);
         // A type is declared for its whole scope, as a new name is.
-        for (const name of [def.name, ...def.variants.map(v => v.tag)]) {
-            const previous = this.scopeBinding(name);
-            if (previous && ((previous.kind === "native" && previous.tag) || previous.kind === "variant") && previous.family && previous.family.name !== def.name) {
-                throw new APNError("runtime", `cannot redeclare value constructor ${name}; it belongs to ${previous.family?.name}`);
-            }
-        }
+        const def = made.declare;
         const results = new Map(def.variants.flatMap(v => v.result ? [[v.tag, v.result] as [string, Expr]] : []));
         const family = { name: def.name, parameters: def.parameters ?? [], fields: new Map(def.variants.map(v => [v.tag, v.fields ?? []])), env: new Env(this.env), ...results.size ? { results } : {} };
         scope.setLocal(def.name, { kind: "type", name: def.name, family });
@@ -536,8 +529,7 @@ export class Interpreter {
             }
         }
         for (const name of [def.name, ...def.variants.map(v => v.tag)]) family.env.setLocal(name, this.env.get(name)!);
-        const positions = enumerationPositions(def);
-        if (positions) this.evalDef("to", positions);
+        if (made.positions) this.evalDef("to", made.positions);
         return undefined;
     }
 

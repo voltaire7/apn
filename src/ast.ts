@@ -181,6 +181,29 @@ export function listAlternatives(def: DataDef, bound: (tag: string) => Binding):
     });
     return changed ? { ...def, variants } : def;
 }
+// What a declaration makes, decided once for the run and the checker: the
+// type List (a union of list shapes), its clauses (a family of lists), a
+// union of existing types (unionClause), or new constructors (declare: after
+// any it extends, and the to clauses its enumeration's positions give); or an
+// error. owner: the type a constructor bound in this scope belongs to.
+export type Declaration = { list: true } | { clauses: DefClause[] } | { union: DefClause; def: DataDef } | { declare: DataDef; positions?: DefClause[] } | { error: string };
+export function declaration(written: DataDef, look: { bound: (tag: string) => Binding; declared: (name: string) => DataDef | undefined; alternative: (name: string, owner: string) => Alternative; owner: (name: string) => string | undefined }): Declaration {
+    written = listAlternatives(written, look.bound);
+    if (listUnion(written)) return { list: true };
+    if (written.variants.some(v => v.result && (v.tag === "[]" || v.tag === "::"))) return { clauses: listClauses(written.variants) };
+    const into = written.extends ? look.declared(written.name) : undefined;
+    const def = into ? extendedDeclaration(into, written) : written;
+    const kind = unionKind(def, name => look.alternative(name, def.name));
+    if (kind === "union") return { union: unionClause(def), def };
+    if (kind !== "declaration") return { error: kind };
+    // A constructor belongs to one type in its scope.
+    for (const name of [def.name, ...def.variants.map(v => v.tag)]) {
+        const owner = look.owner(name);
+        if (owner !== undefined && owner !== def.name) return { error: `cannot redeclare value constructor ${name}; it belongs to ${owner}` };
+    }
+    const positions = enumerationPositions(def);
+    return { declare: def, ...positions ? { positions } : {} };
+}
 // A family of lists (after listAlternatives) is a type function's clauses: each
 // alternative, [] -> Vect Z a or a :: Vect k a -> Vect (S k) a, is the
 // clause its result names, Vect Z a = [] or Vect (S k) a = a :: Vect k a.

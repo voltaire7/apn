@@ -622,9 +622,10 @@ Array helpers belong in `lib/std/array.apn`. Tests: `tests/array-test.ts`.
   arguments. A constructor with logic skips it given types (`apply`'s
   `__constr`). Typed patterns of a constructor are rewritten where they run
   (`rewriteTypedPatterns`: a schema, or with a type variable an as-pattern).
-- `X = A | B` written bare stays a `type` statement; runtime and checker decide
-  whether it declares by what its names are bound to (`unionKind`, worded
-  once in `ast.ts`), and an existing type or constructor there is an error; only a
+- `X = A | B` written bare stays a `type` statement; what it makes is decided
+  once in `ast.ts` (`declaration`), which runtime and checker each read with
+  their own lookups of what its names are bound to (`unionKind` words the
+  errors, and a constructor of another type in the same scope is one); only a
   union of list types is run as `X = intrinsics.union [...]` (`unionClause`).
   `X = (A | B)` is a definition whose body is the prelude's `|`, which the
   checker reads as `intrinsics.union [A, B]` while `|` is the prelude's; the

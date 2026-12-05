@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, prefixExpansion, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion, declaration } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -9265,36 +9265,28 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // A type declaration (Color = Red | Green), at the top level or in a block
     // (scope), as at runtime.
     function declare(written: DataDef, scope: Scope): void {
-        written = listAlternatives(written, tag => boundAs(tag, scope));
-        if (listUnion(written)) { scope.set(written.name, { type: { k: "type", value: atom("List") } }); return; }
-        if (written.variants.some(v => v.result && (v.tag === "[]" || v.tag === "::"))) {
-            const clauses = listClauses(written.variants);
-            define(written.name, clauses, scope, clauses[0].body);
-            return;
-        }
-        // Another union of list types (Pairs a = [] | a :: a :: Pairs a) is
-        // unfolded as a value is read, when it runs: here, lists whose
-        // elements are decided then.
-        if (written.variants.some(v => v.tag === "[]" || v.tag === "::")) {
+        const made = declaration(written, {
+            bound: tag => boundAs(tag, scope),
+            declared: name => scope.get(name)?.declaration,
+            alternative: (name, owner) => alternative(name, owner, scope),
+            owner: name => { const entry = scope.get(name); return entry?.ownTag && (!entry.inherited || scope === topScope) ? entry.declaration?.name : undefined; },
+        });
+        if ("error" in made) { problem(made.error); return; }
+        if ("list" in made) { scope.set(written.name, { type: { k: "type", value: atom("List") } }); return; }
+        if ("clauses" in made) { define(written.name, made.clauses, scope, made.clauses[0].body); return; }
+        // A union of list types (Pairs a = [] | a :: a :: Pairs a) is unfolded
+        // as a value is read, when it runs: here, lists whose elements are
+        // decided then.
+        if ("union" in made && made.def.variants.some(v => v.tag === "[]" || v.tag === "::")) {
             runtimeChecks++;
-            const clause = unionClause(written), params = written.parameters ?? [];
+            const params = written.parameters ?? [];
             scope.set(written.name, { type: params.length
-                ? { k: "alias", name: written.name, params, body: clause.body, scope: new Map(scope), args: [], clauses: [clause] }
+                ? { k: "alias", name: written.name, params, body: made.union.body, scope: new Map(scope), args: [], clauses: [made.union] }
                 : { k: "type", value: list(explicitDynamic) } });
             return;
         }
-        // Constructors declared into a type declared before join it (as at runtime).
-        const into = written.extends ? scope.get(written.name)?.declaration : undefined;
-        const def = into ? extendedDeclaration(into, written) : written;
-        // X = A | B of existing types is their union (see unionKind), as at runtime.
-        const kind = def.extends ? "declaration" : unionKind(def, name => alternative(name, def.name, scope));
-        if (kind !== "declaration") {
-            if (kind !== "union") problem(kind);
-            const clause = unionClause(def);
-            define(def.name, [clause], scope, clause.body);
-            return;
-        }
-        const d = def, parameters = new Map((d.parameters ?? []).map((p) => [p, variable()]));
+        if ("union" in made) { define(written.name, [made.union], scope, made.union.body); return; }
+        const d = made.declare, parameters = new Map((d.parameters ?? []).map((p) => [p, variable()]));
         const indexed = d.variants.some(v => v.result);
         if (indexed) indexedFamilies.set(d.name, { def: d, scope });
         invariance.set(d.name, invariantParameters(d));
@@ -9350,8 +9342,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             if (others.length) scope.set(v.tag, { ...scope.get(v.tag)!, widened: union(others), rules: clauses.slice(0, -1) });
         }
-        const positions = enumerationPositions(d);
-        if (positions) define("to", positions, scope, positions[0].body);
+        if (made.positions) define("to", made.positions, scope, made.positions[0].body);
     }
     // Whether a statement ran yet: a file's last statement then is in its monad.
     let ran = false;
