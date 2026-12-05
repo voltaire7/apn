@@ -675,8 +675,8 @@ edited 1 = x * 3
 print edited
 y = 100
 print ([y = 1] ++ [y + 1])
-debug (take 1 edited ++ [x * 5])
-print (take 1 edited ++ [x * 5])
+debug ((take 1 edited : Dynamic) ++ [x * 5])
+print ((take 1 edited : Dynamic) ++ [x * 5])
 cycle xs = xs ++ cycle xs
 print (take 5 (cycle [1,2]))
 debug (reduce [1 + 1])

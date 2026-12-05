@@ -67,7 +67,7 @@ type Ty =
     // which is that type where a type is expected (sharedType).
     // used: the function a value's use made (xs n): what is applied may be
     // a function, or a value get indexes (a list, a record, a map).
-    | { k: "fn"; input: Ty; output: Ty; used?: boolean; shared?: boolean; constructs?: boolean; binder?: string; coerce?: boolean; checks?: Ty[]; pattern?: Pattern; selfName?: string; shape?: Shape; args?: Ty[]; clauses?: ClauseOrder[]; callArgs?: Entry[]; summary?: Summary; applied?: Entry[] }
+    | { k: "fn"; input: Ty; output: Ty; used?: boolean; collection?: boolean; shared?: boolean; constructs?: boolean; binder?: string; coerce?: boolean; checks?: Ty[]; pattern?: Pattern; selfName?: string; shape?: Shape; args?: Ty[]; clauses?: ClauseOrder[]; callArgs?: Entry[]; summary?: Summary; applied?: Entry[] }
     // formula: a list literal's code; open: the names its code reads that are
     // bound nowhere yet (a list joined before it may bind them), by where read.
     // endless: infinitely many elements, [Int..] ([1..], a range of a type).
@@ -1530,7 +1530,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (["pairs", "length"].includes(t.op)) {
             // A value only its use made a function (xs n) may be a collection
             // get indexes: the run decides.
-            if (a.k === "fn" && a.used) { runtimeChecks++; return t.op === "length" ? atom("Int") : explicitDynamic; }
+            // (So it is one: a function has no length. Given a function, it is an error.)
+            if (a.k === "fn" && a.used) { a.collection = true; return t.op === "length" ? atom("Int") : list(variable()); }
             if (t.op === "length") {
                 if (a.k === "list" || a.k === "record" || a.k === "map" || a.k === "atom" && a.name === "String") return atom("Int");
                 return problem(`length requires a collection; got ${text(a)}`);
@@ -1837,6 +1838,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (expected.k === "record" && expected.open && (actual.k === "fn" || actual.k === "overload" || actual.k === "intrinsic")) {
             for (const [key, t] of expected.fields) unify(t, deferredCall(actual, { type: atom("String"), string: key }), e, seen);
             return;
+        }
+        // A value applied and used as a collection (xs 0, length xs) is one.
+        if ((expected.k === "fn" && expected.collection && ["fn", "overload", "intrinsic"].includes(actual.k)) || (actual.k === "fn" && actual.collection && ["fn", "overload", "intrinsic"].includes(expected.k))) {
+            return problem(`a function cannot be used as a collection: it is applied and also counted or taken apart`, e, "pass a list, record or HashMap");
         }
         if (expected.k === "fn" && actual.k === "fn") {
             // A parameter that converts its argument ((UInt k)) accepts any
@@ -2291,9 +2296,17 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     }
     // A capitalized function applied to all its parameters, as the run
     // makes it (Interpreter.construct): what its body gives. Clauses with
-    // patterns are chosen by the run.
+    // patterns are chosen as at any call, by what the arguments are (defined
+    // as a function: under its capitalized name it would be the type again).
+    // One that names itself (Pairs a = [] | a :: a :: Pairs a) describes
+    // values by their shape, which each value is checked for when it runs.
     function construct(f: Extract<Ty, { k: "alias" }>, args: Entry[], e: Expr): Ty {
-        if (f.clauses) { runtimeChecks++; return explicitDynamic; }
+        if (f.clauses && mentions(f.clauses.map(c => c.body), new Set([f.name]))) { runtimeChecks++; return explicitDynamic; }
+        if (f.clauses) {
+            const own: Scope = new Map(f.scope), name = "clauses of " + f.name;
+            define(name, f.clauses, own, f.clauses[0].body);
+            return args.reduce((t, a) => application(t, a, e), instantiate(own.get(name)!));
+        }
         const scope = new Map(f.scope);
         f.params.forEach((name, i) => scope.set(name, { ...args[i], mono: true }));
         const made = infer(f.body, scope), chosen = resolve(made);
@@ -3456,7 +3469,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 // The left's code is not known here (a function made it, as
                 // take 1 code does): whether it binds the right's open names
                 // is checked when it runs.
-                if (y.open) runtimeChecks++;
+                if (y.open) closed(y);
                 return { k: "list", element: union([x.element, y.element]), length: x.length && y.length ? indexAdd(x.length, y.length) : undefined, open: x.open };
             }
             return operation("++", [a, b]);
@@ -3970,9 +3983,13 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // So is a module whose path is computed (mapM import paths): an
             // import of a written path is read where it is written.
             if (f.name === "import") { runtimeChecks++; return io(explicitDynamic); }
-            // with v k x, called itself: its copy's type is decided when it runs
-            // (xs 2 = x, which it gives, is checked as an assignment).
-            if (f.name === "with") { runtimeChecks++; return explicitDynamic; }
+            // with v k x, called itself: the copy v k = x makes.
+            if (f.name === "with") {
+                const own: Scope = new Map(activeScope ?? topScope ?? new Map());
+                const names = ["$with v", "$with k", "$with x"];
+                names.forEach((name, n) => own.set(name, { ...entries[n], mono: true }));
+                return infer({ t: "setItem", rec: { t: "var", name: names[0] }, index: { t: "var", name: names[1] }, value: { t: "var", name: names[2] } }, own);
+            }
             // get v k: the builtin meaning of applying a value (xs 2, r "x").
             if (f.name === "get") return application(args[0], entries[1], e, true);
             return operation(f.name, args);
@@ -4120,7 +4137,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             if (!outputs.length && isExplicit(resolve(argument.type))) { runtimeChecks++; return explicitDynamic; }
             // A value only its use made a function (xs n) may be a collection
             // a clause takes (length xs): the run decides.
-            if (!outputs.length && given.k === "fn" && given.used) { runtimeChecks++; const whole = principalOf(f), w = whole && resolve(whole); return w?.k === "fn" ? w.output : variable(); }
+            if (!outputs.length && given.k === "fn" && given.used) { given.collection = true; const whole = principalOf(f), w = whole && resolve(whole); return w?.k === "fn" ? w.output : variable(); }
             if (!outputs.length) return problem(`no overload accepts ${text(argument.type)}`, e);
             // A complete call (a partial one's choices are functions, which its
             // next argument decides) whose result no input decides (a recursive
@@ -5441,10 +5458,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     const entry: [string, Ty] | undefined = written.t === "list" && written.v.length === 2 && written.v[0].t === "string" && incoming.k === "list"
                         ? [written.v[0].v, incoming.items?.[1] ?? incoming.element] : undefined;
                     if (!entry) {
-                        // A pair whose key is known only when it runs is checked then.
+                        // A pair whose key is known only when it runs would make a field no
+                        // check can know: the key is written.
                         if (incoming.k !== "record" && !(incoming.k === "list" && incoming.items && incoming.items.length !== 2)) {
-                            runtimeChecks++;
-                            return { k: "record", fields: new Map(), closed: false };
+                            return problem(`a record's entry is replaced by a pair whose key is written here, as in ["x1", 22]`, e.value, "write the key, or use a HashMap for keys known only when it runs");
                         }
                         return problem(`an entry is a [key,value] pair, as reading it gives: ["x1", 22], not ${text(incoming)}`, e.value);
                     }

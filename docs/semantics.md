@@ -559,11 +559,12 @@ print code                  # [["x", 10], 11]
 ```
 
 A list function passes the items it keeps on as written, with their values
-(`take 1 code ++ [x * 5]` prints `[["x", 10], 50]`); only `++` and an update run items
-again. One that makes new items (`map f xs`) makes values. Using an open
-list's values (`print [x + 1]`) is an error naming the unbound name where it
-is written; the static check reports it, except after code it cannot follow
-(a list a function made, as `take` does), which is checked when it runs.
+(`(take 1 code : Dynamic) ++ [x * 5]` prints `[["x", 10], 50]`); only `++` and an
+update run items again. One that makes new items (`map f xs`) makes values.
+Using an open list's values (`print [x + 1]`) is an error naming the unbound
+name where it is written, also after code the check cannot follow (a list a
+function made, as `take` does): what such code binds is known only when it
+runs, so it is marked `Dynamic` there.
 `toAST` gives code as lists and `toLambda` desugars it, as code (see
 [code as data](standard-library.md#code-as-data--syntax)).
 

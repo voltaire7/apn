@@ -504,6 +504,22 @@ False` gives `False` for `f 1 "a"`), as with a repeated type, `(x : t) (y : t)`.
 Comparing infinite lists may not terminate. Function equality retains APN's
 existing behavior; repeated patterns do not prove function equivalence.
 
+## What is checked when it runs
+
+As Haskell's checker, the check decides what it can and rejects what it
+cannot prove, unless the program says where a value is known only when it
+runs. A parameter applied and counted (`f xs = [xs 0, length xs]`) is a
+collection, so a function given there is an error; a type function's clauses
+are chosen by its arguments (`Pick True = Int`, then `5 : Pick True`); `with v
+k x` is typed as `v k = x`; a record's entry replaced by a pair takes a written
+key (`v 0 = ["y", 2]`); and code joined after code the check cannot follow
+(`take 1 code ++ [x * 3]`) is marked `(take 1 code : Dynamic)`. What stays
+checked when it runs is what the program wrote: `Dynamic` and what flows from
+it, a converting ascription or pattern (`(x : Int)`, `[1,2] : Vect n Int`), a
+refinement's condition, a type describing values by their shape (`Pairs a = []
+| a :: a :: Pairs a`), a clause's patterns, and `(r : Record)`, any record,
+whose fields are read when it runs.
+
 ## Static boundaries and limits
 
 Static checking follows literal `import` and `load` dependencies and infers their

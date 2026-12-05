@@ -1784,3 +1784,25 @@ Deno.test("a recursive call through another clause's type keeps the others", () 
     const shown = run(session(), program);
     if (shown !== "[2,1,2]") throw new Error(shown);
 });
+
+// As Haskell's checker: what the check can decide it decides, and what it
+// cannot is an error unless the program writes Dynamic. A value applied and
+// counted is a collection; a type function's clauses are chosen by its
+// arguments; with v k x is v k = x.
+for (const [source, value] of [
+    ["f xs = [xs 0, length xs]\nf [1,2]", "[1,2]"],
+    ["Pick True = Int\nPick False = String\nx = 5 : Pick True\nx", "5"],
+    ["ys = with [1,2] 0 9\nhead ys + 1", "10"],
+    ['v = [x = 1]\nv 0 = ["y", 2]\nv', "[y = 2]"],
+    ["code = [x = 1, x + 1]\n(take 1 code : Dynamic) ++ [x * 3]", '[["x", 1], 3]'],
+] as const) Deno.test(`decided statically: ${source}`, () => {
+    const got = run(session(), source);
+    if (got !== value) throw new Error(got);
+});
+for (const source of [
+    "f xs = [xs 0, length xs]\nf (n -> n)",
+    'Pick True = Int\nPick False = String\nx = "a" : Pick True\nx',
+    'ys = with [1,2] 0 9\nhead ys ++ "a"',
+    "code = take 1 [x = 1, x + 1] ++ [x + 2]\ndo code",
+    'v = [x = 1]\np = ["y", 2]\nv 0 = p',
+]) Deno.test(`rejected statically, not checked when it runs: ${source}`, () => rejected(session(), source));

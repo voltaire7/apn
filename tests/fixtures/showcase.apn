@@ -634,15 +634,16 @@ debug (reduce [1 + 1])        # => [2]
 debug "hi"                    # => "hi"
 # Editing code is list editing. ++ joins code: the items after a binding see
 # it, wherever they were written (a name the code reads may be bound only by
-# code joined before it). An item update replaces the item, as code.
+# code joined before it; after code the check cannot follow, as take makes,
+# that code is marked Dynamic). An item update replaces the item, as code.
 joined = [x = 1] ++ [x + 1]
 debug joined                  # => [x = 1, x + 1]
 print joined                  # => [2]
 edited = [x = 1, x + 1] ++ [5]
 edited 0 = (x = 10)
 print edited                  # => [11,5]
-debug (take 1 edited ++ [x * 3])          # => [x = 10, x * 3]
-print (take 1 edited ++ [x * 3])          # => [30]
+debug ((take 1 edited : Dynamic) ++ [x * 3]) # => [x = 10, x * 3]
+print ((take 1 edited : Dynamic) ++ [x * 3]) # => [30]
 
 # toAST — code as lists, unevaluated: an application is a list, function
 # first; a name is a string, a string literal its quoted source.
