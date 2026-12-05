@@ -265,3 +265,13 @@ for (const [source, text] of [
     // A statement of an IO block is an action whichever branch is taken.
     ['act = t > 0 ? print "a" : Some 1\n{\n    act\n    print "b"\n}', "must be an action or a monadic value, not IO [] | Option Int"],
 ] as const) Deno.test(`monads: a choice stays in one monad: ${source}`, () => fails(unknownTime + source, text, "type"));
+
+// A pattern that fails in x <- m is the monad's failure, as Haskell's fail.
+for (const [source, expected] of [
+    ['std <- import "std"; [..] = std.option\nf m = { Some x <- m; return x }\nprint [f (Some (Some 1)), f (Some None)]', "[Some 1, None]"],
+    ['std <- import "std"; [..] = std.option\ng m = { Ok x <- m; return x }\nprint (g (Ok (Err 2)))', 'Err "pattern match failure in a do-block\'s <-"'],
+    ["print { [a,b] <- [[1,2],[3],[4,5]]; [a + b] }", "[3,9]"],
+] as const) Deno.test(`monads: a failed <- pattern is the monad's failure: ${source}`, () => {
+    const printed = run(source);
+    if (printed.join("\n") !== expected) throw new Error(printed.join("\n"));
+});

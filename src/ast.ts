@@ -828,8 +828,11 @@ export function updateExpansion(e: Extract<Expr, { t: "setFields" }>): Expr | un
 // A block with a statement that runs (x <- m, or one that binds nothing, not
 // last) is a do-block, Haskell's: { x <- m; rest } is m >>= (x -> { rest }),
 // { e; rest } is e >> { rest }, which is e >>= (_ -> { rest }), a binding
-// scopes the rest, and a last x <- m is m. The whole is return [] >>= (_ -> ...), the same by return x >>= f =
+// scopes the rest, and a last x <- m is m. A pattern that may fail, Some x <-
+// m, is m >>= (v -> v ~ [Some x -> { rest }, _ -> throw ...]): the monad's
+// failure (None, [], Err), as Haskell's fail. The whole is return [] >>= (_ -> ...), the same by return x >>= f =
 // f x, so that each run reads its statements anew (a cell's contents too).
+const BOUND = "$bound";
 export function doExpansion(e: Extract<Expr, { t: "block" }>): Expr | undefined {
     const binds = (s: Expr) => s.t === "stmDef" || s.t === "typeDef" || s.t === "patDef" && !s.eager || isUse(s);
     const runs = (stmts: Expr[]) => stmts.findIndex((s, n) => s.t === "patDef" ? !!s.eager : !binds(s) && n < stmts.length - 1);
@@ -837,13 +840,19 @@ export function doExpansion(e: Extract<Expr, { t: "block" }>): Expr | undefined 
     let core = sugar.get(e);
     if (core) return core;
     const call = (op: string, m: Expr, k: Expr): Expr => ({ t: "app", f: { t: "app", f: { t: "var", name: op }, a: m }, a: k });
+    const bound = (p: Pattern, k: Expr): Expr => p.p === "var" || p.p === "wildcard" ? { t: "patternLambda", params: [p], body: k } : {
+        t: "patternLambda", params: [{ p: "var", name: BOUND }], body: { t: "binop", op: "~", l: { t: "var", name: BOUND }, r: { t: "list", v: [
+            { t: "patternLambda", params: [p], body: k },
+            { t: "patternLambda", params: [{ p: "wildcard" }], body: { t: "app", f: { t: "var", name: "throw" }, a: { t: "string", v: "pattern match failure in a do-block's <-" } } },
+        ] } },
+    };
     const chain = (stmts: Expr[]): Expr => {
         const first = runs(stmts);
         if (first < 0) return { t: "block", stmts, style: "{" };
         const s = stmts[first], rest = stmts.slice(first + 1);
         // (e >> k is e >>= _ -> k, as Haskell defines it.)
         const step = s.t !== "patDef" ? call(">>=", s, { t: "patternLambda", params: [{ p: "wildcard" }], body: chain(rest) })
-            : rest.length ? call(">>=", s.value, { t: "patternLambda", params: [s.pattern], body: chain(rest) }) : s.value;
+            : rest.length ? call(">>=", s.value, bound(s.pattern, chain(rest))) : s.value;
         return { t: "block", stmts: [...stmts.slice(0, first), step], style: "{" };
     };
     const unit: Expr = { t: "app", f: { t: "var", name: "return" }, a: { t: "list", v: [] } };

@@ -1075,7 +1075,10 @@ too: `loop { set c (c + 1); ... }` counts, where `loop (set c (c + 1) >> ...)`,
 an action made once, sets the same value each time. Each run starts a fresh
 scope for its statements, so running an action twice repeats its effects and
 its bindings. `x <- m`, as `m >>= x -> ...` for an action, reads the outer
-value of what `m` yields before binding it. A recursive
+value of what `m` yields before binding it. A pattern that may fail is the
+monad's failure when it does, as Haskell's `fail`: `{ Some x <- m; return x }`
+is `None` for `m = Some None`, a list block skips the item, a Result block is
+`Err "pattern match failure in a do-block's <-"`, and an action fails with it. A recursive
 action (`loop n = { print n; loop (n + 1) }`) runs its last statement in place,
 in constant stack. Using an action where a value is needed is an error that
 says so: `print 1 + 1`, `(readFile "f").x`, `action ? a : b`. Bind the result first.
