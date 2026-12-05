@@ -5689,10 +5689,10 @@ export class Interpreter {
                 opened.push({ bindings, module: this.moduleValues.get(written) });
             }
             // Validate the whole input before publishing; keep the field values lazy.
-            // A module's names are published as its own (as the static check typed them).
+            // A record's names are defined as x = r.x would define them: checked
+            // as the static check typed them, a module's as its own.
             for (const { bindings, module } of opened) {
-                if (!module) { this.publishForeignBindings(this.env, bindings); continue; }
-                this.publishForeignBindings(this.env, bindings, module.origin, module.checked ?? (!!this.checking && !this.dynamicDepth));
+                this.publishForeignBindings(this.env, bindings, module?.origin, module?.checked ?? (!!this.checking && !this.dynamicDepth));
             }
             return { kind: "list", v: [] };
         }

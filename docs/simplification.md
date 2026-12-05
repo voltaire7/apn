@@ -7,7 +7,7 @@ now, the rule it becomes, the programs whose meaning changes, and the code it
 deletes. Each is a commit that leaves every check green; a step that adds more
 than it deletes is reconsidered.
 
-## 1. Opening a record defines its names
+## 1. Opening a record defines its names (done)
 
 Now: `[..] = r` binds each of `r`'s fields, but checking treats a field named
 like a function in scope as a write to that function and refuses it

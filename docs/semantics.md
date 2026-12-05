@@ -1861,7 +1861,9 @@ once per interpreter, in a scope of its own (the prelude and what the file
 imports; the caller's bindings do not reach it), and a later import yields the
 same value. Like any action, it is run by `<-` or as a statement, and it opens
 nothing: a pattern does. `[..]` binds each of a record's fields under its own
-name, as Haskell's `{..}` does: `[..] = r` opens `r`, `[..] <- import "name"` a
+name, as Haskell's `{..}` does, each defined as `x = r.x` would define it (a
+field named like a function in scope, `map` or the prelude's `V`, is a new
+version of it): `[..] = r` opens `r`, `[..] <- import "name"` a
 module, and `r.[..] = e` binds `r` and opens it, as any dotted pattern binds
 both its parts. Its names must be known where it stands (a record the check
 reads; `Dynamic` for one only the run knows). A list of records opens each in
