@@ -84,8 +84,10 @@ True [True = 1, False = 2]          # 1
 
 A list is `Cons` and `Nil`, so in lambdas `x :: xs` is `h -> h.Cons x xs`
 and `[]` is `h -> h.Nil`: `[1,2] [Cons = x -> xs -> x, Nil = 0]` is `1`. A
-record is the list of its (key, value) pairs, and `r.x` is a lookup in that
-list. A number is stored as a bigint, not as `Succ (Succ Zero)`, but it is that
+record is made from the list of its (key, value) pairs (`intrinsics.record
+[["x", 1]]`), and `r.x` is a lookup in it; fields that see those before them are
+lambdas around that: `[x = 1, y = x + 1]` is `(x -> (y -> intrinsics.record
+[["x",x],["y",y]]) (x + 1)) 1`. A number is stored as a bigint, not as `Succ (Succ Zero)`, but it is that
 data: `Zero` is `h -> h.Zero` and `Succ k` is `h -> h.Succ k`.
 
 ```apn
@@ -235,10 +237,12 @@ What follows from the translation:
   the two): a function of one clause of names becomes its tree, applied by
   the built-in `S` and `K`, with each part of its body that mentions none of
   its names a leaf. A body whose bound names stand in a form the core does not
-  yet make applications of (a match, a list, a block) runs as a closure,
-  until that form has its expansion. An argument's source (`guard`'s and
-  `assert`'s messages quote it) is the quote, the host's: a tree's argument
-  has none, so the message shows its value.
+  yet make applications of (a match, a block, a record of definitions) runs as
+  a closure, until that form has its expansion. What the checker decided of a
+  part's value (an undecided `return`'s monad, a `String`'s name) is a host
+  function applied to it in the tree, as Haskell passes type classes. An
+  argument's source (`guard`'s and `assert`'s messages quote it) is the quote,
+  the host's: a tree's argument has none, so the message shows its value.
 
 ## What the host supplies
 

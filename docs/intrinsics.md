@@ -190,6 +190,9 @@ endless one), as that list carrying the name, and a `Char` as its character.
 
 - A **record** is code: a list of bindings (`[x = 1, y = x + 1]`), each field
   the value its binding gives. `Record` is the set of all of them.
+  `intrinsics.record` makes one from its pairs (`intrinsics.record [["x", 1]]`
+  is `[x = 1]`, a key given twice keeping its place and the later value), as
+  `c ? a : b` makes its `[True = a, False = b]`.
 - A **function** is what the rest of this page is made of: a definition's
   clauses, applied by substitution. Its model is the language itself, and
   `(a -> b)` is the set of functions taking an `a` to a `b`.

@@ -20,7 +20,7 @@ export const NATIVES: Array<[string, number]> = [
     // The two combinators every function is made of (docs/lambda.md): K x y
     // is x, S f g x is f x (g x).
     ["K", 2], ["S", 3],
-    ["intrinsics.bind", 2], ["intrinsics.negate", 1], ["intrinsics.range", 3], ["intrinsics.ap", 2], ["intrinsics.return", 1], ["intrinsics.throw", 1], ["intrinsics.source", 1],
+    ["intrinsics.bind", 2], ["intrinsics.negate", 1], ["intrinsics.range", 3], ["intrinsics.record", 1], ["intrinsics.ap", 2], ["intrinsics.return", 1], ["intrinsics.throw", 1], ["intrinsics.source", 1],
     // Whether a value is a function; the function code writes (the prelude's
     // Lambda); the natural after one (the prelude's Succ).
     ["intrinsics.isFunction", 1], ["intrinsics.lambda", 2], ["intrinsics.successor", 1],

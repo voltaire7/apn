@@ -2664,6 +2664,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     }
     // The builtin an intrinsics.name stands for (the intrinsics record unbound
     // by the program), as written: intrinsics.seq is "intrinsics.seq".
+    // intrinsics.record given written pairs with written keys ([["x", x]]): the
+    // record of those fields, each bound to its value.
+    function writtenRecord(pairs: Expr, scope: Scope): Ty | undefined {
+        const fields = pairs.t === "list" ? pairs.v.map(pair => pair.t === "list" && pair.v.length === 2 && pair.v[0].t === "string" ? [pair.v[0].v, pair.v[1]] as const : undefined) : undefined;
+        if (!fields?.every(field => field)) return undefined;
+        const types = new Map(fields.map(field => [field![0], infer(field![1], scope)]));
+        return { k: "record", fields: types, bound: new Set(types.keys()) };
+    }
     function intrinsicName(e: Expr, scope: Scope, env?: Map<string, Known>): string | undefined {
         return e.t === "recordAccess" && !e.scoped && (!e.argument || e.argument.t === "var" && e.argument.name === e.field) && e.rec.t === "var"
             && e.rec.name === "intrinsics" && !env?.has("intrinsics") && scope.get("intrinsics")?.builtin ? `intrinsics.${e.field}` : undefined;
@@ -3919,6 +3927,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // set is an action whatever it writes: its target and value are
             // checked (a requirement) once their types are known.
             if (f.name === "set") { operation(f.name, args); return io(list(variable(), constant(0n))); }
+            // A record given its pairs: known by its written ones (see writtenRecord).
+            if (f.name === "record") return atom("Record");
             // A union of types (Mixed = Int | String).
             // The union of the types listed (a | b is intrinsics.union [a,b]); a
             // written list of types is one ([Int] | [Int,Int]).
@@ -5147,6 +5157,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 // isType's first argument is a type: a lambda there is read as
                 // one. It is the type of values, given all its parameters.
                 const rule = denotes(e.f, scope);
+                // A written record's core: its fields, each its value's type.
+                const record = e.t === "app" && rule === "intrinsics.record" ? writtenRecord(e.a, scope) : undefined;
+                if (record) return record;
                 if (e.t === "app" && e.f.t === "app" && denotes(e.f.f, scope) === "isType") valuesType(e.f.a, scope);
                 if (e.t === "app" && e.ascribed) valuesType(e.f, scope);
                 const typeArgument = e.t === "app" && rule === "isType" ? lambdaLiteral(a) : undefined;
@@ -7667,6 +7680,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const gx = g && lazily(() => applyKnown(g, [x], depth));
                 return fx?.fn && gx !== undefined ? applyKnown(fx.fn, [gx ?? {}], depth) : undefined;
             }
+            // A record given its pairs, each value computed when demanded.
+            case "intrinsics.record": {
+                const pairs = elementsOf(demand(args[0]())), entries = pairs?.map(pair => elementsOf(demand(pair)));
+                if (!entries?.every(entry => entry?.length === 2 && typeof demand(entry[0])?.string === "string")) return undefined;
+                return { fields: recordFields(entries.map(entry => [demand(entry![0])!.string!, () => entry![1]])) };
+            }
             // A range of integers ([] is no bound: enumFrom a is intrinsics.range a [] []).
             case "intrinsics.range": {
                 const bound = (k: Known | undefined) => knownLength(k) === 0n ? null : numericOf(demand(k));
@@ -9226,6 +9245,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     scope.set("intrinsics.match", { type: { k: "intrinsic", name: "match", arity: 2 } });
     // The raw value a constructor's _ is (Percent x = ... : _).
     scope.set("intrinsics.tag", { type: { k: "intrinsic", name: "tag", arity: 3 } });
+    scope.set("intrinsics.record", { type: { k: "intrinsic", name: "record", arity: 1 } });
     scope.set("intrinsics.union", { type: { k: "intrinsic", name: "union", arity: 1 } });
     scope.set("intrinsics.intersection", { type: { k: "intrinsic", name: "intersection", arity: 1 } });
     scope.set("intrinsics.refine", { type: { k: "intrinsic", name: "refine", arity: 2 } });

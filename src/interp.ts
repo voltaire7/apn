@@ -4572,14 +4572,29 @@ export class Interpreter {
     private trees = new WeakMap<Value, Value | null>();
     private treeOf(f: Value, params: string[], body: Expr, env: Env): Value | undefined {
         if (!this.trees.has(f)) {
-            const tree = lambdaTree(params, body);
+            const tree = lambdaTree(params, body, e => !!this.elaboration(e, env));
             const value = (t: Tree): Value => t.t === "leaf" ? mkThunk(t.expr, env)
+                : t.t === "elaborate" ? { kind: "native", name: "<elaborate>", arity: 1, applied: [], invoke: ([v]) => this.elaboration(t.expr, env)!(v) }
                 : t.t === "app" ? mkDeferred(() => this.apply(value(t.f), value(t.a)))
                 : t.t === "name" ? mkThunk({ t: "var", name: t.name }, env)
                 : { kind: "native", name: t.t, arity: nativeArity(t.t)!, applied: [] };
             this.trees.set(f, tree ? value(tree) : null);
         }
         return this.trees.get(f) ?? undefined;
+    }
+    // What the checker decided of an expression's value, as evaluate applies
+    // it: an undecided value's monad, and the names its type gives a call's.
+    private elaboration(e: Expr, env: Env): ((v: Value) => Value) | undefined {
+        const caller = this.env;
+        this.env = env;
+        try {
+            const monad = this.types?.resultHeads.size ? this.checkedMonad(e) : undefined, shape = e.t === "app" ? this.nameShapeAt(e) : undefined;
+            return monad || shape ? (v: Value) => {
+                let r = this.force(v);
+                if (r.kind === "pending" && monad) r = this.realize(r, monad);
+                return shape ? this.namedBy(r, shape, env) : r;
+            } : undefined;
+        } finally { this.env = caller; }
     }
     // The prelude's definition of each native it models (see MODELED): what
     // typeOf describes the native as.
@@ -5569,6 +5584,17 @@ export class Interpreter {
             // [] is no bound (enumFrom a is intrinsics.range a [] []).
             const given = (v: Value) => { const x = this.reference(this.dataValue(v)); return this.isList(x) && this.cell(x) === null ? null : x; };
             return this.range(this.reference(this.dataValue(argsIn[0])), given(argsIn[1]), given(argsIn[2]));
+        }
+        // A record given its pairs, each [key, value], its values not demanded;
+        // a key given again keeps its place and takes the later value.
+        if (name === "intrinsics.record") {
+            const fields = new Map<string, Value>();
+            for (const pair of this.items(this.dataValue(argsIn[0]))) {
+                const [written, value] = this.items(this.dataValue(pair)), key = this.asText(this.dataValue(written));
+                if (key.kind !== "string") throw new APNError("runtime", "a record's key is a string");
+                fields.set(key.v, value);
+            }
+            return { kind: "record", v: [...fields], bound: new Set(fields.keys()) };
         }
         if (name === "intrinsics.throw") return { kind: "pending", step: { op: "throw", value: argsIn[0] } };
         // The source a parameter's argument was written as at the call (guard's

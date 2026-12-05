@@ -763,11 +763,38 @@ const sugar = new WeakMap<Expr, Expr>();
 const placed = <E extends Expr>(x: E, source: Expr): E => { const place = sourceLocations.get(source); if (place) sourceLocations.set(x, place); return x; };
 // c ? a : b is truthy c [True = a, False = b]: truthy gives the condition's
 // truth, and a Bool given a function (here a value) per constructor is its own.
+// (The record is made from its pairs, so b does not see a field True: c ? a : True.)
 export function ternaryExpansion(e: Extract<Expr, { t: "ternary" }>): Expr {
     let core = sugar.get(e);
     if (core) return core;
     const truth = placed({ t: "app", f: { t: "var", name: "truthy" }, a: e.cond }, e.cond);
-    core = placed({ t: "app", f: truth, a: placed({ t: "record", v: [["True", e.then], ["False", e.els]] }, e) }, e);
+    core = placed({ t: "app", f: truth, a: recordOfPairs([["True", e.then], ["False", e.els]], e) }, e);
+    sugar.set(e, core);
+    return core;
+}
+// intrinsics.record [["x", a], ...]: the record of these fields, none in scope for another.
+function recordOfPairs(fields: Array<[string, Expr]>, source: Expr): Expr {
+    const pair = ([key, value]: [string, Expr]): Expr => placed({ t: "list", v: [{ t: "string", v: key }, value] }, source);
+    const record = placed({ t: "recordAccess", rec: { t: "var", name: "intrinsics" }, field: "record" }, source);
+    return placed({ t: "app", f: record, a: placed({ t: "list", v: fields.map(pair) }, source) }, source);
+}
+// The fields a record written in place gives, as written: a record's, or
+// intrinsics.record's written pairs.
+function writtenFields(e: Expr): Array<[string, Expr]> | undefined {
+    if (e.t === "record") return e.v;
+    if (e.t !== "app" || e.f.t !== "recordAccess" || e.f.rec.t !== "var" || e.f.rec.name !== "intrinsics" || e.f.field !== "record" || e.a.t !== "list") return undefined;
+    const fields = e.a.v.map(pair => pair.t === "list" && pair.v.length === 2 && pair.v[0].t === "string" ? [pair.v[0].v, pair.v[1]] as [string, Expr] : undefined);
+    return fields.every(field => field) ? fields as Array<[string, Expr]> : undefined;
+}
+// [x = 1, y = x + 1] is intrinsics.record given its pairs, each field in scope
+// for those after it: (x -> (y -> intrinsics.record [["x",x],["y",y]]) (x + 1)) 1.
+// (A record of definitions, slots or a spread is read as written.)
+export function recordExpansion(e: Extract<Expr, { t: "record" }>): Expr | undefined {
+    if (e.items || e.declared || e.v.some(([key]) => key === "_")) return undefined;
+    let core = sugar.get(e);
+    if (core) return core;
+    core = e.v.reduceRight<Expr>((body, [key, value]) => placed({ t: "app", f: placed({ t: "lambda", params: [key], body }, e), a: value }, e),
+        recordOfPairs(e.v.map(([key]) => [key, { t: "var", name: key }]), e));
     sugar.set(e, core);
     return core;
 }
@@ -874,6 +901,7 @@ export function coreOf(e: Expr): Expr | undefined {
         case "binop": return e.reassociate ? undefined : operatorExpansion(e);
         case "pipe": return operatorExpansion(e);
         case "range": return rangeExpansion(e);
+        case "record": return recordExpansion(e);
         default: return undefined;
     }
 }
@@ -972,8 +1000,9 @@ const expansions = new WeakMap<Expr, CoreMatch>();
 // it: [True -> a, False -> b]. The caller finds that Bool and get are the
 // prelude's.
 export function boolSelection(e: Expr): CoreMatch | undefined {
-    if (e.t !== "app" || e.a.t !== "record" || e.a.v.length !== 2) return undefined;
-    const head = e.f, given = new Map(e.a.v), yes = given.get("True"), no = given.get("False");
+    const fields = e.t === "app" ? writtenFields(e.a) : undefined;
+    if (e.t !== "app" || fields?.length !== 2) return undefined;
+    const head = e.f, given = new Map(fields), yes = given.get("True"), no = given.get("False");
     if (!yes || !no || head.t !== "bool" && !(head.t === "app" && head.f.t === "var" && head.f.name === "truthy")) return undefined;
     let core = expansions.get(e);
     if (core) return core;

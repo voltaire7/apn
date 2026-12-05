@@ -173,7 +173,16 @@ own code for the form. Order, least risk first:
      programs both ways and compares what they print (`tests/sk-test.ts`,
      which also checks `lambda.md`'s table of trees). It translates the core
      as it stands, so each form given an expansion (matches by the pattern
-     table, lists, blocks) widens what runs as trees.
+     table, blocks) widens what runs as trees;
+   - done: a record of fields is `intrinsics.record` given its pairs, inside
+     lambdas binding each field for those after it, which the run, the checker
+     (typing the written pairs as the record's fields) and the trees read;
+     `c ? a : b`'s handlers are that record of pairs, so `b` no longer sees a
+     field `True`, and `?:` runs as a tree. A record of definitions, slots or
+     a spread is read as written. Learned: a tree loses what the run read of
+     the checker by an expression's place (an undecided `return`'s monad, a
+     `String`'s name), so the tree applies it as a host function there:
+     elaboration, as Haskell passes type classes.
    The checker keeps typing the lambdas, the readable form of the same trees.
 
 Each step is measured by the lines it deletes from both files; a step that
