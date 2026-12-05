@@ -291,6 +291,13 @@ each handle every surface form. The checker then is "the program over the
 program", and could in time be written in APN over code as data. The written
 design is [one core](one-core.md); nothing is built until the user agrees.
 
+### 5b. Simpler rules
+
+Six rules found more complicated than they need be (opening a record, two
+record scopes, functions reading their arguments' source, clause order by
+value, the run reading inferred types, what the trees reach), each with the
+rule it becomes: [simpler rules](simplification.md).
+
 ### 6. Last: convert the interpreter to Rust
 
 Asked for by the user, once everything above is done. Port the run (and the
