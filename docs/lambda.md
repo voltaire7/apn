@@ -211,21 +211,12 @@ After the last clause, `next` is `fail "no clause of f matches"`. A record of
 handlers is data (a list of pairs), and `truthy`, `==`, `isType` and `get`
 are functions, so a match is S, K and leaves as well.
 
-**Building a function from code.** The rules are a function over code, which
-APN can write, so `Lambda [x] [e]` needs no primitive: it is `[x]` taken over
-the code `e` (a parameter that is a pattern goes through the table above
-first).
-
-```
-abstract x x = S K K
-abstract x e | !(mentions e x) = K e
-abstract x (f a) = S (abstract x f) (abstract x a)
-Lambda [p] [e] = abstract p e
-Lambda (p :: ps) b = Lambda [p] [Lambda ps b]
-```
-
-What stays the host's is the quote: being handed code as written (`[x + 1]`,
-in the scope it was written in).
+**Building a function from code.** `Lambda [x] [e]` is `x -> e` written as
+code, so its tree is the same: `[x] ⟦e⟧` (a parameter that is a pattern goes
+through the table above first). The interpreter stores it as a closure, as it
+does every lambda, and the tree runner (below) builds the tree: the rules are
+written once, there. What stays the host's is the quote: being handed code as
+written (`[x + 1]`, in the scope it was written in).
 
 What follows from the translation:
 

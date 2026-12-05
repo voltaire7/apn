@@ -46,8 +46,8 @@ rules left to merge (each needs the user's yes) and step 5.
   not cover a specific one yet (`(0 -> 0) <= x -> x` is `False`).
 - A function is taken apart into its code by `Lambda p b` (pattern and body,
   each a code list of one item, in the function's scope), and
-  `Lambda [p] [e]` builds `p -> e` (`intrinsics.lambda`,
-  `intrinsics.clause`; `clauseOf`, `lambdaOf` in `src/interp.ts`). Several
+  `Lambda [p] [e]` builds `p -> e` (`intrinsics.lambda`; `clauseOf`,
+  `lambdaOf` in `src/interp.ts`). Several
   patterns are parameters (`Lambda [x,y] [e]` is `x, y -> e`); taken apart,
   a function gives all its parameters, through the lambdas written in its
   body (`x -> y -> e` gives `[x,y]` and `[e]`), so a list pattern counts them

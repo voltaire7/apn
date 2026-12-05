@@ -157,10 +157,15 @@ own code for the form. Order, least risk first:
    - done: the naturals are `Zero | Succ`, freeing `S` and `Z`; `S` and `K`
      are built in, and the other combinators are the prelude's terms in them
      (`std/combinator` is gone);
-   - `abstract` (the three rules over code) in the prelude;
-   - `Lambda [x] [e]` builds `abstract x e`, so `intrinsics.lambda` goes, and
-     a function's tree (its source translated) is what `Lambda`, `==`, `<=`
-     and `&` read, so `intrinsics.clause` goes;
+   - decided: `Lambda [x] [e]` is `x -> e` written as code, so its tree is
+     `[x]` taken over `e`'s, and the run stores it as a closure as it does
+     every lambda (`intrinsics.lambda`, as `->` is the parser's). An
+     `abstract` in the prelude was weighed and dropped: building trees there
+     would give `Lambda`'s functions a second representation beside `->`'s
+     (slower, not taken apart by `Lambda p b`, not `==` to the lambda written
+     alike) and needs new machinery to take code apart and read a name in
+     code's scope, more than the native it would replace. The rules are
+     written once, in the tree runner. `intrinsics.clause` is already gone;
    - clauses, guards and typed patterns translated by the pattern table, the
      match the run already performs written as its tree;
    - a tree runner beside the closure run (`apn --sk`), rewriting by the two
