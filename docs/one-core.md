@@ -128,8 +128,17 @@ own code for the form. Order, least risk first:
    as a trial (it was `?:`'s rule). Learned: a description that reads the
    core knows more (`not` is `a -> Bool`), so a program's `not x = 7` is a
    result overload of the prelude's clause, as `f x = True` then `f x = 7`
-   always was. Left: operators and `$` (their checker cases choose between a
-   builtin and a definition), ranges (typed by their bounds) and cells.
+   always was. Operators are done too: `a op b` and `f $ x` are the call
+   `(op a) b` (`operatorExpansion`), and `operands` reads an operator given
+   two operands however written, so `(+) a b` and `a + b` are one thing to
+   the run (its shortcut for an operator bound to its intrinsic is on the
+   call), to the checker's typing (`inferOperator`, from the application
+   case: the builtin's typing, or a call like any other) and to each
+   analysis. Learned: a written node typed as its core spends no depth or
+   step of its own; the cell tracking stopped trusting a cell once a
+   statement it could not follow wrote it, and now trusts it again when a
+   later statement certainly writes it. Left: ranges (typed by their
+   bounds) and the cell tracking itself.
 
 Each step is measured by the lines it deletes from both files; a step that
 adds more than it deletes is wrong and is reconsidered.

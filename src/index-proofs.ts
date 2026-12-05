@@ -1,4 +1,4 @@
-import { boolSelection, coreOf, type Expr, type Pattern, type TopLevel } from "./ast.ts";
+import { boolSelection, coreOf, operands, type Expr, type Pattern, type TopLevel } from "./ast.ts";
 
 // Proofs of the indices a function's clauses claim for indexed families
 // (app ((Vec n a) Nil) ((Vec m a) ys) = Vec (n + m) a ys). Indices are
@@ -36,7 +36,8 @@ let operatorTags = new Map<string, string>();
 function spine(e: Expr): [Expr, Expr[]] {
     e = unwrap(e);
     if (e.t === "pipe") { const [head, args] = spine(e.f); return [head, [...args, e.x]]; }
-    if (e.t === "binop" && operatorTags.has(e.op)) return [{ t: "var", name: operatorTags.get(e.op)! }, [e.l, e.r]];
+    const given = operands(e);
+    if (given && operatorTags.has(given.op)) return [{ t: "var", name: operatorTags.get(given.op)! }, [given.l, given.r]];
     const args: Expr[] = [];
     while (e.t === "app") { args.unshift(e.a); e = unwrap(e.f); }
     return [e, args];
@@ -145,10 +146,11 @@ export function proveIndexClaims(name: string, clauses: Clause[], families: Map<
             const inner = affine(e.a, env);
             return inner && plus(inner, constant(1n));
         }
-        if (e.t === "binop" && (e.op === "+" || e.op === "*")) {
-            const l = affine(e.l, env), r = affine(e.r, env);
+        const given = operands(e);
+        if (given && (given.op === "+" || given.op === "*")) {
+            const l = affine(given.l, env), r = affine(given.r, env);
             if (!l || !r) return undefined;
-            if (e.op === "+") return plus(l, r);
+            if (given.op === "+") return plus(l, r);
             if (!l.v.size) return times(r, l.c);
             if (!r.v.size) return times(l, r.c);
         }

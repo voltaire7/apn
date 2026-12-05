@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, writtenMatch, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, updateExpansion, declaration, doExpansion, coreOf } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, writtenMatch, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, updateExpansion, declaration, doExpansion, coreOf, operands, type Operands } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -1362,25 +1362,25 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         let raw: Ty[] = [];
         const read = (): Ty[] => {
             raw = t.args.map(resolve);
-            const operands = [...raw];
+            const given = [...raw];
             // A Mutable cell is read for its contents, as at runtime.
             if (["+", "-", "*", "/", "%", "^", "++", "compare", "negate", "length", "pairs", "element"].includes(t.op)) {
-                for (let n = 0; n < operands.length; n++) {
-                    while (operands[n].k === "mutable") operands[n] = resolve((operands[n] as Extract<Ty, { k: "mutable" }>).value);
+                for (let n = 0; n < given.length; n++) {
+                    while (given[n].k === "mutable") given[n] = resolve((given[n] as Extract<Ty, { k: "mutable" }>).value);
                     // A value of the program's own type is the number its to instance makes.
-                    if (operands[n].k === "variant") operands[n] = resolve(builtinTyped("Int", operands[n]) ?? builtinTyped("Float", operands[n]) ?? operands[n]);
+                    if (given[n].k === "variant") given[n] = resolve(builtinTyped("Int", given[n]) ?? builtinTyped("Float", given[n]) ?? given[n]);
                 }
             }
-            return operands;
+            return given;
         };
         const start = typeChanges;
-        let operands = read(), [a, b] = operands;
+        let given = read(), [a, b] = given;
         // when c action: in the action's monad, whatever c is.
         // enumFrom a and the like are [a..] and the like (see rangeType).
         if (RANGE_FUNCTIONS.has(t.op)) {
-            if (operands.some(x => x.k === "var" || x.k === "operation")) return t;
+            if (given.some(x => x.k === "var" || x.k === "operation")) return t;
             const placeholder: Expr = activeExpression ?? { t: "placeholder" };
-            return rangeType(a, operands.slice(1).map(type => ({ at: placeholder, type })), t.op.includes("Then"), t.op.endsWith("To"), placeholder);
+            return rangeType(a, given.slice(1).map(type => ({ at: placeholder, type })), t.op.includes("Then"), t.op.endsWith("To"), placeholder);
         }
         if (t.op === "when") return b.k === "var" || b.k === "operation" ? t : monadicType("then", b, pendingTy(list(variable(), constant(0n))));
         // (Read again only where reading changed a type: else each reading of
@@ -1388,7 +1388,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // twice, each of theirs twice again.)
         const undecided = (types: Ty[]) => types.some(v => v.k === "var" || v.k === "operation");
         if (typeChanges === start ? undecided(raw) : undecided(t.args.map(resolve))) { t.idle = idleAt(); return t; }
-        if (typeChanges !== start) { operands = read(); [a, b] = operands; }
+        if (typeChanges !== start) { given = read(); [a, b] = given; }
         if (t.op === "run") return runType(a);
         if (["map", "ap", "bind", "then", "bindFlip", "sequence", "mapM"].includes(t.op)) return monadicType(t.op, a, b);
         if (t.op === "merge-record") {
@@ -1403,10 +1403,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             unify(b, a);
             return { k: "record", fields: new Map([...a.fields].filter(([key]) => !b.fields.has(key))) };
         }
-        // An overloaded operator's operands, once known, choose its clauses or
+        // An overloaded operator's given, once known, choose its clauses or
         // its builtin meaning.
         if (t.op.startsWith("overloaded:")) {
-            const at: Expr = { t: "placeholder" }, [f, l, r] = operands;
+            const at: Expr = { t: "placeholder" }, [f, l, r] = given;
             if (overloadAccepts(f, l, r)) return application(application(f, { type: l }, at), { type: r }, at);
             return operatorApplication(t.op.slice("overloaded:".length), { type: l }, { type: r }, at);
         }
@@ -1592,7 +1592,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             if (typed(a) && typed(b)) return atom("Bool");
             // A list and one value, as written ([1,2,3] < 2): what is meant is
             // its items, each or every one, compared with the value.
-            const written = t.written?.t === "binop" && ["<", ">", "<=", ">="].includes(t.written.op) ? t.written : undefined;
+            const given = t.written && operands(t.written), written = given && ["<", ">", "<=", ">="].includes(given.op) ? given : undefined;
             const single = (x: Ty) => numeric(x) || isBool(x) || x.k === "atom" && TEXT_TYPES.has(x.name);
             const listLeft = a.k === "list" && single(b), listRight = b.k === "list" && single(a);
             const hint = written && (listLeft || listRight)
@@ -1947,21 +1947,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         }
         // truthy x is x's truth.
         if (e.t === "app" && e.f.t === "var" && e.f.name === "truthy" && namesTruthy(scope)) return boolean(e.a, scope);
-        if (e.t === "binop" && ["==", "!=", "<", ">", "<=", ">="].includes(e.op) && builtinAt(e, scope)) {
-            const a = index(e.l, scope), b = index(e.r, scope);
+        const compared = operands(e);
+        if (compared && ["==", "!=", "<", ">", "<=", ">="].includes(compared.op) && builtinAt(compared, scope)) {
+            const a = index(compared.l, scope), b = index(compared.r, scope);
             if (a && b && !a.terms.size && !b.terms.size) {
-                const x = a.constant, y = b.constant;
-                return e.op === "=="
-                    ? x === y
-                    : e.op === "!="
-                    ? x !== y
-                    : e.op === "<"
-                    ? x < y
-                    : e.op === ">"
-                    ? x > y
-                    : e.op === "<="
-                    ? x <= y
-                    : x >= y;
+                const x = a.constant, y = b.constant, op = compared.op;
+                return op === "==" ? x === y : op === "!=" ? x !== y : op === "<" ? x < y : op === ">" ? x > y : op === "<=" ? x <= y : x >= y;
             }
         }
         if (e.t === "var") return scope.get(e.name)?.boolean;
@@ -2004,12 +1995,13 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             const a = index(negated, scope);
             return a && indexScale(a, -1n);
         }
-        if (e.t === "binop" && builtinAt(e, scope)) {
-            const a = index(e.l, scope), b = index(e.r, scope);
+        const given = operands(e);
+        if (given && builtinAt(given, scope)) {
+            const a = index(given.l, scope), b = index(given.r, scope);
             if (!a || !b) return;
-            if (e.op === "+" || e.op === "-") return indexAdd(a, b, e.op === "+" ? 1n : -1n);
-            if (e.op === "*" && !a.terms.size) return indexScale(b, a.constant);
-            if (e.op === "*" && !b.terms.size) return indexScale(a, b.constant);
+            if (given.op === "+" || given.op === "-") return indexAdd(a, b, given.op === "+" ? 1n : -1n);
+            if (given.op === "*" && !a.terms.size) return indexScale(b, a.constant);
+            if (given.op === "*" && !b.terms.size) return indexScale(a, b.constant);
         }
     }
     function schemaValue(type: Ty, e: Expr, seen = new Map<Ty, Ty>()): Ty {
@@ -4760,34 +4752,19 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // A user's operator application as the call it is: (op l) r.
     // Whether a binop is the builtin operator in this scope: the prelude's,
     // or an overload of it whose clauses do not accept the operands' types.
-    function builtinAt(e: Extract<Expr, { t: "binop" }>, scope: Scope): boolean {
+    function builtinAt(e: Operands, scope: Scope): boolean {
         const bound = scope.get(e.op);
         if (builtinOperator(bound?.type) === e.op) return true;
         if (!bound || !PRELUDE_OPERATORS.has(e.op)) return false;
         const l = inferred.get(e.l), r = inferred.get(e.r);
         return !!l && !!r && ![l, r].some(x => ["var", "operation", "dynamic"].includes(resolve(x).k)) && !overloadAccepts(bound.type, l, r);
     }
-    const operatorCalls = new WeakMap<Expr, Expr>();
-    function operatorCall(e: Extract<Expr, { t: "binop" }>): Expr {
-        const cached = operatorCalls.get(e);
-        if (cached) return cached;
-        const partial: Expr = { t: "app", f: { t: "var", name: e.op }, a: e.l };
-        const call: Expr = { t: "app", f: partial, a: e.r };
-        const loc = sourceLocations.get(e);
-        if (loc) { sourceLocations.set(partial, loc); sourceLocations.set(call, loc); sourceLocations.set((partial as Extract<Expr, { t: "app" }>).f, loc); }
-        operatorCalls.set(e, call);
-        written.add(call).add((partial as Extract<Expr, { t: "app" }>).f);
-        return call;
-    }
-    // A prelude operator written as a function is typed as it is written
-    // infix: (+) a b as a + b, and (+) alone as x, y -> x + y. (The calls
-    // operatorCall writes for a program's own operator clauses are not.)
-    const written = new WeakSet<Expr>(), asInfix = new WeakMap<Expr, Expr>();
+    // A prelude operator written alone is typed as it is written infix:
+    // (+) as x, y -> x + y.
+    const asInfix = new WeakMap<Expr, Expr>();
     function infixSpelling(e: Expr, scope: Scope): Expr | undefined {
         const name = (x: Expr) => x.t === "var" && PRELUDE_OPERATORS.has(x.name) && !constructorOperators.has(x.name) && scope.has(x.name) ? x.name : undefined;
-        if (written.has(e)) return undefined;
         let infix = asInfix.get(e);
-        if (!infix && e.t === "app" && e.f.t === "app" && name(e.f.f)) infix = { t: "binop", op: name(e.f.f)!, l: e.f.a, r: e.a };
         if (!infix && name(e)) {
             const [l, r]: Expr[] = [{ t: "var", name: "$L" }, { t: "var", name: "$R" }];
             infix = { t: "lambda", params: ["$L", "$R"], body: { t: "binop", op: name(e)!, l, r } };
@@ -4984,6 +4961,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         return r.choices.find(choice => { const x = resolve(choice); return x.k === "atom" && x.name === name; }) ?? t;
     }
     function infer(e: Expr, scope: Scope, expected?: Ty): Ty {
+        // Sugar is its core, typed in its place (at no depth or step of its own).
+        const core = coreOf(e);
+        if (core) {
+            const t = infer(core, scope, expected);
+            inferred.set(e, t);
+            recordValueType(e, t);
+            return t;
+        }
         spend(e);
         if (++inferenceDepth > 256) {
             inferenceDepth--;
@@ -4999,8 +4984,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             recordValueType(e, t);
             // m >>= f and m >> k stay in m's monad (m a -> (a -> m b) -> m b),
             // whatever an instance's clauses give, as in Haskell.
-            const step = e.t === "binop" && (e.op === ">>=" || e.op === ">>") ? e.l
-                : e.t === "app" && e.f.t === "app" && e.f.f.t === "var" && (e.f.f.name === ">>=" || e.f.f.name === ">>") ? e.f.a : undefined;
+            // (A written a op b is checked as its core.)
+            const called = e.t === "app" ? operands(e) : undefined;
+            const step = called && (called.op === ">>=" || called.op === ">>") ? called.l : undefined;
             const m = step && resolve(inferred.get(step) ?? dynamic);
             if (m && (isIO(m) || m.k === "list" || m.k === "variant" && !isPending(m) && !!instanceFor(">>=", [m]))) {
                 const wrong = otherMonad(m, t);
@@ -5013,9 +4999,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             // A >>= chain or a call in a monad: its value may be undecided at
             // run time (unless c (Err e) >> return x when c holds).
-            if (e.t === "binop" || e.t === "app" || e.t === "pipe") {
+            if (e.t === "app") {
                 const r = resolve(t);
-                if (r.k === "list" ? e.t !== "binop" || ["=<<", ">>=", ">>"].includes(e.op) : r.k === "variant" && !isIO(r) && !isPending(r) && !!instanceFor(">>=", [r])) recordMonad(e, monadKind(r));
+                if (r.k === "list" ? !called || ["=<<", ">>=", ">>"].includes(called.op) : r.k === "variant" && !isIO(r) && !isPending(r) && !!instanceFor(">>=", [r])) recordMonad(e, monadKind(r));
             }
             return t;
         } finally {
@@ -5026,9 +5012,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         }
     }
     function inferExpression(e: Expr, scope: Scope, expected?: Ty): Ty {
-        // Sugar is its core, typed in its place.
-        const core = coreOf(e);
-        if (core) return infer(core, scope, expected);
         switch (e.t) {
             case "int":
                 return atom("Int");
@@ -5158,17 +5141,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return functionType(e.params, e.body, scope, undefined, e.guard, lambdaGiven.get(e)?.());
             case "app":
             case "pipe": {
-                const infix = infixSpelling(e, scope);
-                if (infix) return infer(infix, scope, expected);
+                const given = operands(e), operated = given && inferOperator(given, e, scope, expected);
+                if (operated) return operated;
                 const tagged = e.t === "app" ? taggedType(e, scope) : undefined;
                 if (tagged) return tagged;
                 if (e.t === "app" && e.f.t === "app" && e.f.f.t === "var" && e.f.f.name === ">>=") giveBound(e.f.a, e.a, scope);
-                if (e.t === "pipe" && builtinOperator(scope.get("$")?.type) !== "$") {
-                    const call: Expr = { t: "binop", op: "$", l: e.f, r: e.x };
-                    const loc = sourceLocations.get(e);
-                    if (loc) sourceLocations.set(call, loc);
-                    return infer(call, scope, expected);
-                }
                 const a = e.t === "app" ? e.a : e.x;
                 // isType's first argument is a type: a lambda there is read as
                 // one. It is the type of values, given all its parameters.
@@ -5492,84 +5469,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (e.values) infer(e.values, scope);
                 return unknown();
             }
-            case "binop": {
-                if (e.reassociate) return infer(regrouped(e, scope), scope, expected);
-                if (e.op === ">>=") giveBound(e.l, e.r, scope);
-                // Against a type, a lambda written in place is read as one, as
-                // at runtime: (a -> b) == typeOf f.
-                if (e.op === "==" || e.op === "!=") {
-                    const [l, r] = [lambdaLiteral(e.l), lambdaLiteral(e.r)];
-                    if (l || r) {
-                        const other = l ? infer(e.r, scope) : infer(e.l, scope);
-                        const t = resolve(other);
-                        if (t.k === "type" || t.k === "atom" && t.name === "Type") {
-                            if (l) lambdaType(l, scope, new Map());
-                            if (r) lambdaType(r, scope, new Map());
-                            return atom("Bool");
-                        }
-                    }
-                }
-                const bound = scope.get(e.op);
-                if (!bound) return problem(`unbound operator '${e.op}'`, e);
-                // The prelude's a | b is intrinsics.union [a,b] (a & b its
-                // intersection): checked as that call, so a union of types is
-                // that type (Int | String), as at runtime.
-                // (Not in code a call reads: Lambda [n | (n > 0)] [e] is a guard.)
-                if ((e.op === "|" || e.op === "&") && bound.builtin && !readingCode) {
-                    const union: Expr = { t: "app", f: { t: "recordAccess", rec: { t: "var", name: "intrinsics" }, field: e.op === "|" ? "union" : "intersection" }, a: { t: "list", v: [e.l, e.r] } };
-                    const at = sourceLocations.get(e);
-                    if (at) sourceLocations.set(union, at);
-                    return infer(union, scope, expected);
-                }
-                // A record ++ a record written here is the record [[..] = r, ...]
-                // with the written one's items, as at runtime; the left is
-                // inferred once, under a name the expansion reads.
-                if (e.op === "++" && bound.builtin && e.r.t === "record" && e.r.items && !(e as { joined?: true }).joined) {
-                    const held: Expr = { t: "var", name: JOINED }, child: Scope = new BlockScope(scope);
-                    const left = infer(e.l, scope);
-                    child.set(JOINED, { type: left });
-                    const joined: Expr = resolve(left).k === "record"
-                        ? { ...e.r, v: [["_", held], ...e.r.v], items: [opening(held), ...e.r.items] }
-                        : { ...e, l: held, joined: true } as Expr;
-                    return infer(joined, child, expected);
-                }
-                let op = builtinOperator(bound.type), operands: [Ty, Ty] | undefined;
-                if (op === undefined) {
-                    // A user's operator is applied like any function. One that
-                    // overloads a prelude operator falls back to its builtin
-                    // meaning for operands its clauses do not accept.
-                    const call = operatorCall(e);
-                    // A length claim around x ~ [...] is the call's.
-                    if (matchClaims.has(e)) matchClaims.set(call, matchClaims.get(e)!);
-                    // (::) = Cons rebinds the operator; it does not overload it.
-                    if (!PRELUDE_OPERATORS.has(e.op) || constructorOperators.has(e.op)) return infer(call, scope, expected);
-                    const l = infer(e.l, scope), r = infer(e.r, scope);
-                    // Operands not known yet (a parameter's) choose when they are.
-                    if ([l, r].some(x => ["var", "operation"].includes(resolve(x).k))) return operation(`overloaded:${e.op}`, [bound.type, l, r]);
-                    if (overloadAccepts(bound.type, l, r)) return infer(call, scope, expected);
-                    // An operand converted through a to instance, as at runtime.
-                    const promoted = promotedOperands(e.op, l, r, e);
-                    if (promoted && overloadAccepts(bound.type, ...promoted)) {
-                        return application(application(copy(bound.type), { type: promoted[0] }, e.l), { type: promoted[1] }, e.r);
-                    }
-                    op = e.op;
-                    operands = [l, r];
-                }
-                // A numeric result constraint disambiguates arithmetic from
-                // callable iteration. Do not guess numeric inputs otherwise.
-                const resultConstraint = expected && resolve(expected);
-                const constrain = (value: Ty): Ty => {
-                    if (["+", "-", "*"].includes(op) && resultConstraint?.k === "atom" &&
-                        NUMERIC_TYPES.includes(resultConstraint.name) && resolve(value).k === "var") {
-                        unify(value, resultConstraint, e);
-                    }
-                    return value;
-                };
-                const [a, b] = operands ?? [constrain(infer(e.l, scope)), constrain(infer(e.r, scope))];
-                if (op !== "++") { closed(a); closed(b); }
-                if (op === "$" && !isExplicit(a) && !isExplicit(b)) return application(a, { type: b, ...valueEntry(e.r, scope) }, e.r);
-                return operatorApplication(op, { type: a, index: index(e.l, scope) }, { type: b, index: index(e.r, scope) }, e);
-            }
+            // (Another binop is its core, read above.)
+            case "binop": return infer(regrouped(e, scope), scope, expected);
             case "block": {
                 // A do-block is its expansion: >>= and >>, as Haskell's.
                 const done = doExpansion(e);
@@ -5865,21 +5766,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     else if (s.t !== "stmDef" && s.t !== "patDef" && s.t !== "typeDef" && s.t !== "setItem" && s.t !== "setFields") walkDemanded(s, scope, visit);
                 }
                 return;
-            case "binop": {
-                // An operator the prelude defines is a call of its definition.
-                if (builtinOperator(scope.get(e.op)?.type) !== e.op) {
-                    const strict = strictParameters(e.op, scope, [e.l, e.r]);
-                    if (strict[0]) walkDemanded(e.l, scope, visit);
-                    if (strict[1]) walkDemanded(e.r, scope, visit);
-                    return;
-                }
-                if (!STRICT_OPERATORS.has(e.op)) return;
-                walkDemanded(e.l, scope, visit);
-                // (&& and || run their right side where the left does not decide.)
-                const left = e.op === "&&" || e.op === "||" ? knownTruth(e.l, scope) : undefined;
-                if (e.op !== "&&" && e.op !== "||" || left === (e.op === "&&")) walkDemanded(e.r, scope, visit);
-                return;
-            }
             case "pipe": case "app": {
                 // A match on a Bool (c ? a : b) runs its value, and the
                 // alternative a known truth takes.
@@ -5889,6 +5775,17 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     const known = knownTruth(selection.value, scope);
                     const taken = selection.alternatives.find(({ params: [p] }) => p.p === "bool" && p.v === known);
                     if (taken) walkDemanded(taken.body, scope, visit);
+                    return;
+                }
+                // The builtin operator evaluates what it is strict in (&& and
+                // || their right side where the left does not decide); another
+                // is a call of its definition.
+                const given = operands(e);
+                if (given && builtinOperator(scope.get(given.op)?.type) === given.op) {
+                    if (!STRICT_OPERATORS.has(given.op)) return;
+                    walkDemanded(given.l, scope, visit);
+                    const left = given.op === "&&" || given.op === "||" ? knownTruth(given.l, scope) : undefined;
+                    if (given.op !== "&&" && given.op !== "||" || left === (given.op === "&&")) walkDemanded(given.r, scope, visit);
                     return;
                 }
                 const args: Expr[] = [];
@@ -5965,8 +5862,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // A function extending a previous meaning falls back to it, so no
         // clause matching is no failure (1 + 1 = 3 leaves 1 + 2 to +, and sin
         // (Dual a b) = ... leaves sin 0.0 to the builtin).
+        // (A prelude operator's clauses meet its intrinsic where applied.)
         const own = resolve(entry.type);
-        if (own.k === "overload" && own.choices.length > 1) return;
+        if (own.k === "overload" && own.choices.length > 1 || PRELUDE_OPERATORS.has(head.name)) return;
         const summary = summaryAt(entry.type, args.length);
         if (!summary) return;
         const entries = args.map(a => ({ type: inferred.get(a) ?? dynamic, ...needed(valueEntry(a, scope)) }));
@@ -6323,8 +6221,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const cell = target?.mutable;
         if (cell?.program) {
             if (topLevelDefinition) touchedTopLevel = true;
-            if (cell.invalid) return;
+            // A statement's static run that writes a cell makes its contents
+            // known again, whatever was lost of them before.
             if (executing && programValid && programCells.has(cell)) {
+                cell.invalid = false;
                 cell.value = value() ?? {};
                 accessCell(cell, true);
                 programWrote = true;
@@ -6896,8 +6796,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             if (!name) return undefined;
             if (a.t === "var" && a.name === name) { moves.push(0n); continue; }
             const n = numericOf(value);
-            if (a.t !== "binop" || !["+", "-"].includes(a.op) || !builtinAt(a, summary.scope) || a.l.t !== "var" || a.l.name !== name || a.r.t !== "int" || n?.kind !== "int") return undefined;
-            moves.push(a.op === "+" ? a.r.v : -a.r.v);
+            const step = operands(a);
+            if (!step || !["+", "-"].includes(step.op) || !builtinAt(step, summary.scope) || step.l.t !== "var" || step.l.name !== name || step.r.t !== "int" || n?.kind !== "int") return undefined;
+            moves.push(step.op === "+" ? step.r.v : -step.r.v);
         }
         if (list < 0 || !range) return undefined;
         const length = range.hi === null ? undefined : (range.step > 0n ? range.hi >= range.lo : range.hi <= range.lo) ? (range.hi - range.lo) / range.step + 1n : 0n;
@@ -7208,7 +7109,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             let r: Known | Tail | undefined;
             if (!fresh && env.size === 0 && (e.t === "app" || e.t === "binop" || e.t === "block")) r = evaluateShared(e, scope, depth);
             else switch (e.t) {
-                case "binop": r = e.reassociate ? evaluateKnown(regrouped(e, scope), env, scope, depth) : evaluateBinop(e, env, scope, depth); break;
+                case "binop": r = evaluateKnown(regrouped(e, scope), env, scope, depth); break;
                 case "app": app = true; r = evaluateAppExpr(e, env, scope, depth); break;
                 case "block": r = evaluateBlock(e, env, scope, depth); break;
                 default: r = evaluateOther(e, env, scope, depth);
@@ -7233,9 +7134,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         return result;
     }
     function evaluateAppExpr(e: Extract<Expr, { t: "app" }>, env: Map<string, Known>, scope: Scope, depth: number): Known | Tail | undefined {
-        // (op) a b is a op b here too.
-        const infix = e.f.t === "app" && e.f.f.t === "var" && !env.has(e.f.f.name) ? infixSpelling(e, scope) : undefined;
-        if (infix) return new Tail(infix, env, scope, depth);
+        // An operator is its builtin where it is the builtin here; a program's,
+        // or an overload whose clauses take the operands, is a call.
+        const given = operands(e);
+        if (given && !env.has(given.op) && builtinAt(given, scope)) {
+            return given.op === "$" ? new Tail(appliedCall(e, given.l, given.r), env, scope, depth) : evaluateOperator(given.op, given.l, given.r, env, scope, depth);
+        }
         return evaluateApp(e, env, scope, depth);
     }
     function evaluateOther(e: Expr, env: Map<string, Known>, scope: Scope, depth: number): Known | undefined {
@@ -7428,15 +7332,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             return result;
         };
     }
-    // A binary operator on known operands.
-    function evaluateBinop(e: Extract<Expr, { t: "binop" }>, env: Map<string, Known>, scope: Scope, depth: number): Known | undefined {
-        // A user's operator is a call, as is an overload of a builtin one.
-        // An overload of a prelude operator is its builtin for operands of
-        // types its clauses do not accept, as inferred.
-        if (!env.has(e.op) && !builtinAt(e, scope)) return evaluateKnown(operatorCall(e), env, scope, depth);
-        if (env.has(e.op)) { incomplete = true; return undefined; }
-        return evaluateOperator(e.op, e.l, e.r, env, scope, depth);
-    }
     // A prelude operator's builtin meaning on its operands, written infix
     // (a + b) or called (intrinsics.add a b): one evaluation for both.
     function evaluateOperator(op: string, left: Expr, right: Expr, env: Map<string, Known>, scope: Scope, depth: number): Known | undefined {
@@ -7568,6 +7463,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (entry && !entry.mono && isFunction(entry.type)) {
             let t: Ty | undefined = resolve(entry.type);
             if (t.k === "overload") t = resolve(t.choices[0]);
+            // (A builtin takes as many as its arity: set c is a function.)
+            if (t.k === "intrinsic" && args.length < (t.arity ?? 1) - (t.args?.length ?? 0)) return { fn: { e, env: [...env], scope } };
             for (let n = 0; n < args.length; n++) t = t?.k === "fn" ? resolve(t.output) : undefined;
             if (t?.k === "fn") return { fn: { e, env: [...env], scope } };
         }
@@ -8141,15 +8038,17 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const last = e.stmts[e.stmts.length - 1];
                 return shadows || !last ? undefined : shapeOf(last, params, scope);
             }
-            case "binop": {
-                if (!["+", "-", "*", "/", "%", "^"].includes(e.op) || !builtinAt(e, scope)) return undefined;
-                const length = lengthOf(shapeOf(e.l, params, scope)) ?? lengthOf(shapeOf(e.r, params, scope));
-                return length && { length };
-            }
             case "app": {
                 // A match on a Bool (c ? a : b): what its alternatives share.
                 const selection = boolSelection(e);
                 if (selection) return selection.alternatives.map(a => shapeOf(a.body, params, scope)).reduce(meetShapes);
+                // Arithmetic keeps a list's length: [1,2] * 2 has two.
+                const given = operands(e);
+                if (given) {
+                    if (!["+", "-", "*", "/", "%", "^"].includes(given.op) || !builtinAt(given, scope)) return undefined;
+                    const length = lengthOf(shapeOf(given.l, params, scope)) ?? lengthOf(shapeOf(given.r, params, scope));
+                    return length && { length };
+                }
                 const args: Expr[] = [];
                 let head: Expr = e;
                 while (head.t === "app") { args.unshift(head.a); head = head.f; }
@@ -8282,6 +8181,92 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // monad from another, when that one has a type). The result is either
     // alternative's: a type chosen by a value known only when it runs is one
     // of theirs, checked then; lists of one length keep it.
+    // An operator given its operands (a op b, f $ x, (op) a b): the builtin's
+    // typing, or undefined where it is a call like any other (a program's
+    // operator, or an overload whose clauses take the operands).
+    const joinedCalls = new WeakSet<Expr>(), appliedCalls = new WeakMap<Expr, Expr>();
+    // The call f x that ($ f) x is, made once, at its place.
+    function appliedCall(e: Expr, f: Expr, a: Expr): Expr {
+        let call = appliedCalls.get(e);
+        if (!call) {
+            call = { t: "app", f, a };
+            const at = sourceLocations.get(e);
+            if (at) sourceLocations.set(call, at);
+            appliedCalls.set(e, call);
+        }
+        return call;
+    }
+    function inferOperator({ op, l: left, r: right }: Operands, e: Expr, scope: Scope, expected?: Ty): Ty | undefined {
+        // Against a type, a lambda written in place is read as one, as at
+        // runtime: (a -> b) == typeOf f.
+        if (op === "==" || op === "!=") {
+            const [l, r] = [lambdaLiteral(left), lambdaLiteral(right)];
+            if (l || r) {
+                const t = resolve(l ? infer(right, scope) : infer(left, scope));
+                if (t.k === "type" || t.k === "atom" && t.name === "Type") {
+                    if (l) lambdaType(l, scope, new Map());
+                    if (r) lambdaType(r, scope, new Map());
+                    return atom("Bool");
+                }
+            }
+        }
+        const bound = scope.get(op);
+        if (!bound) return problem(`unbound operator '${op}'`, e);
+        const placedAt = (x: Expr) => { const at = sourceLocations.get(e); if (at) sourceLocations.set(x, at); return x; };
+        // The prelude's a | b is intrinsics.union [a,b] (a & b its
+        // intersection): checked as that call, so a union of types is that
+        // type (Int | String), as at runtime.
+        // (Not in code a call reads: Lambda [n | (n > 0)] [e] is a guard.)
+        if ((op === "|" || op === "&") && bound.builtin && !readingCode) {
+            return infer(placedAt({ t: "app", f: { t: "recordAccess", rec: { t: "var", name: "intrinsics" }, field: op === "|" ? "union" : "intersection" }, a: { t: "list", v: [left, right] } }), scope, expected);
+        }
+        // A record ++ a record written here is the record [[..] = r, ...]
+        // with the written one's items, as at runtime; the left is inferred
+        // once, under a name the expansion reads.
+        if (op === "++" && bound.builtin && right.t === "record" && right.items && !joinedCalls.has(e)) {
+            const held: Expr = { t: "var", name: JOINED }, child: Scope = new BlockScope(scope);
+            const l = infer(left, scope);
+            child.set(JOINED, { type: l });
+            if (resolve(l).k === "record") return infer({ ...right, v: [["_", held], ...right.v], items: [opening(held), ...right.items] }, child, expected);
+            const call = placedAt({ t: "app", f: placedAt({ t: "app", f: { t: "var", name: op }, a: held }), a: right });
+            joinedCalls.add(call);
+            return infer(call, child, expected);
+        }
+        let builtin = builtinOperator(bound.type), types: [Ty, Ty] | undefined;
+        if (builtin === undefined) {
+            // A program's operator is applied like any function. One that
+            // overloads a prelude operator falls back to its builtin meaning
+            // for operands its clauses do not accept.
+            // ((::) = Cons rebinds the operator; it does not overload it.)
+            if (!PRELUDE_OPERATORS.has(op) || constructorOperators.has(op)) return undefined;
+            const l = infer(left, scope), r = infer(right, scope);
+            // Operands not known yet (a parameter's) choose when they are.
+            if ([l, r].some(x => ["var", "operation"].includes(resolve(x).k))) return operation(`overloaded:${op}`, [bound.type, l, r]);
+            if (overloadAccepts(bound.type, l, r)) return undefined;
+            // An operand converted through a to instance, as at runtime.
+            const promoted = promotedOperands(op, l, r, e);
+            if (promoted && overloadAccepts(bound.type, ...promoted)) {
+                return application(application(copy(bound.type), { type: promoted[0] }, left), { type: promoted[1] }, right);
+            }
+            builtin = op;
+            types = [l, r];
+        }
+        // f $ x is the call f x.
+        if (builtin === "$") return infer(appliedCall(e, left, right), scope, expected);
+        // A numeric result constraint disambiguates arithmetic from callable
+        // iteration. Do not guess numeric inputs otherwise.
+        const resultConstraint = expected && resolve(expected);
+        const constrain = (value: Ty): Ty => {
+            if (["+", "-", "*"].includes(builtin!) && resultConstraint?.k === "atom" &&
+                NUMERIC_TYPES.includes(resultConstraint.name) && resolve(value).k === "var") {
+                unify(value, resultConstraint, e);
+            }
+            return value;
+        };
+        const [a, b] = types ?? [constrain(infer(left, scope)), constrain(infer(right, scope))];
+        if (builtin !== "++") { closed(a); closed(b); }
+        return operatorApplication(builtin, { type: a, index: index(left, scope) }, { type: b, index: index(right, scope) }, e);
+    }
     // A match on a Bool (c ? a : b) whose value is known takes its
     // alternative, as the run does: another, which never runs, is typed only
     // where it can be (see typesInTrial), for what it tells (x ? return [] :

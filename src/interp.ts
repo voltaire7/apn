@@ -1752,16 +1752,8 @@ export class Interpreter {
                         r = v;
                         break;
                     }
-                    case "binop": {
-                        if (e.reassociate) { next = new TailCall(this.regrouped(e), this.env); break; }
-                        // The builtin ~ with written alternatives runs here, as
-                        // a call of it does, its chosen body in place of the match.
-                        const written = e.op === "~" ? writtenMatch(e) : undefined;
-                        if (written && this.preludeCons() && this.isBuiltinMatch(this.env.get("~"))) { next = this.coreMatch(written); break; }
-                        r = this.evalBinop(e);
-                        break;
-                    }
-                    // -x is negate x and !x is not x, with what those mean here.
+                    // (Another binop is its core, read above.)
+                    case "binop": next = new TailCall(this.regrouped(e), this.env); break;
                     case "app": {
                         if (!shape) { shape = this.nameShapeAt(e); shapeScope = this.env; }
                         // A Bool given [True = a, False = b], with the prelude's get
@@ -1772,6 +1764,9 @@ export class Interpreter {
                         // its chosen body in place of the match.
                         const written = e.f.t === "app" && e.f.f.t === "var" ? writtenMatch(e) : undefined;
                         if (written && this.preludeCons() && this.isBuiltinMatch(this.env.get(((e.f as Extract<Expr, { t: "app" }>).f as Extract<Expr, { t: "var" }>).name))) { next = this.coreMatch(written); break; }
+                        const operated = this.operated(e);
+                        if (operated instanceof TailCall) { next = operated; break; }
+                        if (operated) { r = operated; break; }
                         // Arguments stay lazy; a completed call can hand its body
                         // straight back to this loop instead of nesting eval calls.
                         const head = this.eval(e.f);
@@ -1864,18 +1859,6 @@ export class Interpreter {
                         r = this.keepType(rec, { kind: "record", v: [...new Map([...base, ...spread.v])] });
                         break;
                     }
-                    case "pipe": {
-                        const dollar = this.env.get("$");
-                        if (!(dollar?.kind === "native" && dollar.name === "intrinsics.apply" && !dollar.applied.length)) {
-                            r = this.evalBinop({ t: "binop", op: "$", l: e.f, r: e.x });
-                            break;
-                        }
-                        const head = this.eval(e.f);
-                        this.writtenApplication = true;
-                        const result = this.apply(head, mkThunk(e.x, this.env), false, true, tailLoad);
-                        if (result instanceof TailCall) next = result; else r = result;
-                        break;
-                    }
                     case "block": {
                         // A do-block is its expansion, return [] >>= (_ -> body): body,
                         // as return x >>= f is f x, in every monad but IO, where it is
@@ -1956,34 +1939,40 @@ export class Interpreter {
         }
     }
 
-    evalBinop(e: Extract<Expr, { t: "binop" }>): Value {
-        // (A String is a list: 'x' :: "yz" is "xyz".)
-        if (e.op === "::" && ["int", "float", "bool", "char", "record", "lambda"].includes(e.r.t)) {
-            // Reject a definitely non-list tail without evaluating either side.
-            // Unknown tails stay lazy, so head (1:missing) remains productive.
-            if (this.isListCons(this.env.get("::"))) {
-                throw new APNError("runtime", `cons tail expected a list, got ${e.r.t}`);
-            }
+    // An operator's call (op a) b, op bound to its intrinsic (the prelude's
+    // (+) is intrinsics.add), computed in place: a strict one evaluates its
+    // operands now, and ($ f) x is the call f x.
+    private applied = new WeakMap<Expr, Expr>();
+    private operated(e: Extract<Expr, { t: "app" }>): Value | TailCall | undefined {
+        if (e.f.t !== "app" || e.f.f.t !== "var") return undefined;
+        const bound = this.env.get(e.f.f.name);
+        const f = bound && (bound.kind === "thunk" || bound.kind === "deferred" ? this.reference(bound) : bound);
+        if (f?.kind !== "native" || f.applied.length) return undefined;
+        const [left, right] = [e.f.a, e.a];
+        const op = this.joins(f) ? undefined : PRIMITIVE_OPERATORS.get(f.name);
+        if (!op) {
+            // (An operand the joined clauses force first is forced here, as the
+            // builtin's are: see firstForced.)
+            const l = this.delay(left), r = this.delay(right);
+            const first = this.attachments.size ? this.joinedFirst(f, [l, r]) : undefined;
+            if (!first) return undefined;
+            this.force(first);
+            return this.apply(this.apply(f, l), r);
         }
-        const bound = this.env.get(e.op);
-        if (bound === undefined) throw new APNError("runtime", `unbound operator '${e.op}'`);
-        const f = bound.kind === "thunk" || bound.kind === "deferred" ? this.reference(bound) : bound;
-        // A prelude operator bound to its intrinsic runs it directly; strict
-        // ones evaluate their operands in place.
-        const op = f.kind === "native" && !f.applied.length && !this.joins(f) ? PRIMITIVE_OPERATORS.get(f.name) : undefined;
-        if (op && !LAZY_OPERATORS.has(op)) return this.operate(op, this.eval(e.l), this.eval(e.r));
-        const l = this.delay(e.l), r = this.delay(e.r);
-        if (op) {
-            // (A join's type names it: a String's where it is made.)
-            const shape = op === "++" || op === "::" ? this.nameShapeAt(e) : undefined;
-            const joined = this.operate(op, l, r, shape?.name === "String");
-            return shape && shape.name !== "String" ? this.namedBy(joined, shape, this.env) : joined;
+        if (op === "$") {
+            let call = this.applied.get(e);
+            if (!call) { call = { t: "app", f: left, a: right }; const at = sourceLocations.get(e); if (at) sourceLocations.set(call, at); this.applied.set(e, call); }
+            return new TailCall(call, this.env);
         }
-        // (An operand the joined clauses force first is forced here, as the
-        // builtin's are: see firstForced.)
-        const first = f.kind === "native" && this.attachments.size ? this.joinedFirst(f, [l, r]) : undefined;
-        if (first) this.force(first);
-        return this.apply(this.apply(f, l), r);
+        // (A String is a list: 'x' :: "yz" is "xyz".) A tail that is certainly
+        // no list is rejected before either side is evaluated; an unknown one
+        // stays lazy, so head (1 :: missing) is productive.
+        if (op === "::" && ["int", "float", "bool", "char", "record", "lambda"].includes(right.t)) throw new APNError("runtime", `cons tail expected a list, got ${right.t}`);
+        if (!LAZY_OPERATORS.has(op)) return this.operate(op, this.eval(left), this.eval(right));
+        // (A join's type names it: a String's where it is made.)
+        const shape = op === "++" || op === "::" ? this.nameShapeAt(e) : undefined;
+        const joined = this.operate(op, this.delay(left), this.delay(right), shape?.name === "String");
+        return shape && shape.name !== "String" ? this.namedBy(joined, shape, this.env) : joined;
     }
 
     // A record ++ a record: one record, the left's fields, then the right's (a

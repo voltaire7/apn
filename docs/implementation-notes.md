@@ -16,7 +16,7 @@ alongside the code, and don't restate the user-facing rules here.
 - `Env` is a parent-linked chain of mutable maps. Free variables resolve
   lexically, but bindings are shared by reference.
 - Pipeline: lexer → parser (`Expr` / `Pattern` / `TopLevel` AST) →
-  `Interpreter` (`eval`, `evalBinop`, `apply`, `callNative`, `matchPattern`).
+  `Interpreter` (`eval`, `operated`, `apply`, `callNative`, `matchPattern`).
 - `APNError` carries every user-facing failure; see `docs/errors.md`.
 - `ReplEditor` (`src/repl.ts`) is the raw-mode line editor, with a plain loop
   for piped stdin; see `docs/repl.md`.
@@ -246,24 +246,26 @@ Operators: the lexer reads a maximal run of operator characters as one token;
 the parser seeds its fixity table from `lib/prelude.apn` at module load and
 pre-scans every parsed source for fixity declarations, which persist across
 parses (later REPL input). The prelude binds each operator to an `intrinsics.*`
-native (`PRIMITIVE_OPERATORS` in `src/parser.ts`), forced at startup so a
-binop finds the native itself: `evalBinop` then runs `operate` directly
-(strict operands evaluated in place, `::`/`++`/`&&`/`||`/`$` over thunks) and
-applies any other binding as a function, unless clauses joined it (`joins`).
+native (`PRIMITIVE_OPERATORS` in `src/parser.ts`), forced at startup so an
+operator's call `(op a) b` (what `a op b` is, `operatorExpansion`) finds the
+native itself: `operated` then runs `operate` directly (strict operands
+evaluated in place, `::`/`++`/`&&`/`||` over thunks, `$` as the call) and any
+other binding is applied as a function, unless clauses joined it (`joins`).
 A `clauseFn` defined for a function its own scope binds otherwise, with that
 binding's arity (`knownArity`, which runs no thunk but a field alias; the
 checker's `overloaded`), keeps it as `fallback`; a checked write accepts an
 imported one over the binding it extends. In the checker an operator name has its intrinsic's type, through
-the prelude's alias ((+) = intrinsics.add); a binop on another binding is inferred as the call `(op l) r`, and an overload
-of a prelude operator falls back to the builtin rule when its clauses do not
-accept known operand types; operands not known yet make an `overloaded:op`
-operation that chooses once they are. `(op)` parses as the name `op`;
-`infixSpelling` has the checker read `(op) a b` as the binop and a lone `(op)`
-as `$L, $R -> $L op $R`, and `operatorApplication` and `prefixApplication`
-are the one typing a binop or unop shares with a call of the intrinsic
-(`intrinsics.add`, `negate`, `not`). The checker's evaluator reads `(op)` the
-same way, and `evaluateOperator` is the builtin meaning a binop and a call of
-the intrinsic share (`evaluateBinop` only chooses a program's overload). Clauses joining a function
+the prelude's alias ((+) = intrinsics.add). `operands` reads an operator given
+two operands however written (`a op b`, `f $ x`, `(op) a b`), and
+`inferOperator`, from the application case, types it: the builtin's rule, or
+undefined for a call like any other (another binding, or an overload of a
+prelude operator whose clauses accept the known operand types); operands not
+known yet make an `overloaded:op` operation that chooses once they are. A lone
+`(op)` is read as `$L, $R -> $L op $R` (`infixSpelling`), and
+`operatorApplication` and `prefixApplication` are the one typing an operator
+shares with a call of the intrinsic (`intrinsics.add`, `negate`, `not`). The
+checker's evaluator reads operators the same way, and `evaluateOperator` is
+the builtin meaning they share with a call of the intrinsic. Clauses joining a function
 get an `overload` type of themselves and the previous meaning (also for their own
 recursive calls); an overload's partial calls, an intrinsic's included, stay an
 `overload` for the next argument to decide. Clauses joining a function the
@@ -429,7 +431,7 @@ Behavior: `docs/templates-and-types.md`, `docs/zero-initialization.md`.
   function's own clauses or builtin, so the operator and range fast paths
   step aside (`joins`). The argument they would force first (`firstForced`:
   every clause an evaluated argument does not already reject forces it first)
-  is forced by their caller, `evalBinop` for an operator, as the builtin's
+  is forced by their caller, `operated` for an operator, as the builtin's
   operands are, so recursion through it (`1 + count (n - 1)` with `glsl`
   loaded) is as deep and as lazy as through the builtin. Tests:
   `tests/operators-test.ts`. The checker overloads the function with them
@@ -870,7 +872,7 @@ Behavior: `docs/gradual-and-dependent-types.md`.
   shape), which `evaluateKnown` evaluates by looping: an evaluated call costs
   no frames of its own, only what is pending around it (`1 + f x`'s `+`).
   Keep those steps returning a `Tail`, and the pending paths
-  (`evaluateBinop`, `evaluateOperator`) free of per-call closures. A ternary or clause set whose first result has no facts stops
+  (`evaluateOperator`) free of per-call closures. A ternary or clause set whose first result has no facts stops
   early, so recursion over unknown values stays cheap. A value over
   parameters gets only `SYMBOLIC_BUDGET` (it is decided again at each call);
   one over none gets `QUICK_BUDGET` at first, and if that runs out it waits

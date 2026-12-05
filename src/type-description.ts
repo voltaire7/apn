@@ -1,4 +1,4 @@
-import { boolSelection, coreOf, type Expr, matchedClauses, type Pattern } from "./ast.ts";
+import { boolSelection, coreOf, type Expr, matchedClauses, operands, type Operands, type Pattern } from "./ast.ts";
 import { type Env, type Value, type VariantFamily, typeToString } from "./types.ts";
 import { numericType, NUMERIC_TYPES } from "./type-system.ts";
 import { builtinSignature } from "./type-checker.ts";
@@ -243,6 +243,27 @@ export function describeType(value: Value, element = false): string {
         if (f.tag === "var") unify(f, arrow(argument, result));
         return result;
     }
+    // An operator given its operands, a op b or (op) a b.
+    function operator({ op, l: left, r: right }: Operands, env: Env, locals: Map<string, Shape>): Shape {
+        if (["==", "!=", "<", ">", "<=", ">=", "&&", "||"].includes(op)) return named("Bool");
+        const l = expr(left, env, locals), r = expr(right, env, locals);
+        if (op === "::") return cons(l, r);
+        if (op === "$") return apply(l, r);
+        if (op === "\\") {
+            const input = fresh(); return arrow(input, apply(l, apply(r, input)));
+        }
+        // The monad operators have one type, whatever instances they have.
+        if ([">>=", ">>", "<*>", "<$>", "=<<"].includes(op) && env.get(op)) return apply(apply(inspect(env.get(op)!), l), r);
+        const a = resolve(l), b = resolve(r);
+        if (["+", "-", "*"].includes(op) && a.tag === "name" && b.tag === "name" && NUMERIC_TYPES.includes(a.name) && NUMERIC_TYPES.includes(b.name)) {
+            if (a.name === b.name) return a;
+            // An integer literal takes the other operand's type, as at runtime (k + 1).
+            if (right.t === "int") return a;
+            if (left.t === "int") return b;
+        }
+        // The remaining overloaded operators have no single sound static rule.
+        return fresh();
+    }
     function expr(e: Expr, env: Env, locals = new Map<string, Shape>()): Shape {
         if (--budget < 0) return fresh();
         const core = coreOf(e);
@@ -262,33 +283,14 @@ export function describeType(value: Value, element = false): string {
             case "record": return named("Record");
             case "lambda": return fn(e.params.map(name => ({ p: "var", name })), e.body, env, [], locals);
             case "patternLambda": return fn(e.params, e.body, env, [], locals);
-            case "app": case "pipe": {
+            case "app": {
+                const given = operands(e);
+                if (given && !locals.has(given.op)) return operator(given, env, locals);
                 if (e.f.t === "var" && !locals.has(e.f.name)) {
                     const v = env.get(e.f.name);
                     if (v?.kind === "type") return named(v.name);
                 }
-                return apply(expr(e.f, env, locals), expr(e.t === "app" ? e.a : e.x, env, locals));
-            }
-            case "binop": {
-                if (["==", "!=", "<", ">", "<=", ">=", "&&", "||"].includes(e.op)) return named("Bool");
-                const l = expr(e.l, env, locals), r = expr(e.r, env, locals);
-                if (e.op === "::") return cons(l, r);
-                if (e.op === "\\") {
-                    const input = fresh(); return arrow(input, apply(l, apply(r, input)));
-                }
-                // The monad operators have one type, whatever instances they have.
-                if ([">>=", ">>", "<*>", "<$>", "=<<"].includes(e.op) && !locals.has(e.op) && env.get(e.op)) {
-                    return apply(apply(inspect(env.get(e.op)!), l), r);
-                }
-                const a = resolve(l), b = resolve(r);
-                if (["+", "-", "*"].includes(e.op) && a.tag === "name" && b.tag === "name" && NUMERIC_TYPES.includes(a.name) && NUMERIC_TYPES.includes(b.name)) {
-                    if (a.name === b.name) return a;
-                    // An integer literal takes the other operand's type, as at runtime (k + 1).
-                    if (e.r.t === "int") return a;
-                    if (e.l.t === "int") return b;
-                }
-                // The remaining overloaded operators have no single sound static rule.
-                return fresh();
+                return apply(expr(e.f, env, locals), expr(e.a, env, locals));
             }
             case "block": {
                 const scope = new Map(locals);

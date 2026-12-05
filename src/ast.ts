@@ -1,6 +1,7 @@
 import type { Numeric, Real } from "./numbers.ts";
 import type { DefClause } from "./types.ts";
 import { APNError, missingTypeParameters } from "./errors.ts";
+import { OPERATOR_CHARS } from "./lexer.ts";
 
 // ---------------- AST ----------------
 
@@ -869,8 +870,31 @@ export function coreOf(e: Expr): Expr | undefined {
         case "ternary": return ternaryExpansion(e);
         case "recordAccess": return e.scoped ? scopedExpansion(e) : fieldExpansion(e);
         case "pluck": return e.quoted !== false ? selectionExpansion(e) : undefined;
+        // (A chain regrouped where it runs needs its scope's fixities.)
+        case "binop": return e.reassociate ? undefined : operatorExpansion(e);
+        case "pipe": return operatorExpansion(e);
         default: return undefined;
     }
+}
+// An operator given its two operands, however written: a op b, f $ x, or the
+// call (op a) b they are.
+export type Operands = { op: string; l: Expr; r: Expr };
+export function operands(e: Expr): Operands | undefined {
+    if (e.t === "binop") return { op: e.op, l: e.l, r: e.r };
+    if (e.t === "pipe") return { op: "$", l: e.f, r: e.x };
+    if (e.t !== "app" || e.f.t !== "app" || e.f.f.t !== "var" || ![...e.f.f.name].every(c => OPERATOR_CHARS.includes(c))) return undefined;
+    return { op: e.f.f.name, l: e.f.a, r: e.a };
+}
+// a op b is (op a) b, and f $ x is ($ f) x: the operator applied, as any
+// function is, with what it means where written.
+export function operatorExpansion(e: Extract<Expr, { t: "binop" | "pipe" }>): Expr {
+    let core = sugar.get(e);
+    if (core) return core;
+    const [op, l, r] = e.t === "binop" ? [e.op, e.l, e.r] : ["$", e.f, e.x];
+    const partial = placed({ t: "app", f: placed({ t: "var", name: op }, e), a: l }, e);
+    core = placed({ t: "app", f: partial, a: r }, e);
+    sugar.set(e, core);
+    return core;
 }
 // -x is negate x and !x is not x, with whatever those mean where written.
 export function prefixExpansion(e: Extract<Expr, { t: "unop" }>): Expr {
