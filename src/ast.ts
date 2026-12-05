@@ -860,6 +860,18 @@ export function doExpansion(e: Extract<Expr, { t: "block" }>): Expr | undefined 
     sugar.set(e, core);
     return core;
 }
+// The core a sugar node is wherever it is written (-x, c ? a : b, v.x,
+// v.(e), v.[a, b]): every reader, the run, the checker and its analyses,
+// reads it in the node's place.
+export function coreOf(e: Expr): Expr | undefined {
+    switch (e.t) {
+        case "unop": return prefixExpansion(e);
+        case "ternary": return ternaryExpansion(e);
+        case "recordAccess": return e.scoped ? scopedExpansion(e) : fieldExpansion(e);
+        case "pluck": return e.quoted !== false ? selectionExpansion(e) : undefined;
+        default: return undefined;
+    }
+}
 // -x is negate x and !x is not x, with whatever those mean where written.
 export function prefixExpansion(e: Extract<Expr, { t: "unop" }>): Expr {
     let core = sugar.get(e);

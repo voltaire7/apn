@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, prefixExpansion, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion, declaration, doExpansion } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, writtenMatch, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, updateExpansion, declaration, doExpansion, coreOf } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -3357,7 +3357,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // The operand of a call of the prelude's not or negate, however written:
     // !x is not x and -x is negate x, so both spellings read alike.
     function prefixOperand(e: Expr, scope: Scope, name: "not" | "negate"): Expr | undefined {
-        const call = e.t === "unop" ? prefixExpansion(e) : e;
+        const call = coreOf(e) ?? e;
         return call.t === "app" && call.f.t === "var" && call.f.name === name && scope.get(name)?.builtin ? call.a : undefined;
     }
 
@@ -5026,6 +5026,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         }
     }
     function inferExpression(e: Expr, scope: Scope, expected?: Ty): Ty {
+        // Sugar is its core, typed in its place.
+        const core = coreOf(e);
+        if (core) return infer(core, scope, expected);
         switch (e.t) {
             case "int":
                 return atom("Int");
@@ -5208,7 +5211,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const written = e.t === "app" && e.f.t === "app" && e.f.f.t === "var" && e.f.f.name === "~" && scope.get("~")?.builtin && preludeCons(scope) ? writtenMatch(e) : undefined;
                 if (written) return inferMatch(written, e, scope);
                 const selection = boolSelection(e);
-                if (selection && preludeSelection(selection, scope)) return inferMatch(selection, e, scope);
+                if (selection && preludeSelection(selection, scope)) return inferSelection(selection, e, scope, expected);
                 // A call reading code (toAST [_], Lambda [x] [x]) reads its arguments as code.
                 let reader: Expr = e.f;
                 while (reader.t === "app") reader = reader.f;
@@ -5306,7 +5309,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (claimed?.k === "list" && claimed.length) {
                     let inner: Expr = a;
                     while (inner.t === "block" && inner.stmts.length === 1) inner = inner.stmts[0];
-                    matchClaims.set(inner.t === "ternary" ? ternaryExpansion(inner) : inner, claimed.length);
+                    matchClaims.set(coreOf(inner) ?? inner, claimed.length);
                 }
                 // _ given to a type or a constructor is any type, as at runtime.
                 let argumentType = a.t === "placeholder" && (resolved.k === "type" || resolved.k === "fn" && resolved.constructs)
@@ -5484,33 +5487,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return unknown();
             }
             case "pluck": {
-                if (e.quoted !== false) return infer(selectionExpansion(e), scope, expected);
                 const rec = resolve(infer(e.rec, scope));
                 if (rec.k === "list") return problem("a list has no fields", e, LIST_FIELDS);
                 if (e.values) infer(e.values, scope);
                 return unknown();
-            }
-            case "recordAccess": return infer(e.scoped ? scopedExpansion(e) : fieldExpansion(e), scope, expected);
-            case "ternary": {
-                // A condition whose value is known takes its branch, as the run
-                // does: the other, which never runs, is typed only where it can
-                // be (see typesInTrial), for what it tells (x ? return [] : Err
-                // "no" is a Result), and left out where it cannot (False ? head
-                // [] : 0). (A condition over a function's parameters is known
-                // only in a call typed for its arguments; its own definition
-                // types both.)
-                {
-                    const known = peek(() => resolveKnown(computed(e.cond, scope)), {} as Known);
-                    if (known.boolean !== undefined && !typesInTrial(known.boolean ? e.els : e.then, scope)) {
-                        // (Every call being typed now depends on these values.)
-                        callFrames.forEach(frame => frame.decided = true);
-                        infer(e.cond, scope);
-                        return infer(known.boolean ? e.then : e.els, scope, expected);
-                    }
-                    const made = infer(ternaryExpansion(e), scope, expected), chosen = resolve(made);
-                    if (known.boolean === undefined && known.cut && chosen.k === "type" && chosen.chosen) budgetCut(e.cond);
-                    return made;
-                }
             }
             case "binop": {
                 if (e.reassociate) return infer(regrouped(e, scope), scope, expected);
@@ -5590,8 +5570,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (op === "$" && !isExplicit(a) && !isExplicit(b)) return application(a, { type: b, ...valueEntry(e.r, scope) }, e.r);
                 return operatorApplication(op, { type: a, index: index(e.l, scope) }, { type: b, index: index(e.r, scope) }, e);
             }
-            // -x is negate x and !x is not x, with what those mean here.
-            case "unop": return infer(prefixExpansion(e), scope, expected);
             case "block": {
                 // A do-block is its expansion: >>= and >>, as Haskell's.
                 const done = doExpansion(e);
@@ -5878,6 +5856,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // Each expression evaluating e certainly evaluates, e included.
     function walkDemanded(e: Expr, scope: Scope, visit: (e: Expr) => void): void {
         visit(e);
+        const core = coreOf(e);
+        if (core) return walkDemanded(core, scope, visit);
         switch (e.t) {
             case "block":
                 for (const s of e.stmts) {
@@ -5885,14 +5865,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     else if (s.t !== "stmDef" && s.t !== "patDef" && s.t !== "typeDef" && s.t !== "setItem" && s.t !== "setFields") walkDemanded(s, scope, visit);
                 }
                 return;
-            case "ternary": {
-                walkDemanded(e.cond, scope, visit);
-                // (A known condition runs its branch.)
-                const known = knownTruth(e.cond, scope);
-                if (known !== undefined) walkDemanded(known ? e.then : e.els, scope, visit);
-                return;
-            }
-            case "unop": walkDemanded(prefixExpansion(e), scope, visit); return;
             case "binop": {
                 // An operator the prelude defines is a call of its definition.
                 if (builtinOperator(scope.get(e.op)?.type) !== e.op) {
@@ -5909,6 +5881,16 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return;
             }
             case "pipe": case "app": {
+                // A match on a Bool (c ? a : b) runs its value, and the
+                // alternative a known truth takes.
+                const selection = e.t === "app" ? boolSelection(e) : undefined;
+                if (selection && preludeSelection(selection, scope)) {
+                    walkDemanded(selection.value, scope, visit);
+                    const known = knownTruth(selection.value, scope);
+                    const taken = selection.alternatives.find(({ params: [p] }) => p.p === "bool" && p.v === known);
+                    if (taken) walkDemanded(taken.body, scope, visit);
+                    return;
+                }
                 const args: Expr[] = [];
                 let head: Expr = e;
                 for (;;) {
@@ -7221,13 +7203,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // tail-recursive walk keeps one depth however many steps it takes.
         const nested = depth + 1;
         for (;;) {
+            const core = coreOf(e);
+            if (core) { e = core; continue; }
             let r: Known | Tail | undefined;
             if (!fresh && env.size === 0 && (e.t === "app" || e.t === "binop" || e.t === "block")) r = evaluateShared(e, scope, depth);
             else switch (e.t) {
                 case "binop": r = e.reassociate ? evaluateKnown(regrouped(e, scope), env, scope, depth) : evaluateBinop(e, env, scope, depth); break;
                 case "app": app = true; r = evaluateAppExpr(e, env, scope, depth); break;
                 case "block": r = evaluateBlock(e, env, scope, depth); break;
-                case "ternary": r = evaluateTernary(e, env, scope, depth); break;
                 default: r = evaluateOther(e, env, scope, depth);
             }
             if (r instanceof Tail) { ({ e, env, scope } = r); depth = Math.min(r.depth, nested); fresh = false; continue; }
@@ -7248,10 +7231,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const result = cachedEvaluation(e, scope, depth);
         if (executing && !trial && !executedParts.has(e)) executedParts.set(e, result);
         return result;
-    }
-    function evaluateTernary(e: Extract<Expr, { t: "ternary" }>, env: Map<string, Known>, scope: Scope, depth: number): Known | Tail | undefined {
-        const expansion = ternaryExpansion(e), selection = boolSelection(expansion)!;
-        return preludeSelection(selection, scope) && !env.has("truthy") && !env.has("get") ? matchStep(selection, env, scope, depth) : new Tail(expansion, env, scope, depth);
     }
     function evaluateAppExpr(e: Extract<Expr, { t: "app" }>, env: Map<string, Known>, scope: Scope, depth: number): Known | Tail | undefined {
         // (op) a b is a op b here too.
@@ -7293,7 +7272,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const index = entry.index && !entry.index.terms.size ? entry.index : undefined;
                 return { index, size: entry.size, items: entry.items, cell: entry.cell, range: entry.range, mutable: entry.mutable, boolean: entry.boolean, string: entry.string, char: entry.char, float: entry.float, number: entry.number, tag: entry.tag, payload: entry.payload, fields: entry.fields };
             }
-            case "unop": return evaluateKnown(prefixExpansion(e), env, scope, depth);
             case "list": return known(e.v.map(x => lazyValue(() => value(x), { exprs: [x], env })));
             // A record literal's fields, each computed when demanded, as a list's
             // elements are; a spread is computed now, for its field names.
@@ -7317,8 +7295,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             // f $ x applies f to x.
             case "pipe": return evaluateKnown({ t: "app", f: e.f, a: e.x }, env, scope, depth);
-            // v.x: a record's field, or what get gives another value for "x".
-            case "recordAccess": return evaluateKnown(e.scoped ? scopedExpansion(e) : fieldExpansion(e), env, scope, depth);
             // Code this evaluator does not follow may have effects: mark it skipped.
             default: incomplete = true; return undefined;
         }
@@ -8151,6 +8127,8 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // whole argument; otherwise only its length is known). Value-level and
     // conservative: folds, cons, appends and filters give no shape.
     function shapeOf(e: Expr, params: { name?: string; exact: boolean }[], scope: Scope): Shape | undefined {
+        const core = coreOf(e);
+        if (core) return shapeOf(core, params, scope);
         switch (e.t) {
             case "var": {
                 const n = params.findIndex(p => p.name === e.name);
@@ -8163,14 +8141,15 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const last = e.stmts[e.stmts.length - 1];
                 return shadows || !last ? undefined : shapeOf(last, params, scope);
             }
-            case "ternary": return meetShapes(shapeOf(e.then, params, scope), shapeOf(e.els, params, scope));
-            case "unop": return shapeOf(prefixExpansion(e), params, scope);
             case "binop": {
                 if (!["+", "-", "*", "/", "%", "^"].includes(e.op) || !builtinAt(e, scope)) return undefined;
                 const length = lengthOf(shapeOf(e.l, params, scope)) ?? lengthOf(shapeOf(e.r, params, scope));
                 return length && { length };
             }
             case "app": {
+                // A match on a Bool (c ? a : b): what its alternatives share.
+                const selection = boolSelection(e);
+                if (selection) return selection.alternatives.map(a => shapeOf(a.body, params, scope)).reduce(meetShapes);
                 const args: Expr[] = [];
                 let head: Expr = e;
                 while (head.t === "app") { args.unshift(head.a); head = head.f; }
@@ -8303,6 +8282,25 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // monad from another, when that one has a type). The result is either
     // alternative's: a type chosen by a value known only when it runs is one
     // of theirs, checked then; lists of one length keep it.
+    // A match on a Bool (c ? a : b) whose value is known takes its
+    // alternative, as the run does: another, which never runs, is typed only
+    // where it can be (see typesInTrial), for what it tells (x ? return [] :
+    // Err "no" is a Result), and left out where it cannot (False ? head [] :
+    // 0). (A value over a function's parameters is known only in a call typed
+    // for its arguments; its own definition types every alternative.)
+    function inferSelection(selection: CoreMatch, e: Expr, scope: Scope, expected?: Ty): Ty {
+        const known = peek(() => resolveKnown(computed(selection.value, scope)), {} as Known);
+        const taken = selection.alternatives.find(({ params: [p] }) => p.p === "bool" && p.v === known.boolean);
+        if (taken && selection.alternatives.some(a => a !== taken && !typesInTrial(a.body, scope))) {
+            // (Every call being typed now depends on these values.)
+            callFrames.forEach(frame => frame.decided = true);
+            infer(selection.value, scope);
+            return infer(taken.body, scope, expected);
+        }
+        const made = inferMatch(selection, e, scope), chosen = resolve(made);
+        if (known.boolean === undefined && known.cut && chosen.k === "type" && chosen.chosen) budgetCut(selection.value);
+        return made;
+    }
     function inferMatch({ value, alternatives }: CoreMatch, e: Expr, scope: Scope): Ty {
         const input = infer(value, scope), claim = matchClaims.get(e);
         if (resolve(input).k === "var") {

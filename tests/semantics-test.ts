@@ -883,7 +883,7 @@ for (const source of [
 // anything else: a version, a parameter, a local and a module each shadow it,
 // and code written before a version keeps the prelude's.
 for (const [source, expected] of [
-    ["f y = not y\nnot x = 7\n[f True, not True]", "[False, 7]"],
+    ["f y = not y\nnot (x : Int) = 7\n[f True, not 3]", "[False, 7]"],
     ["g not = not 1\ng (x -> x + 1)", "2"],
     ["h x = { head = 5; head + x }\n[h 1, head [3]]", "[6,3]"],
     ["k = (null -> null) 4\n[k, null []]", "[4, True]"],

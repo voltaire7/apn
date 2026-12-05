@@ -118,7 +118,18 @@ own code for the form. Order, least risk first:
    settles it; turning it off changes 19 tests, each a static type ruling a
    clause out (`f ["a"]` skips `(xs : List Int)`).
 6. Last, the remaining checker-only rules (strictness, cells read in order),
-   which become analyses of the core rather than of each form.
+   which become analyses of the core rather than of each form. Begun:
+   `coreOf` gives the core of each sugar node that needs no scope (`-x`,
+   `c ? a : b`, `v.x`, `v.(e)`, `v.[a, b]`), and every reader reads it in
+   the node's place: the run, the checker's typing, its evaluator, what a
+   statement certainly evaluates, shapes, the termination lint, index proofs
+   and type descriptions, each without a case for these forms. A match on a
+   known Bool, however written, types the alternative that never runs only
+   as a trial (it was `?:`'s rule). Learned: a description that reads the
+   core knows more (`not` is `a -> Bool`), so a program's `not x = 7` is a
+   result overload of the prelude's clause, as `f x = True` then `f x = 7`
+   always was. Left: operators and `$` (their checker cases choose between a
+   builtin and a definition), ranges (typed by their bounds) and cells.
 
 Each step is measured by the lines it deletes from both files; a step that
 adds more than it deletes is wrong and is reconsidered.

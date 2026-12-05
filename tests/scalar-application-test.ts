@@ -14,7 +14,7 @@ for (const source of ["'a' 'b'", '0 123']) {
 // A Bool given a value per constructor is its own; the other is not evaluated.
 for (const [source, expected] of [
     ['True [True = "yes", False = "no"]', '"yes"'],
-    ['False [True = missing, False = 7]', '7'],
+    ['False [True = head [], False = 7]', '7'],
     ['(x -> x [True = 1, False = 2]) False', '2'],
     ['map (b -> truthy b [True = "t", False = "f"]) [0,1]', '["f","t"]'],
     ['get x k = "http"; True [True = 1, False = 2]', '1'],

@@ -1,4 +1,4 @@
-import type { Expr, Pattern, TopLevel } from "./ast.ts";
+import { boolSelection, coreOf, type Expr, type Pattern, type TopLevel } from "./ast.ts";
 
 // Proofs of the indices a function's clauses claim for indexed families
 // (app ((Vec n a) Nil) ((Vec m a) ys) = Vec (n + m) a ys). Indices are
@@ -294,10 +294,12 @@ export function proveIndexClaims(name: string, clauses: Clause[], families: Map<
             const known = w.values.get(e.name);
             if (known) return [{ world: w, ...known }];
         }
-        if (e.t === "ternary") {
-            const a = outcomes(e.then, w.clone(), depth + 1), b = outcomes(e.els, w.clone(), depth + 1);
-            if (!a || !b) return undefined;
-            return [...a, ...b].map(o => { o.world.certain = false; return o; });
+        // A match on a Bool (c ? a : b): any of its alternatives'.
+        const selection = boolSelection(coreOf(e) ?? e);
+        if (selection) {
+            const each = selection.alternatives.map(a => outcomes(a.body, w.clone(), depth + 1));
+            if (each.some(o => !o)) return undefined;
+            return each.flat().map(o => { o!.world.certain = false; return o!; });
         }
         const [head, args] = spine(e);
         if (head.t !== "var") return undefined;

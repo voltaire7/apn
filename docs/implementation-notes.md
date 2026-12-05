@@ -135,8 +135,9 @@ intentional evaluation change.
   parameters is its alternatives as clauses (`matchedClauses`) wherever the
   checker or `typeOf` reads a definition.
 - Sugar keeps its written node (printing, `debug`, tools) and runs and checks
-  as its core expansion from `src/ast.ts` (`ternaryExpansion`), built once with
-  each part at its source. The expansion's names mean what they mean there
+  as its core expansion from `src/ast.ts`, built once with each part at its
+  source; `coreOf` gives it for every form that needs no scope, and each
+  reader (run, typing, evaluator, analyses, lint) reads it in place. The expansion's names mean what they mean there
   (no hygiene); the runtime and checker take the builtin `Bool`, `not` and
   `negate`, and the prelude's Bool clauses for `get`, in place (`boolSelection`:
   a match on the Bool) only while those are still the prelude's. The checker

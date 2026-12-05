@@ -4,7 +4,7 @@ import { type NameShape, PRELUDE_FILE, PRELUDE_PLACES } from "./type-checker.ts"
 import { checkInterrupt } from "./interrupt.ts";
 export { checkInterrupt, setInterruptFlag, resetInterrupt } from "./interrupt.ts";
 import { describeElementType, describeType } from "./type-description.ts";
-import { isForTypes, METHOD_INTRINSICS, literals, sourceLocations, boolSelection, ternaryExpansion, writtenMatch, type CoreMatch, type PatternLambda, declaration } from "./ast.ts";
+import { isForTypes, METHOD_INTRINSICS, literals, sourceLocations, boolSelection, writtenMatch, type CoreMatch, type PatternLambda, declaration } from "./ast.ts";
 import { builtinZero } from "./zero-values.ts";
 import { fieldSource, keySource } from "./record-keys.ts";
 import doSource from "../lib/std/do.apn" with { type: "text" };
@@ -19,10 +19,10 @@ import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_T
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion, doExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, updateExpansion, doExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
-import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
+import { coreOf, enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
 import { canonicalTypeText, ioTypeText, compoundArgument, slotField, mkInt, mkBool, mkStr, mkThunk, mkDeferred, mkCons, mkList, rangeValue, typeToString, valueToString, rawString } from "./types.ts";
 import { argument, functionSource, residualSource } from "./function-source.ts";
 import { KEYWORDS, lex } from "./lexer.ts";
@@ -1719,6 +1719,9 @@ export class Interpreter {
             if (this.stack > STACK_LIMIT) throw stackOverflow();
             for (;;) {
                 checkInterrupt();
+                // Sugar is its core, read in its place.
+                const core = coreOf(e);
+                if (core) { e = core; continue; }
                 let r: Value = { kind: "list", v: [] };
                 let next: TailCall | undefined;
                 switch (e.t) {
@@ -1759,7 +1762,6 @@ export class Interpreter {
                         break;
                     }
                     // -x is negate x and !x is not x, with what those mean here.
-                    case "unop": next = new TailCall(prefixExpansion(e), this.env); break;
                     case "app": {
                         if (!shape) { shape = this.nameShapeAt(e); shapeScope = this.env; }
                         // A Bool given [True = a, False = b], with the prelude's get
@@ -1792,11 +1794,6 @@ export class Interpreter {
                     }
                     case "patternLambda": r = { kind: "clauseFn", name: "<lambda>", clauses: [{ params: e.params, body: e.body, guard: e.guard }], arity: e.params.length, env: this.env, applied: [] }; break;
                     case "lambda": r = { kind: "closure", params: e.params, body: e.body, env: this.env }; break;
-                    case "ternary": {
-                        const expansion = ternaryExpansion(e), selection = boolSelection(expansion)!;
-                        next = this.preludeSelection(selection) ? this.coreMatch(selection) : new TailCall(expansion, this.env);
-                        break;
-                    }
                     case "list": {
                         // [a, b] is a :: b :: [], with what :: means here; the
                         // prelude's builds the list in place.
@@ -1841,9 +1838,7 @@ export class Interpreter {
                         if (e.items) this.recordCode.set(r, { exprs: e.items, env: outer });
                         break;
                     }
-                    case "recordAccess": next = new TailCall(e.scoped ? scopedExpansion(e) : fieldExpansion(e), this.env); break;
                     case "pluck": {
-                        if (e.quoted !== false) { next = new TailCall(selectionExpansion(e), this.env); break; }
                         const rec = this.dataValue(this.eval(e.rec));
                         if (this.isList(rec)) throw new APNError("runtime", "a list has no fields", { hint: LIST_FIELDS });
                         throw new APNError("runtime", "record selection expects literal field names");

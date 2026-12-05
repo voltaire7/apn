@@ -1,4 +1,4 @@
-import { type Expr, matchedClauses, type Pattern } from "./ast.ts";
+import { boolSelection, coreOf, type Expr, matchedClauses, type Pattern } from "./ast.ts";
 import { type Env, type Value, type VariantFamily, typeToString } from "./types.ts";
 import { numericType, NUMERIC_TYPES } from "./type-system.ts";
 import { builtinSignature } from "./type-checker.ts";
@@ -245,6 +245,12 @@ export function describeType(value: Value, element = false): string {
     }
     function expr(e: Expr, env: Env, locals = new Map<string, Shape>()): Shape {
         if (--budget < 0) return fresh();
+        const core = coreOf(e);
+        if (core) return expr(core, env, locals);
+        // A match on a Bool (c ? a : b): its value's type is typed too (p x in
+        // p x ? a : b makes p a function), and its alternatives share one.
+        const selection = boolSelection(e);
+        if (selection) { expr(selection.value, env, locals); return selection.alternatives.map(a => expr(a.body, env, locals)).reduce(unify); }
         switch (e.t) {
             case "numeric": return named(numericType(e.v));
             case "int": case "float": case "bool": case "string": case "char":
@@ -263,9 +269,6 @@ export function describeType(value: Value, element = false): string {
                 }
                 return apply(expr(e.f, env, locals), expr(e.t === "app" ? e.a : e.x, env, locals));
             }
-            // The condition is typed too: p x in p x ? a : b makes p a function.
-            case "ternary": expr(e.cond, env, locals); return unify(expr(e.then, env, locals), expr(e.els, env, locals));
-            case "unop": return e.op === "not" ? named("Bool") : expr(e.e, env, locals);
             case "binop": {
                 if (["==", "!=", "<", ">", "<=", ">=", "&&", "||"].includes(e.op)) return named("Bool");
                 const l = expr(e.l, env, locals), r = expr(e.r, env, locals);

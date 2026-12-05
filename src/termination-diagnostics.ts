@@ -1,4 +1,4 @@
-import { sourceLocations, type Expr, type Pattern, type TopLevel } from "./ast.ts";
+import { boolSelection, coreOf, sourceLocations, type Expr, type Pattern, type TopLevel } from "./ast.ts";
 import type { Diagnostic } from "./lint.ts";
 import { definitionsInOrder } from "./unused-diagnostics.ts";
 
@@ -52,27 +52,32 @@ type Clause = { params: Pattern[]; body: Expr; guard?: Expr };
 type Call = { expr: Expr; args: Expr[] };
 
 // Operators that evaluate both operands; : and ++'s right side, and \ are lazy.
-const STRICT = new Set(["+", "-", "*", "/", "%", "^", "==", "!=", "<", ">", "<=", ">=", "&&", "||"]);
+// The operators and prelude functions that evaluate each operand.
+const STRICT = new Set(["+", "-", "*", "/", "%", "^", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "negate", "not", "truthy"]);
 
 // The self-calls (name applied to at least arity arguments) that evaluating e
 // certainly evaluates: through branches and strict operands, not into other
-// functions' arguments, lambdas or blocks.
+// functions' arguments, lambdas or blocks. Sugar is read as its core.
 function strictCalls(e: Expr, name: string, arity: number): Call[] {
+    const core = coreOf(e);
+    if (core) return strictCalls(core, name, arity);
     switch (e.t) {
-        case "ternary": return [...strictCalls(e.cond, name, arity), ...strictCalls(e.then, name, arity), ...strictCalls(e.els, name, arity)];
         case "binop":
             if (STRICT.has(e.op)) return [...strictCalls(e.l, name, arity), ...strictCalls(e.r, name, arity)];
             return e.op === "++" ? strictCalls(e.l, name, arity) : [];
-        // -x is negate x and !x is not x.
-        case "unop": return [...strictCalls(e.e, name, arity), ...name === (e.op === "neg" ? "negate" : "not") && arity <= 1 ? [{ expr: e, args: [e.e] }] : []];
         case "pipe": return strictCalls({ t: "app", f: e.f, a: e.x }, name, arity).map(c => ({ ...c, expr: e }));
         case "app": {
+            // A match on a Bool (c ? a : b) runs its value and one of its branches.
+            const selection = boolSelection(e);
+            if (selection) return [selection.value, ...selection.alternatives.map(a => a.body)].flatMap(x => strictCalls(x, name, arity));
             const args: Expr[] = [];
             let head: Expr = e;
             while (head.t === "app") { args.unshift(head.a); head = head.f; }
             if (head.t === "var" && head.name === name && args.length >= arity) return [{ expr: e, args: args.slice(0, arity) }];
-            // The head is evaluated; its arguments are not, until it uses them.
-            return head.t === "var" ? [] : strictCalls(head, name, arity);
+            // The head is evaluated; its arguments are not, until it uses them
+            // (a strict function's are).
+            if (head.t === "var") return STRICT.has(head.name) ? args.flatMap(a => strictCalls(a, name, arity)) : [];
+            return strictCalls(head, name, arity);
         }
         default: return [];
     }
