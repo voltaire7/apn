@@ -188,9 +188,8 @@ own code for the form. Order, least risk first:
      undecided `return`'s monad, a `String`'s name), so the tree applies it as
      a host function there: elaboration, as Haskell passes type classes.
    The checker keeps typing the lambdas, the readable form of the same trees.
-   Step 7 is done. What still runs as a closure under `--sk` is a block and a
-   record of definitions, each a scope whose names may refer to each other;
-   they become trees when blocks get their expansion (`fix` for recursion).
+   Step 7 is done, and a block of definitions runs as a tree too (one fixed
+   point over its names, [simpler rules](simplification.md), step 6).
 
 Each step is measured by the lines it deletes from both files; a step that
 adds more than it deletes is wrong and is reconsidered.

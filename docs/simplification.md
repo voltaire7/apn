@@ -87,17 +87,23 @@ included. The inferred type is what decides it without running the list, so
 it stays. Folding the three lookups into the one function the tree runner
 uses would move code, not delete it.
 
-## 6. Every function runs as a tree
+## 6. Every function runs as a tree (done)
 
-Now (the tree runner, `apn --sk`): a block and a record of definitions run
+Now (the tree runner, `apn --sk`): a block and a record of definitions ran
 as closures.
 
-Becomes: a block is lambdas (`{ x = e; rest }` is `(x -> rest) e`, a
-definition that uses itself `fix`, names that use each other one `fix` over
-the record of them), as [lambda calculus](lambda.md) already writes it, so
-records (step 2) are too; the showcase is in the comparison (step 3). The
-clauses' order stays a host leaf (step 4). The checker keeps typing a block as a scope, which
+Becomes: a block of definitions and then its value is lambdas over all its
+names, given the parts of one fixed point
+(`{ f = ef; g = eg; body }` is
+`(t -> (f, g -> body) (t 0) (t 1)) (fix (r -> [(f, g -> ef) (r 0) (r 1), ...]))`),
+as [lambda calculus](lambda.md) writes it, a function's clauses joined
+wherever written; the fixed point is the host's, a cycle (`fix` written in
+APN is itself a block). The checker keeps typing a block as a scope, which
 generalizes its definitions as `let` does: only the trees read the lambdas.
+What stays a closure: a block with an action or a pattern binding (a
+do-block), one defining again a name bound outside it (a new version), and a
+written record, whose value is the names it binds. The clauses' order stays a
+host leaf (step 4). Every example and the showcase print the same both ways.
 
 ## Order
 

@@ -38,6 +38,11 @@ export type Host = {
     // clauses, each a function of the clauses after it: the first given the
     // rest, the last given the failure (no clause fits).
     tries(clauses: Clause[], failure: string): string;
+    // Whether a name is bound where the function was written (a block's
+    // definition of it is then a new version, not a recursion).
+    visible(name: string): boolean;
+    // The fixed point (fix f is f (fix f)), a cycle the host ties.
+    fix(): string;
 };
 
 const DEFINITIONS = new Set(["stmDef", "typeDef", "patDef"]);
@@ -52,6 +57,7 @@ export function clausesTree(clauses: Clause[], arity: number, failure: string, h
 const unhosted: Host = {
     elaborates: () => false, match: () => undefined,
     test: () => { throw new Error("a pattern's test is the run's"); }, tries: () => { throw new Error("a clause's order is the run's"); },
+    visible: () => false, fix: () => "fix",
 };
 export function lambdaTree(params: string[], body: Expr): Tree | undefined {
     return clausesTree([{ params: params.map(name => ({ p: "var", name })), body }], params.length, "", unhosted);
@@ -89,6 +95,10 @@ function core(e: Expr, bound: Set<string>, host: Host): Tree | undefined {
             return body && e.params.reduceRight((t, x) => abstract(x, t), body);
         }
         case "patternLambda": return translate(clausesCode([e], e.params.length, "no clause of '<lambda>' matches the given arguments", host), bound, host);
+        case "block": {
+            const code = blockCode(e, bound, host);
+            return code && translate(code, bound, host);
+        }
         default: return undefined;
     }
 }
@@ -127,6 +137,35 @@ function attempt(clause: Clause, values: string[], host: Host): Expr {
             then: names.reduceRight<Expr>((inner, x) => ({ t: "app", f: lambda([x], inner), a: given(binds(x)) }), within) });
     });
     return lambda([next], steps.reduceRight((within, step) => step(within), body));
+}
+
+// A block of definitions and then its value as lambdas (lambda.md,
+// "Bindings"): its names are bound for the whole block, so each definition and
+// the value are lambdas over all of them, given the parts of one fixed point:
+// { f = ef; g = eg; body } is
+// (t -> (f, g -> body) (t 0) (t 1)) (fix (r -> [(f, g -> ef) (r 0) (r 1), ...])).
+// A block with anything else (an action, a pattern binding, a type), or that
+// defines again a name bound outside it (a new version of it), has none here.
+function blockCode(e: Extract<Expr, { t: "block" }>, bound: Set<string>, host: Host): Expr | undefined {
+    const body = e.stmts[e.stmts.length - 1], defs = e.stmts.slice(0, -1);
+    if (!body || DEFINITIONS.has(body.t) || !defs.length || !defs.every(d => d.t === "stmDef")) return undefined;
+    // (A function's clauses join, wherever in the block they are written.)
+    const clauses = new Map<string, Clause[]>();
+    for (const d of defs as Extract<Expr, { t: "stmDef" }>[]) clauses.set(d.name, [...clauses.get(d.name) ?? [], ...d.clauses]);
+    const names = [...clauses.keys()];
+    if (names.some(name => bound.has(name) || host.visible(name))) return undefined;
+    const values = names.map((name): Expr | undefined => {
+        const [first, ...rest] = clauses.get(name)!;
+        if (first.params.length) return rest.every(c => c.params.length === first.params.length)
+            ? clausesCode([first, ...rest], first.params.length, `no clause of '${name}' matches the given arguments`, host) : undefined;
+        return rest.length ? undefined : first.body;
+    });
+    if (!values.every(Boolean)) return undefined;
+    const t = `$t${fresh++}`, r = `$r${fresh++}`;
+    const given = (f: Expr, record: string): Expr => names.reduce<Expr>((g, _, n) => ({ t: "app", f: g, a: { t: "app", f: named(record), a: { t: "int", v: BigInt(n) } } }), f);
+    const parts: Expr = { t: "list", v: values.map(value => given(lambda(names, value!), r)) };
+    const fixed: Expr = { t: "app", f: named(host.fix()), a: lambda([r], parts) };
+    return { t: "app", f: lambda([t], given(lambda(names, body), t)), a: fixed };
 }
 
 // [x] t: x taken out of t by the three rules, tried in order.

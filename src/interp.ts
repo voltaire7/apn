@@ -4634,6 +4634,9 @@ export class Interpreter {
                         return order.reduceRight((rest: Value, n) => mkDeferred(() => this.apply(tried[n], rest)), failure);
                     } finally { this.env = caller; }
                 } })),
+                visible: name => env.get(name) !== undefined,
+                // (fix f is f (fix f), the one value: a cycle, shared.)
+                fix: () => host(() => native(f => { const fixed: Value = mkDeferred(() => this.apply(f, fixed)); return fixed; })),
             });
             translation = { tree, hosts };
             this.translations.set(code, translation);
