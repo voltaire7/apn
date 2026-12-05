@@ -7,7 +7,7 @@
    1. Edit the relevant `src/` module (or `main.ts` for entry-point changes).
    2. Type-check and test:
           deno check main.ts
-          deno test --allow-read tests/*-test.ts
+          deno test --allow-read --parallel tests/*-test.ts
    3. Confirm output matches expectations before declaring done.
    Do not end a task without completing all steps. Some areas need extra
    checks; see the index below. A change to docs only runs just the tests
@@ -61,7 +61,8 @@ Key files:
 Deno 2.8.0 or newer (the first release that loads the interpreter's
 `with { type: "text" }` imports; `apn` enforces it). From the repo root:
 - Language tour: `deno run --allow-read main.ts examples/features.apn`
-- Tests: `deno test --allow-read tests/*-test.ts` (Deno.test, no package.json)
+- Tests: `deno test --allow-read --parallel tests/*-test.ts` (Deno.test, no
+  package.json; files run in parallel, about 5 minutes)
 - Type-check: `deno check main.ts` (plus `src/browser-runtime.ts` and `src/editor.ts` for browser changes)
 - REPL / run a file: `./apn` or `./apn FILE.apn` (adds write/env flags so
   history persists in `~/.apn_history`)
