@@ -69,22 +69,23 @@ the dispatch wanted, but broke conversion where no clause competes (89):
 `Char` from `Int`. The user chose to keep the ranking by value: it is the one
 rule that gives every one of those its meaning.
 
-## 5. The run needs the checker only for what types alone decide
+## 5. The run needs the checker only for what types alone decide (kept as it is)
 
-Now: the run reads the checker's inferred types by source position in three
-places: a typed pattern chooses by the argument's inferred type
+The rule: the run reads the checker's inferred types by source position in
+three places: a typed pattern chooses by the argument's inferred type
 (`f (xs : List Int)` and `f (xs : List String)` given `[]`), an undecided
 `return` takes the monad its context has, and a list of `Char`s a call
-returns is named a `String`.
+returns is named a `String`. Each is a decision types alone make, as Haskell's
+types choose an instance: elaboration.
 
-Becomes: a typed pattern tests the value, as `v : T` does, never its inferred
-type. The other two are what
-Haskell's types alone decide (a `return` has no value to ask), so they stay,
-read through one function (`elaboration`, which the tree runner already
-uses) instead of three lookups. Changes: about 19 tests where a static type
-ruled a clause out (one core, step 5, counted them), each listed and judged.
-Deletes the typed-pattern lookup of inferred types and the session's pattern
-types table.
+Built and measured: a typed pattern testing only the value changed 21 tests
+to read wrong. A list's items are checked as they are used (laziness: a
+pattern never forces a whole list), so `(xs : List Int)` took `["a"]` and
+`(x : Option Int)` `Some "a"`, and an empty list could not tell its clause.
+Deciding it now would force every list a typed pattern meets, endless ones
+included. The inferred type is what decides it without running the list, so
+it stays. Folding the three lookups into the one function the tree runner
+uses would move code, not delete it.
 
 ## 6. Every function runs as a tree
 
@@ -100,6 +101,6 @@ generalizes its definitions as `let` does: only the trees read the lambdas.
 
 ## Order
 
-1, then 2 (records rest on blocks), 3, 4 (kept as it is), 5, and 6 last, as
-it rests on all. Steps 3 and 5 change what programs mean; their commits list
+1, then 2 (records rest on blocks), 3, 4 and 5 (each kept as it is), and 6
+last, as it rests on all. Step 3 changed what programs mean; its commit lists
 every changed result.
