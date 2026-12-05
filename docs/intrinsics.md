@@ -40,17 +40,17 @@ error, as only a `Bool` is one.
 ## Natural numbers: `UInt`
 
 ```apn
-UInt = Z | S UInt              # S (S Z) is 2
-add Z m = m
-add (S n) m = S (add n m)
+UInt = Zero | Succ UInt              # Succ (Succ Zero) is 2
+add Zero m = m
+add (Succ n) m = Succ (add n m)
 ```
 
-A `UInt` is stored as a bigint, and `Z` and `S` are its constructors
-(`Z : UInt = 0` and `S = intrinsics.successor` in the prelude):
-`f (S k) = k` takes `5` apart as `S 4`, `S (S Z)` prints `2`, and a pattern
+A `UInt` is stored as a bigint, and `Zero` and `Succ` are its constructors
+(`Zero : UInt = 0` and `Succ = intrinsics.successor` in the prelude):
+`f (Succ k) = k` takes `5` apart as `Succ 4`, `Succ (Succ Zero)` prints `2`, and a pattern
 takes a number as `(n : UInt)` converts it. A natural is
 a list of units, `List []`, its length the only thing it keeps: the two have
-the same shape (`Z` is `Nil`, `S n` is `Cons [] n`).
+the same shape (`Zero` is `Nil`, `Succ n` is `Cons [] n`).
 
 ## Functions: `Lambda`
 
@@ -80,7 +80,7 @@ closures, as it stores a `UInt` as a bigint; only it can read a closure's code.
 Nil = []
 Cons = intrinsics.cons
 List a = Nil | Cons a (List a)                                  # the prelude's
-Vect n a = Nil -> Vect Z a | Cons a (Vect k a) -> Vect (S k) a  # the prelude's
+Vect n a = Nil -> Vect Zero a | Cons a (Vect k a) -> Vect (Succ k) a  # the prelude's
 ```
 
 `[]` and `::` only write `Nil` and `Cons` another way. `intrinsics.cons` is
@@ -96,7 +96,7 @@ List Int` and no conversion is needed.
 
 ```apn
 Int = Pos UInt | Neg UInt
-Neg Z = Pos Z                  # one zero
+Neg Zero = Pos Zero                  # one zero
 Fraction (n : Int) (d : Int) = d == 0 ? fail "zero denominator" : lowest n d _
 ```
 
@@ -262,7 +262,7 @@ truthy _ = True
 [] ++ ys = ys
 (x :: xs) ++ ys = x :: (xs ++ ys)
 negate x = 0 - x
-S (n : UInt) = n + 1
+Succ (n : UInt) = n + 1
 ```
 
 A named subtype's value is as true as its base's (`Money 0` is `False`), and

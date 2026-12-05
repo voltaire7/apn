@@ -2,7 +2,7 @@ import { boolSelection, coreOf, operands, type Expr, type Pattern, type TopLevel
 
 // Proofs of the indices a function's clauses claim for indexed families
 // (app ((Vec n a) Nil) ((Vec m a) ys) = Vec (n + m) a ys). Indices are
-// affine sums over naturals: Z, S k, literals, +, and * by a literal. A
+// affine sums over naturals: Zero, Succ k, literals, +, and * by a literal. A
 // constructor pattern refines its parameter's index (Nil makes n 0; Cons x r
 // makes n one more than r's). A recursive call whose arguments shrink is
 // assumed to meet the claim of the clause it takes, one case per clause
@@ -116,7 +116,7 @@ class World {
 export function proveIndexClaims(name: string, clauses: Clause[], families: Map<string, Family>, proven: Map<string, Clause[]>, operators = new Map<string, string>()): ClaimFailure | boolean {
     operatorTags = operators;
     // The index positions of each family: where a constructor's result is
-    // computed (Z, S k), not a parameter passed through.
+    // computed (Zero, Succ k), not a parameter passed through.
     const positions = new Map<string, number[]>();
     for (const [family, def] of families) {
         const at = new Set<number>();
@@ -136,13 +136,13 @@ export function proveIndexClaims(name: string, clauses: Clause[], families: Map<
     };
     if (!clauses.some(claimOf)) return false;
 
-    // Index an expression names, in a world: n (a typed pattern's name), Z,
-    // S e, literals, +, and * by a literal.
+    // Index an expression names, in a world: n (a typed pattern's name), Zero,
+    // Succ e, literals, +, and * by a literal.
     const affine = (e: Expr, env: (name: string) => Affine | undefined): Affine | undefined => {
         e = unwrap(e);
         if (e.t === "int") return e.v >= 0n ? constant(e.v) : undefined;
-        if (e.t === "var") return e.name === "Z" ? constant(0n) : env(e.name);
-        if (e.t === "app" && unwrap(e.f).t === "var" && (unwrap(e.f) as { name: string }).name === "S") {
+        if (e.t === "var") return e.name === "Zero" ? constant(0n) : env(e.name);
+        if (e.t === "app" && unwrap(e.f).t === "var" && (unwrap(e.f) as { name: string }).name === "Succ") {
             const inner = affine(e.a, env);
             return inner && plus(inner, constant(1n));
         }
@@ -157,7 +157,7 @@ export function proveIndexClaims(name: string, clauses: Clause[], families: Map<
         return undefined;
     };
 
-    // A constructor's index from its fields' indices (Cons x r: S of r's).
+    // A constructor's index from its fields' indices (Cons x r: Succ of r's).
     const constructed = (w: World, family: string, tag: string, fields: ((Affine | undefined)[] | undefined)[]): (Affine | undefined)[] => {
         const def = families.get(family)!, variant = def.variants.find(v => v.tag === tag)!;
         const env = new Map<string, Affine>();

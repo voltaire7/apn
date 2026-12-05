@@ -79,7 +79,7 @@ for (const [source, message] of [
 // other one's a definition, whatever its parameters; its adjacent clauses are
 // one definition.
 Deno.test("a new capitalized name with pattern parameters is a definition", () => {
-    const pairs = "Pairs Z a = []\nPairs (S k) a = a :: a :: Pairs k a\nPairs 2 Int";
+    const pairs = "Pairs Zero a = []\nPairs (Succ k) a = a :: a :: Pairs k a\nPairs 2 Int";
     if (run(pairs) !== "Pairs 2 Int") throw new Error(run(pairs));
 });
 Deno.test("a constructor pattern with a literal binds as a pattern", () => {

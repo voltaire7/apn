@@ -5,7 +5,7 @@ import { definitionsInOrder } from "./unused-diagnostics.ts";
 // Warnings for a function that calls itself with no smaller argument where
 // the call is certainly evaluated, so it may never finish: f n = f (n + 1).
 // An argument is smaller when it is part of what a parameter's pattern took
-// apart (xs from x :: xs, k from S k), the parameter minus a positive number
+// apart (xs from x :: xs, k from Succ k), the parameter minus a positive number
 // (n - 1), or tail of it. A call under a lazy constructor (n :: nats (n + 1)),
 // in another function's argument, a lambda or a block (an action's loop) is
 // not evaluated by the call itself, so it is not reported. Like the other
@@ -121,7 +121,7 @@ function partNames(p: Pattern): Set<string> {
         case "typeBind": return partNames(p.value);
         case "schema": return partNames(p.value);
         case "list": case "cons": case "recPat": return new Set(all(p));
-        // A constructor's fields are parts (S k, Some x, Lambda p b); a numeric
+        // A constructor's fields are parts (Succ k, Some x, Lambda p b); a numeric
         // type's payload is the whole.
         case "constr": return /^U?Int|^Float|^Number|^Integer/.test(p.tag) ? new Set() : new Set(all(p));
         default: return new Set();

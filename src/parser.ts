@@ -1725,7 +1725,7 @@ class Parser {
         if (!this.startsPatBinding()) return false;
         const t = this.peek();
         // A capitalized name starts a definition, whatever its parameters
-        // (Vect Z a = [], Int x = x + 1); one naming a constructor where it
+        // (Vect Zero a = [], Int x = x + 1); one naming a constructor where it
         // runs (Some x = m) is a pattern binding then (evalDef), which the
         // parser cannot know.
         const capitalized = t.k === "ident" && /^[A-Z]/.test(t.v) && !(this.peek(1).k === "sym" && ((this.peek(1) as { v: string }).v === "." || isConstructorOperator((this.peek(1) as { v: string }).v)));
@@ -2457,7 +2457,7 @@ class Parser {
                 } finally { this.noLambda--; }
                 tag = "::";
             }
-            // -> Type: the type this constructor makes (Nil -> Vec Z a).
+            // -> Type: the type this constructor makes (Nil -> Vec Zero a).
             let result: Expr | undefined;
             if (this.eatSym("->")) {
                 this.noLambda++;
@@ -2491,7 +2491,7 @@ class Parser {
         // A union of them alone (List a = [] | a :: List a) is a type of lists.
         const listed = variants.filter(v => v.tag === "[]" || v.tag === "::");
         if (listed.length && (listed.length < variants.length || listed.some(v => !v.result) && listed.some(v => v.result))) {
-            throw new Error(`Parser: a family of lists has only [] and x :: rest, each saying its index: ${name} n a = [] -> ${name} Z a | a :: ${name} k a -> ${name} (S k) a`);
+            throw new Error(`Parser: a family of lists has only [] and x :: rest, each saying its index: ${name} n a = [] -> ${name} Zero a | a :: ${name} k a -> ${name} (Succ k) a`);
         }
         return variants;
     }
@@ -2710,7 +2710,7 @@ class Parser {
 //
 // Name params : T = _ declares it into the type T (Circle (r : Float) : Shape
 // = _), whose parameters are T's names (Some a : Option a = _); T naming a
-// computed index makes it an indexed family's (Cons a (Vect k a) : Vect (S k)
+// computed index makes it an indexed family's (Cons a (Vect k a) : Vect (Succ k)
 // a = _, whose result is that type). Without one, T is Name params itself.
 function constructorDeclaration(name: string, params: Pattern[], pos: number, body?: Expr, owner?: Expr, rules: DefClause[] = []): Extract<TopLevel, { t: "type" }> {
     // Declared into Type, its applications are types: Opt a : Type = _ is the

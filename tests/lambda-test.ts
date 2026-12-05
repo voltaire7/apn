@@ -55,9 +55,9 @@ for (const [form, lambdas, expected] of [
     [option + "Ok 20 [Ok = x -> x, Err = e -> 0]", "ok = x -> h -> h.Ok x\nok 20 [Ok = x -> x, Err = e -> 0]", "20"],
     ["h = [True = 1, False = 2]\n[True h, False h]", 'h = [True = 1, False = 2]\n[h "True", h "False"]', "[1,2]"],
     ["1 < 2 ? 1 : 2", "truthy (1 < 2) [True = 1, False = 2]", "1"],
-    // A number is taken apart by Z and S, a list by Cons and Nil, as data is.
-    ["pred Z = 0\npred (S k) = k\npred 5", "pred n = n [Z = 0, S = k -> k]\npred 5", "4"],
-    ["pred Z = 0\npred (S k) = k\npred 0", "0 [Z = 0, S = k -> k]", "0"],
+    // A number is taken apart by Zero and Succ, a list by Cons and Nil, as data is.
+    ["pred Zero = 0\npred (Succ k) = k\npred 5", "pred n = n [Zero = 0, Succ = k -> k]\npred 5", "4"],
+    ["pred Zero = 0\npred (Succ k) = k\npred 0", "0 [Zero = 0, Succ = k -> k]", "0"],
     ["first [] = 0\nfirst (x :: _) = x\nfirst [7,8]", "first xs = xs [Cons = x -> rest -> x, Nil = 0]\nfirst [7,8]", "7"],
     ["first [] = 0\nfirst (x :: _) = x\nfirst []", "[] [Cons = x -> rest -> x, Nil = 0]", "0"],
     // A list is data: a name bound to a constructor, or to a value of one of
@@ -68,7 +68,7 @@ for (const [form, lambdas, expected] of [
     // A handler record's field may name True (h.True), as its key does.
     ["t = h -> h.True\nt [True = 1, False = 2]", "True [True = 1, False = 2]", "1"],
     // S and Lambda are constructors: they destructure, as Some x = Some 1 does.
-    ["S k = 5\nk", "pred (S k) = k\npred 5", "4"],
+    ["Succ k = 5\nk", "pred (Succ k) = k\npred 5", "4"],
     ["Lambda ps b = x, y -> x\nlength ps", "2", "2"],
     // Forcing is a match on the views that take every value.
     ['intrinsics.seq 5 "ok"', 'seq a b = a ~ [Lambda _ _ -> b, _ -> b]\nseq 5 "ok"', '"ok"'],

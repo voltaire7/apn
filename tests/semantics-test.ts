@@ -135,19 +135,19 @@ print (True ? 7 : missing)
 print (False ? missing : 8)
 `, ["7", "8"]);
 
-example("a natural is Z or S k, a number taken apart as data", `
-fact Z = 1
-fact (S k) = (k + 1) * fact k
-print [fact 5, S 4, Z]
-print (3 ~ [S k -> k, _ -> -1])
-print (0 ~ [S k -> k, _ -> -1])
-print (2.0 ~ [S k -> k, _ -> -1])
+example("a natural is Zero or Succ k, a number taken apart as data", `
+fact Zero = 1
+fact (Succ k) = (k + 1) * fact k
+print [fact 5, Succ 4, Zero]
+print (3 ~ [Succ k -> k, _ -> -1])
+print (0 ~ [Succ k -> k, _ -> -1])
+print (2.0 ~ [Succ k -> k, _ -> -1])
 `, ["[120,5,0]", "2", "-1", "1"]);
 
 failure("a constructor's pattern takes as many fields as it does", `
-f (S a b) = a
+f (Succ a b) = a
 print (f 3)
-`, "S takes 1 field, not 2");
+`, "Succ takes 1 field, not 2");
 
 example("Lambda takes a function apart into its code, and builds one from it", `
 arity (Lambda ps _) = length ps

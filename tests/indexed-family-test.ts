@@ -2,8 +2,8 @@ import { Interpreter } from "../src/interp.ts";
 import { parse } from "../src/parser.ts";
 
 // Indexed families: a constructor says the type it makes
-// (VCons a (Vec k a) -> Vec (S k) a), and a value's indices follow.
-const VEC = "Vec n a = VNil -> Vec Z a | VCons a (Vec k a) -> Vec (S k) a\nxs = VCons 1 (VCons 2 VNil)\n";
+// (VCons a (Vec k a) -> Vec (Succ k) a), and a value's indices follow.
+const VEC = "Vec n a = VNil -> Vec Zero a | VCons a (Vec k a) -> Vec (Succ k) a\nxs = VCons 1 (VCons 2 VNil)\n";
 const APPEND = "append VNil ys = ys\nappend (VCons x rest) ys = VCons x (append rest ys)\n";
 // Each clause claims its result's index; the checker proves the claims by induction.
 const APP = "app (VNil : Vec n a) (ys : Vec m a) = ys : Vec (n + m) a\napp (VCons x r : Vec n a) (ys : Vec m a) = ";
@@ -59,7 +59,7 @@ for (const [source, kind, message] of [
     [VEC + APP + "VCons x (app r ys) : Vec (n + m) a\ntwice (v : Vec n a) = app v v : Vec (n + n + 1) a", "type", "n + n + 1 is 2 * n + 1 but the body's index is 2 * n"],
     // What the proof cannot decide is checked when it runs.
     [VEC + APP + "VCons x (app r ys) : Vec (n + m) a\nboth (v : Vec n a) (w : Vec m a) = app v v : Vec (n + m) a\nboth xs (VCons 1 VNil)", "runtime", "expected Vec 3 Int, got Vec 4 Int"],
-    ["Vec n a = VNil -> List a | VCons a (Vec k a) -> Vec (S k) a", "parse", "VNil must make a Vec"],
+    ["Vec n a = VNil -> List a | VCons a (Vec k a) -> Vec (Succ k) a", "parse", "VNil must make a Vec"],
 ] as const) {
     Deno.test(`indexed families reject: ${source}`, () => {
         const error = failure(source);

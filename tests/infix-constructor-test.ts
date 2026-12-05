@@ -12,7 +12,7 @@ function failure(source: string): string {
     try { run(source); } catch (error) { return (error as Error).message; }
     throw new Error(`accepted: ${source}`);
 }
-const VEC = "Vec n a = VNil -> Vec Z a | VCons a (Vec k a) -> Vec (S k) a\n(::) = VCons\n";
+const VEC = "Vec n a = VNil -> Vec Zero a | VCons a (Vec k a) -> Vec (Succ k) a\n(::) = VCons\n";
 const APP = "app (VNil : Vec n a) (ys : Vec m a) = ys : Vec (n + m) a\napp (x :: r : Vec n a) (ys : Vec m a) = ";
 for (const [source, expected] of [
     ["f (x :: _) = x; f [1,2]", "1"],

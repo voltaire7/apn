@@ -387,7 +387,7 @@ for (const [source, expected] of [
     ['f xs = foldl (acc, x -> x :: acc) xs [1,2]; g [a,b,c,d] = a + b; g (f [1,2])', '3'],
     ['f xs = filter (x -> x > 0) xs; g [a,b] = a + b; g (f [1,2])', '3'],
     ['toList 0 = []; toList k = k - 1 :: toList (k - 1); xs = toList 3; g [a,_,_] = a; g xs', '2'],
-    ['toList Z = []; toList (S k) = k :: toList k; (toList 3 : Vect 3 UInt)', '[2,1,0]'],
+    ['toList Zero = []; toList (Succ k) = k :: toList k; (toList 3 : Vect 3 UInt)', '[2,1,0]'],
 ] as const) Deno.test(`checker infers recursive steps and list sizes: ${source}`, () => {
     const actual = run(session(), source);
     if (actual !== expected) throw new Error(`${actual} != ${expected}`);
@@ -399,7 +399,7 @@ for (const source of [
     'toList 0 = []; toList k = k - 1 :: toList (k - 1); g [a,_] = a; g (toList 3)',
     'h (_ : Vect n a) (_ : Vect n a) = n; h [1,2] [3]',
     'f (xs : List _) = xs; f 5',
-    'toList Z = []; toList (S k) = k :: toList k; (toList 3 : Vect 2 UInt)',
+    'toList Zero = []; toList (Succ k) = k :: toList k; (toList 3 : Vect 2 UInt)',
     `${TK2}tk n xs = n < 0 ? [] : tk2 n xs\nf (tk 1 [1,2,3])`,
     `${TK2}tk n xs = n > 0 ? tk2 n xs : []\nf (tk 0 [1,2,3])`,
     'hd (x :: _) = x; hd [] = fail "e"; h x = hd x > 1; h ["a"]',
@@ -1291,7 +1291,7 @@ Deno.test("a call certainly evaluated that certainly fails is a static error", (
     for (const [source, message] of [
         ['first [] = fail "empty"\nfirst (x :: _) = x\nprint (first [])', "this call fails whenever it runs: empty"],
         ['msg n = fail ("bad " ++ to String n)\nprint (msg 3)', "this call fails whenever it runs: bad 3"],
-        ["pred (S k) = k\n1 + pred 0", "no clause of 'pred' matches these arguments"],
+        ["pred (Succ k) = k\n1 + pred 0", "no clause of 'pred' matches these arguments"],
         // Inside a call typed for its arguments too: first [] is certainly taken.
         ['first (x :: _) = x\nfirst [] = fail "empty"\nf p = first (first p)\nprint (f [[], "a"])', "this call fails whenever it runs: empty"],
     ]) {
@@ -1303,7 +1303,7 @@ Deno.test("a call certainly evaluated that certainly fails is a static error", (
     }
     for (const [source, value] of [
         ['first [] = fail "empty"\nfirst (x :: _) = x\nlater = [first [], 2]\nlater 1', "2"],
-        ["pred (S k) = k\nunused = pred 0\n[pred 0, 2] 1", "2"],
+        ["pred (Succ k) = k\nunused = pred 0\n[pred 0, 2] 1", "2"],
         ['todo x = fail "todo"\n[first = 1, second = todo 1].first', "1"],
         // An argument the function may not use waits too.
         ["k a b = a\nk 1 (head [])", "1"],

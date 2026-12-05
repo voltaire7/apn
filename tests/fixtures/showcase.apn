@@ -1193,22 +1193,22 @@ print (take 3 ([1..100] * to Int))   # => [1,2,3]
 print (100 * (0 : Int))              # => 0
 print (123 : Int)                    # => 123
 print (4294967295 : UInt32)           # => 4294967295, a UInt32
-# UInt is the natural numbers: Z is UInt 0, S n the next one. The patterns
-# Z and S k take a number apart (k is one less), on plain integers.
-naturalFactorial Z = 1
-naturalFactorial (S k) = (k + 1) * naturalFactorial k
+# UInt is the natural numbers: Zero is UInt 0, Succ n the next one. The patterns
+# Zero and Succ k take a number apart (k is one less), on plain integers.
+naturalFactorial Zero = 1
+naturalFactorial (Succ k) = (k + 1) * naturalFactorial k
 print (naturalFactorial 20)          # => 2432902008176640000, a UInt
-print (S (S Z))                      # => 2, a UInt
-print (typeOf S)                     # => UInt -> UInt (a builtin's type is the checker's)
-naturalsBelow Z = []
-naturalsBelow (S k) = k :: naturalsBelow k
+print (Succ (Succ Zero))                      # => 2, a UInt
+print (typeOf Succ)                  # => UInt -> UInt (a builtin's type is the checker's)
+naturalsBelow Zero = []
+naturalsBelow (Succ k) = k :: naturalsBelow k
 print (naturalsBelow 3)              # => [2,1,0], UInts
 # The checker evaluates the list to learn its length: Vect 2 is a static error.
 print (naturalsBelow 3 : Vect 3 UInt)  # => [2,1,0], UInts
 # naturalFactorial (-1)               # static error: UInt cannot represent a negative integer
 # A literal in a typed pattern is a value of that type: (UInt 0) matches 0.
 # (UInt k) binds the untyped payload, so these are plain integers, while
-# naturalsBelow's S k binds the predecessor, a UInt.
+# naturalsBelow's Succ k binds the predecessor, a UInt.
 belowTyped (0 : UInt) = []
 belowTyped (k : UInt) = k - 1 :: belowTyped (k - 1)
 print (belowTyped 3)                 # => [2,1,0]
@@ -1942,7 +1942,7 @@ extentOf (xs : Vect extent a) = extent
 extent xs = length xs
 print (extentOf [7,8,9])                # => 3
 # An indexed family: each constructor says the type it makes.
-Vec n a = VNil -> Vec Z a | VCons a (Vec k a) -> Vec (S k) a
+Vec n a = VNil -> Vec Zero a | VCons a (Vec k a) -> Vec (Succ k) a
 # Its parameters may also be written as a lambda, as f = x -> e is f x = e.
 Pair = a, b -> (MkPair a b | NoPair)
 print (MkPair 1 "x")                     # => MkPair 1 "x"
@@ -1979,8 +1979,8 @@ vecSize (_ : Vec n _) = n
 print (vecSize pairVec)                  # => 2
 countVect (xs : Vect _ _) = xs ~ [[] -> 0, _::rest -> 1 + countVect rest]
 # Vect is the prelude's family of lists counting their elements:
-# Vect n a = [] -> Vect Z a | a :: Vect k a -> Vect (S k) a, the clauses
-# Vect Z a = [] and Vect (S k) a = a :: Vect k a. A program's family of
+# Vect n a = [] -> Vect Zero a | a :: Vect k a -> Vect (Succ k) a, the clauses
+# Vect Zero a = [] and Vect (Succ k) a = a :: Vect k a. A program's family of
 # the same shape is the same length-indexed list.
 Lst n a = [] -> Lst 0 a | a :: Lst k a -> Lst (k + 1) a
 print (typeOf ([5,6] : Lst 2 Int))      # => Vect 2 Int

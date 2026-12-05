@@ -10,7 +10,7 @@ every value comes apart the same way.**
 | Value | Taken apart as |
 | --- | --- |
 | A list | `x :: xs`, `[]` |
-| A natural number | `S k`, `Z` |
+| A natural number | `Succ k`, `Zero` |
 | A function | `Lambda p b`: its pattern and body, as code |
 | A record | its (key, value) pairs |
 | Code | a list of items as written |
@@ -57,12 +57,12 @@ A constructor's value is a function of a record of functions by constructor
 written so is equal to it), and its pattern is that application, so data
 needs no primitive to be taken apart. Some values are stored natively and are
 data all the same, each with its APN definition in
-[intrinsics](intrinsics.md): a list is `[]` or `x :: xs`, a natural `Z` or
-`S k`, a function of one clause `Lambda ps b`. The interpreter stores a
+[intrinsics](intrinsics.md): a list is `[]` or `x :: xs`, a natural `Zero` or
+`Succ k`, a function of one clause `Lambda ps b`. The interpreter stores a
 constructor's value as its constructor and fields, a number as a bigint and a
 function as a closure, faster ways to compute the same application; a
-nullary constructor (`None = _`, `Z`) is its value. The checker computes
-through them on what it knows, as it runs any pure code, so `Vect (S k) a`
+nullary constructor (`None = _`, `Zero`) is its value. The checker computes
+through them on what it knows, as it runs any pure code, so `Vect (Succ k) a`
 and `factorial 3` in a type are computed.
 
 ### 5. Sets
@@ -124,7 +124,7 @@ leaves the names the checker cannot find there to the run
 The next steps toward one rule for functions and types, and a lambda core,
 are in the [plan](lambda-plan.md).
 
-1. `S`, `Z` and `Lambda` are constructors of values stored natively, with APN
+1. `Succ`, `Zero` and `Lambda` are constructors of values stored natively, with APN
    definitions; the `view` primitive is gone (done).
 2. Natives with a definition move to the prelude, which the checker types and
    evaluates as it does any prelude function; the interpreter (and the

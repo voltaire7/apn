@@ -86,11 +86,11 @@ True [True = 1, False = 2]          # 1
 A list is `Cons` and `Nil`, so in lambdas `x :: xs` is `h -> h.Cons x xs`
 and `[]` is `h -> h.Nil`: `[1,2] [Cons = x -> xs -> x, Nil = 0]` is `1`. A
 record is the list of its (key, value) pairs, and `r.x` is a lookup in that
-list. A number is stored as a bigint, not as `S (S Z)`, but it is that data:
-`Z` is `h -> h.Z` and `S k` is `h -> h.S k`.
+list. A number is stored as a bigint, not as `Succ (Succ Zero)`, but it is that
+data: `Zero` is `h -> h.Zero` and `Succ k` is `h -> h.Succ k`.
 
 ```apn
-5 [Z = 0, S = k -> k]               # 4
+5 [Zero = 0, Succ = k -> k]            # 4
 [1,2] [Cons = x -> xs -> x, Nil = 0]  # 1
 ```
 
@@ -239,11 +239,9 @@ What follows from the translation:
   written from, which is the same function told readably.
 - **How it runs.** The interpreter runs lambdas as closures, a faster way to
   compute the same thing, as it stores numbers as integers rather than as
-  `S (S Z)`. Whatever it computes must be what the tree computes. A second
+  `Succ (Succ Zero)`. Whatever it computes must be what the tree computes. A second
   runner rewrites the trees themselves by the two rules, for testing that the
   two agree and for fun.
-- **Two `S`s.** This `S` is not the successor of `UInt = Z | S UInt`; one of
-  the two needs another name before both are in the prelude.
 
 ## What the host supplies
 

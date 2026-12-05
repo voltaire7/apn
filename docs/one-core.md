@@ -36,7 +36,7 @@ error messages read the written form, which stays beside its expansion.
 | `host name` | a native | what [intrinsics](intrinsics.md) cannot define in APN |
 
 Patterns in the core: a name, `_`, a literal, a constructor's (`con tag`
-given patterns: lists, `S k`, `Lambda ps b` and declared data alike), and a
+given patterns: lists, `Succ k`, `Lambda ps b` and declared data alike), and a
 typed pattern (membership). Lists, records, ranges, `x :: xs` and `[a, b]`
 patterns are constructors' patterns already (`constructorPattern`), so they
 reach the core as such.
@@ -155,7 +155,7 @@ own code for the form. Order, least risk first:
    above stops at lambdas and clauses; this step takes it the rest of the way
    while the run keeps closures:
    - `S`, `K` and `abstract` (the three rules over code) in the prelude, and
-     the successor renamed so the two `S`s do not clash;
+     the successor is `Succ` and zero `Zero`, so `S` and `Z` are free;
    - `Lambda [x] [e]` builds `abstract x e`, so `intrinsics.lambda` goes, and
      a function's tree (its source translated) is what `Lambda`, `==`, `<=`
      and `&` read, so `intrinsics.clause` goes;

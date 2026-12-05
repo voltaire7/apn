@@ -240,7 +240,7 @@ equivalent pattern replaces an earlier one. When no equation matches, the
 error names the function: `no clause of 'len'
 matches the given arguments`. A call that certainly fails is a static error:
 one where what is known of the arguments rules out every clause (a literal, a
-constructor, a list's length: `pred 0` for `pred (S k) = k`), or certainly
+constructor, a list's length: `pred 0` for `pred (Succ k) = k`), or certainly
 takes a clause that is `fail message` (`first []` for `first [] = fail
 "empty"`, reported with the message). Only a call that is certainly evaluated
 counts: a statement's value, what a strict operator or native such as `print`
@@ -1333,16 +1333,16 @@ unbox (Box x) = x               # unbox (Box 5) is 5: Box 5 [Box = x -> x]
 
 Some values the interpreter stores natively are constructors' values all the
 same, each with its APN definition in [intrinsics](intrinsics.md): a list is
-`[]` or `x :: xs` (`Nil` and `Cons`), a natural `Z` or `S k` (`UInt = Z | S
+`[]` or `x :: xs` (`Nil` and `Cons`), a natural `Zero` or `Succ k` (`UInt = Zero | Succ
 UInt`), a `Bool` `True` or `False`, and a function of one clause
 `Lambda ps b` (its code: see `Lambda` below). Their constructors
-build and take apart as any constructor does: `S 4` is 5, `S k = 5` binds `k`
-to 4, `5 [Z = 0, S = k -> k]` is 4, and `S k` takes a number as `(n : UInt)`
-converts it (`2.0` is `S 1`; `-1` is neither `Z` nor `S`):
+build and take apart as any constructor does: `Succ 4` is 5, `Succ k = 5` binds `k`
+to 4, `5 [Zero = 0, Succ = k -> k]` is 4, and `Succ k` takes a number as `(n : UInt)`
+converts it (`2.0` is `Succ 1`; `-1` is neither `Zero` nor `Succ`):
 
 ```apn
-fact Z = 1
-fact (S k) = (k + 1) * fact k
+fact Zero = 1
+fact (Succ k) = (k + 1) * fact k
 fact 5                          # 120
 ```
 
@@ -1385,16 +1385,16 @@ True [True = 1, False = 2]          # 1
 
 Any value but a record or map is taken apart the same way: each key of the
 record names a constructor, the key's pattern is that name given a
-field for each it takes (`Some x`, `Cons x xs`, `S k`, `None`), and the value
+field for each it takes (`Some x`, `Cons x xs`, `Succ k`, `None`), and the value
 gives the function of the first key whose pattern matches it, applied to the
 fields; one no key takes apart is an error. So a number is taken apart by the
-prelude's views `Z` and `S`, as if it were data, and a list, which is data
+prelude's views `Zero` and `Succ`, as if it were data, and a list, which is data
 ([type descriptions](#type-descriptions)), by `Cons` and `Nil` (a record
 argument never indexes a list):
 
 ```apn
-5 [Z = 0, S = k -> k]               # 4: 5 is S 4
-pred n = n [Z = 0, S = k -> k]      # as pred Z = 0, pred (S k) = k
+5 [Zero = 0, Succ = k -> k]               # 4: 5 is Succ 4
+pred n = n [Zero = 0, Succ = k -> k]      # as pred Zero = 0, pred (Succ k) = k
 [1,2] [Cons = x -> xs -> x, Nil = 0]  # 1
 ```
 
@@ -1623,18 +1623,18 @@ and `to T` is the conversion as a function (`map (to Int) [1.0,2.0]`). A number 
 prints `123`), as a named subtype's value does (`5 : Count` prints `5`); `typeOf`
 gives the type.
 
-`UInt` is the natural numbers, with the prelude's constructors `Z` (`(0 : UInt)`) and
-`S` (`S n` is `n + 1`, converting `n` as `(n : UInt)` does). The patterns `Z` and
-`S k` take a number apart: `Z` matches 0, and `S k` matches any number from 1
+`UInt` is the natural numbers, with the prelude's constructors `Zero` (`(0 : UInt)`) and
+`Succ` (`Succ n` is `n + 1`, converting `n` as `(n : UInt)` does). The patterns `Zero` and
+`Succ k` take a number apart: `Zero` matches 0, and `Succ k` matches any number from 1
 up, binding `k` to one less, as a `UInt`. Like a `(n : UInt)` pattern, they accept
 a plain integer that converts; a negative one matches neither (a static error
 for a literal).
 
 ```apn
-factorial Z = 1
-factorial (S k) = (k + 1) * factorial k
+factorial Zero = 1
+factorial (Succ k) = (k + 1) * factorial k
 factorial 20                     # 2432902008176640000, a UInt
-S (S Z)                          # 2, a UInt
+Succ (Succ Zero)                          # 2, a UInt
 ```
 
 A function is taken apart into its code by `Lambda`, its
@@ -1678,10 +1678,10 @@ add x y = x + y
 [arity add, arity (add 1), arity 7]  # [2,1,0]
 ```
 
-`S k` destructures, it does not unwrap: `k` is the predecessor, itself a `UInt`,
+`Succ k` destructures, it does not unwrap: `k` is the predecessor, itself a `UInt`,
 while `(k : UInt)` binds a `UInt`, as any typed pattern binds a value of its type.
-A bare `Z` in a pattern takes no fields (`plus Z m = m`). A program that declares
-its own constructor named `Z`, `S` or `Lambda` gets it in that scope,
+A bare `Zero` in a pattern takes no fields (`plus Zero m = m`). A program that declares
+its own constructor named `Zero`, `Succ` or `Lambda` gets it in that scope,
 matched as a variant; a number never matches a variant pattern.
 
 Ascribing `Float`, `Float32`, or `Float64` rounds to the target floating-point

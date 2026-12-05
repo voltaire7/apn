@@ -8,7 +8,7 @@ import { charLiteral, itemsText, stringLiteral } from "./separators.ts";
 
 // ---------------- Types & values ----------------
 
-// results: an indexed family's constructors' result types (Cons ... -> Vec (S k) a).
+// results: an indexed family's constructors' result types (Cons ... -> Vec (Succ k) a).
 export interface VariantFamily { base?: Value; name: string; parameters?: string[]; fields?: Map<string, Expr[]>; env?: Env; results?: Map<string, Expr>; }
 
 export type Type = string; // lightweight: we represent types as printable strings

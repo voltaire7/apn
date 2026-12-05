@@ -20,7 +20,7 @@ for (const [source, expected] of [
     ["Quote = [quote : String]\ntypeOf ([] : Quote)", "Quote"],
     ["typeOf $ sqrt", "Number -> Number"],
     // Builtins show the checker's signatures.
-    ["typeOf $ S", "UInt -> UInt"],
+    ["typeOf $ Succ", "UInt -> UInt"],
     ["typeOf $ print", "a -> IO []"],
     ["typeOf $ foldl", "(a -> b -> a) -> a -> List b -> a"],
     ["typeOf $ take 2", "List a -> List a"],

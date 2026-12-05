@@ -141,7 +141,7 @@ for (const checked of [true, false]) {
         [CTOR + "to (Box Int) (n : Int) = Box n\nf (b : Box Int) = b\n[(3 : Box Int), f 4]", "[Box 3, Box 4]"],
         [MAYBE + "[typeOf Nada, typeOf (Just Nada)]", "[Maybe x, Maybe (Maybe x)]"],
         ["Pos (x : Int) : Num = x < 0 ? Pos (0 - x) : _\n[Pos -2, typeOf (Pos 1)]", "[Pos 2, Num]"],
-        ["N : V Z a = _\nC a (xs : V k a) : V (S k) a = _\ntypeOf (C 1 (C 2 N))", "V 2 Int"],
+        ["N : V Zero a = _\nC a (xs : V k a) : V (Succ k) a = _\ntypeOf (C 1 (C 2 N))", "V 2 Int"],
         ["f = {\n    Lo : Lvl = _\n    Hi : Lvl = _\n    [Lo, typeOf Hi]\n}\nf", "[Lo,Lvl]"],
     ] as const) Deno.test(`core (checked=${checked}): ${source}`, () => {
         const actual = run(source, checked);

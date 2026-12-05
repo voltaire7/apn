@@ -2081,7 +2081,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 e = args.reduce<Expr>((f, a) => ({ t: "app", f, a }), head);
             }
             // A value position: Vect's length, or an indexed family's index
-            // (a position some constructor's result computes: Z, S k).
+            // (a position some constructor's result computes: Zero, Succ k).
             const vector = head.t === "var" && resolve(scope.get(head.name)?.type ?? dynamic).k === "factory";
             const family = head.t === "var" ? indexedFamilies.get(head.name) : undefined;
             // A function that is no type former (typeOf xs) takes values: a
@@ -2922,9 +2922,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     problem(`'${p.tag}' in a pattern takes ${parameters} type${parameters === 1 ? "" : "s"}, or ${parameters + 1} patterns for a value`, e,
                         `write (${p.tag} ${"_ ".repeat(parameters)}${value})`);
                 }
-                // A constructor the run stores natively (S k, Lambda ps b), or the
-                // value of one of none (Z): its fields are its inputs, and the
-                // value matched is what it makes where it can be (S k takes 2.0,
+                // A constructor the run stores natively (Succ k, Lambda ps b), or the
+                // value of one of none (Zero): its fields are its inputs, and the
+                // value matched is what it makes where it can be (Succ k takes 2.0,
                 // converting as (n : UInt) does).
                 const stored = entry && !isConstructor(entry) ? boundAs(p.tag, scope) : undefined;
                 if (stored?.kind === "data") {
@@ -6663,7 +6663,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             for (let f = t; f.k === "fn"; f = resolve(f.output)) fields++;
             return { kind: "data", tag: tag ?? name, fields, made: false };
         }
-        // The value of a constructor of none is that constructor (Nil = [], Z = 0).
+        // The value of a constructor of none is that constructor (Nil = [], Zero = 0).
         if (t.k === "list" && t.items?.length === 0) return { kind: "data", tag: "[]", fields: 0, made: true };
         const natural = knownNatural(entry);
         if (natural && !natural.fields.length) return { kind: "data", tag: natural.name, fields: 0, made: true };
@@ -6894,7 +6894,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // A constructor's fields, as the value was built (rest in Cons x rest).
             p.args.forEach((q, n) => bindKnown(q, demand(value.payload![n]) ?? {}, env, refutable));
         } else if (p.p === "constr" && knownNatural(value)?.name === p.tag) {
-            // A natural's fields, as its construction gives them (S k: k).
+            // A natural's fields, as its construction gives them (Succ k: k).
             const fields = knownNatural(value)!.fields;
             p.args.forEach((q, n) => bindKnown(q, fields[n] ?? {}, env, refutable));
         } else if (p.p === "schema" && p.type.t === "app" && p.type.f.t === "app" && p.type.f.f.t === "var" && p.type.f.f.name === "Vect"
@@ -7579,7 +7579,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             const element = value(args[0])?.type, t = element && resolve(element);
             return t?.k === "type" ? { type: { k: "type", value: list(t.value) } } : undefined;
         }
-        // S k: the natural after k, as the run's intrinsics.successor gives it.
+        // Succ k: the natural after k, as the run's intrinsics.successor gives it.
         if ((entry?.denotes ?? denotes(head, scope)) === "intrinsics.successor" && args.length === 1) {
             const given = readMutable(value(args[0])) ?? {}, n = numericOf(given);
             return n === undefined || !knownNatural(given) ? undefined : attempt(() => typedArithmetic("+", castNumeric("UInt", n), integer(1n)));
@@ -7842,7 +7842,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         return { number: n };
     }
     // A known number as the natural it converts to, as the run's construction
-    // reads it (Z, or S and its predecessor): null when it is no natural,
+    // reads it (Zero, or Succ and its predecessor): null when it is no natural,
     // undefined when it is no known number (one not computed yet stays so).
     function knownNatural(argument: Known): { name: string; fields: Known[] } | null | undefined {
         const n = numericOf(argument);
@@ -7850,11 +7850,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         let u: Numeric;
         try { u = castNumeric("UInt", n); } catch { return null; }
         if (u.kind !== "int") return null;
-        return u.v === 0n ? { name: "Z", fields: [] } : { name: "S", fields: [knownNumber(castNumeric("UInt", integer(u.v - 1n))) ?? {}] };
+        return u.v === 0n ? { name: "Zero", fields: [] } : { name: "Succ", fields: [knownNumber(castNumeric("UInt", integer(u.v - 1n))) ?? {}] };
     }
     // Does this argument always match p? Only what the checker knows exactly
     // qualifies (list lengths, literal values, exact types); repeated names never do.
-    // (A constructor the run stores natively, S or Lambda, in scope: one a
+    // (A constructor the run stores natively, Succ or Lambda, in scope: one a
     // known number's construction is decided by; see knownNatural.)
     function storedNatively(p: Pattern, scope?: Scope): boolean {
         return !!scope && p.p === "constr" && !p.typed && boundAs(p.tag, scope).kind === "data" && !isConstructor(scope.get(p.tag));
@@ -7867,7 +7867,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (p.p === "string") return argument.string === p.v;
         if (p.p === "char") return argument.char === p.v;
         if (p.p === "range") return !!argument.index && !argument.index.terms.size && argument.index.constant >= p.lo && argument.index.constant <= p.hi;
-        // A natural's: Z or S, as its number is.
+        // A natural's: Zero or Succ, as its number is.
         if (storedNatively(p, scope) && knownNatural(argument)?.name === (p as Extract<Pattern, { p: "constr" }>).tag) return (p as Extract<Pattern, { p: "constr" }>).args.every(irrefutable);
         // A value of a program's own type, as it is, binding it whole.
         if (p.p === "constr" && p.typed && p.args.length === 1 && !TYPE_NAMES.has(p.tag)) return score === 1 && irrefutable(p.args[0]);
@@ -7911,7 +7911,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (p.p === "char") return argument.char !== undefined && argument.char !== p.v;
         if (p.p === "range") return !!argument.index && !argument.index.terms.size && (argument.index.constant < p.lo || argument.index.constant > p.hi);
         if (p.p === "constr" && TYPE_NAMES.has(p.tag)) return low === -1000 && high === -1000;
-        // A known number takes only the constructor its natural is (Z, S).
+        // A known number takes only the constructor its natural is (Zero, Succ).
         if (storedNatively(p, scope) && knownNatural(argument) !== undefined) return knownNatural(argument)?.name !== (p as Extract<Pattern, { p: "constr" }>).tag;
         // A typed pattern names a type, not a constructor: (s : Shape) takes Circle 1.
         if (p.p === "constr") return !p.typed && argument.tag !== undefined && argument.tag !== p.tag;
@@ -8122,7 +8122,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             case "schema": return !freeListType(p.type, scope);
             case "int": return true;
             case "constr": {
-                // A constructor the run stores natively may convert (S k binds a UInt).
+                // A constructor the run stores natively may convert (Succ k binds a UInt).
                 if (boundAs(p.tag, scope).kind === "data" && !isConstructor(scope.get(p.tag))) return true;
                 const constructor = resolve(scope.get(p.tag)?.type ?? dynamic);
                 if (constructor.k === "type" && !variables(constructor.value).size || constructor.k === "record" || constructor.k === "list") return true;
@@ -8670,7 +8670,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         defineBinding(name, clauses, scope, location, scope.get(name));
         // A name for a constructor is that constructor (NewBox = Box), as for
         // an operator (constructorOperators).
-        // (So is a name for a constructor the run stores natively: S =
+        // (So is a name for a constructor the run stores natively: Succ =
         // intrinsics.successor, its tag a fact of the native.)
         const [only] = clauses, native = clauses.length === 1 && !only.params.length ? intrinsicName(only.body, scope) : undefined;
         const to = clauses.length === 1 && !only.params.length && only.body.t === "var" ? constructorNames.get(only.body.name) ?? scope.get(only.body.name)?.ownTag
@@ -9209,7 +9209,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // prelude's Lambda): what a function is, the checker leaves to the run.
     scope.set("intrinsics.isFunction", { type: fn(variable(), atom("Bool")) });
     scope.set("intrinsics.lambda", { type: fn(variable(), fn(variable(), explicitDynamic)) });
-    // (Its parameter converts, as (k : UInt) does: S 4.)
+    // (Its parameter converts, as (k : UInt) does: Succ 4.)
     scope.set("intrinsics.successor", { type: fn(atom("UInt"), atom("UInt"), undefined, true) });
     scope.set("do", { type: { k: "intrinsic", name: "do" } });
     scope.set("intrinsics.match", { type: { k: "intrinsic", name: "match", arity: 2 } });
@@ -9324,7 +9324,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             let t = (v.tag === d.name ? { ...result, shared: true } : result) as Ty;
             // An indexed constructor's own names (k in Cons a (Vec k a)) are
             // fresh for it; its result keeps the family's parameters it
-            // names, and leaves a computed index (S k) to values.
+            // names, and leaves a computed index (Succ k) to values.
             const own: Scope = indexed ? new Map(fieldsScope) : fieldsScope, captures = indexed ? new Set<string>() : undefined;
             if (v.result) {
                 const args: Expr[] = [];

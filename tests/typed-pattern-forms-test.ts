@@ -4,7 +4,7 @@ import { parse } from "../src/parser.ts";
 // A type applied to its parameters and one more pattern is a typed pattern,
 // for every type: (Vec n a xs) is ((Vec n a) xs), as (Vect n a xs) is. A
 // match's alternatives meet its scrutinee as clauses meet their parameters.
-const VEC = "Vec n a = VNil -> Vec Z a | VCons a (Vec k a) -> Vec (S k) a\n";
+const VEC = "Vec n a = VNil -> Vec Zero a | VCons a (Vec k a) -> Vec (Succ k) a\n";
 function run(source: string, checked = true): string {
     const i = new Interpreter();
     if (checked) i.enableChecking();

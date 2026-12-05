@@ -73,7 +73,7 @@ export type Pattern =
     | { p: "range"; lo: bigint; hi: bigint };
 
 // A variant's result is the type it makes when not the family's own (an
-// indexed family: Cons a (Vec k a) -> Vec (S k) a). Its logic, if any, is the
+// indexed family: Cons a (Vec k a) -> Vec (Succ k) a). Its logic, if any, is the
 // clauses applying it runs: its rules written before it (Add x Zero = x), then
 // the clause declaring it (Percent (Float x) = x > 100 ? Percent 100.0 : _),
 // whose _ is already the raw value, intrinsics.tag owner Percent [x].
@@ -206,20 +206,20 @@ export function declaration(written: DataDef, look: { bound: (tag: string) => Bi
     return { declare: def, ...positions ? { positions } : {} };
 }
 // A family of lists (after listAlternatives) is a type function's clauses: each
-// alternative, [] -> Vect Z a or a :: Vect k a -> Vect (S k) a, is the
-// clause its result names, Vect Z a = [] or Vect (S k) a = a :: Vect k a.
+// alternative, [] -> Vect Zero a or a :: Vect k a -> Vect (Succ k) a, is the
+// clause its result names, Vect Zero a = [] or Vect (Succ k) a = a :: Vect k a.
 export function listClauses(variants: DataVariant[]): DefClause[] {
     const pattern = (e: Expr): Pattern => {
         while (e.t === "block" && e.stmts.length === 1) e = e.stmts[0];
         if (e.t === "int") return { p: "int", v: e.v };
-        // k + 1 is the natural after k, as S k is.
-        if (e.t === "binop" && e.op === "+" && e.l.t === "var" && e.r.t === "int" && e.r.v === 1n) return { p: "constr", tag: "S", args: [pattern(e.l)] };
+        // k + 1 is the natural after k, as Succ k is.
+        if (e.t === "binop" && e.op === "+" && e.l.t === "var" && e.r.t === "int" && e.r.v === 1n) return { p: "constr", tag: "Succ", args: [pattern(e.l)] };
         if (e.t === "var") return e.name === "_" ? { p: "wildcard" } : /^[A-Z]/.test(e.name) ? { p: "constr", tag: e.name, args: [] } : { p: "var", name: e.name };
         const args: Expr[] = [];
         let head: Expr = e;
         while (head.t === "app") { args.unshift(head.a); head = head.f; }
         if (head.t === "var" && /^[A-Z]/.test(head.name)) return { p: "constr", tag: head.name, args: args.map(pattern) };
-        throw new APNError("parse", "a family's index is a pattern: a name, a number, Z, S k or k + 1");
+        throw new APNError("parse", "a family's index is a pattern: a name, a number, Zero, Succ k or k + 1");
     };
     return variants.map(v => {
         const args: Expr[] = [];
@@ -311,20 +311,20 @@ export function typeOperators(e: Expr): Expr {
 }
 
 // How a type function of lists makes its length from its index n, read off
-// its clauses by induction: F Z a = d elements and F (S k) a = c elements
-// :: F k a (each of type a) give the length c * n + d. Vect's (Vect Z a = []
-// and Vect (S k) a = a :: Vect k a) is n; Pairs's, two elements a step, 2n.
+// its clauses by induction: F Zero a = d elements and F (Succ k) a = c elements
+// :: F k a (each of type a) give the length c * n + d. Vect's (Vect Zero a = []
+// and Vect (Succ k) a = a :: Vect k a) is n; Pairs's, two elements a step, 2n.
 // The runtime and the checker know such a function's lengths everywhere, as
 // a list's (see Counting); any other is run as its clauses are.
 export type Counting = { scale: bigint; offset: bigint };
 export function countingOf(name: string, clauses: { params: Pattern[]; body: Expr }[]): Counting | undefined {
     if (clauses.length !== 2 || clauses.some(c => c.params.length !== 2)) return undefined;
     const unwrap = (e: Expr): Expr => e.t === "block" && e.stmts.length === 1 ? unwrap(e.stmts[0]) : e;
-    const zero = (p: Pattern) => p.p === "constr" && p.tag === "Z" && !p.args.length || p.p === "int" && p.v === 0n;
+    const zero = (p: Pattern) => p.p === "constr" && p.tag === "Zero" && !p.args.length || p.p === "int" && p.v === 0n;
     const base = clauses.find(c => zero(c.params[0])), step = clauses.find(c => c !== base);
     if (!base || !step || base.params[1].p !== "var" || step.params[1].p !== "var") return undefined;
     const [next] = step.params, element = step.params[1].name, is = (e: Expr | undefined, v: string) => e?.t === "var" && e.name === v;
-    if (next.p !== "constr" || next.tag !== "S" || next.args.length !== 1 || next.args[0].p !== "var") return undefined;
+    if (next.p !== "constr" || next.tag !== "Succ" || next.args.length !== 1 || next.args[0].p !== "var") return undefined;
     // The base's elements, a list of the element type.
     const empty = unwrap(base.body);
     if (empty.t !== "list" || !empty.v.every(x => is(unwrap(x), base.params[1].p === "var" ? base.params[1].name : ""))) return undefined;
@@ -593,7 +593,7 @@ export function clausePlaces(clauses: readonly { params: Pattern[]; guard?: Expr
 // What a name is bound to, as the run and the checker each see it, in the
 // terms the rules reading patterns use: those rules are written once, here
 // (readPatterns), and each side only says what its names are bound to.
-// data: a constructor of so many fields (a view too: S, Lambda), or a value one made (made: Some 1,
+// data: a constructor of so many fields (a view too: Succ, Lambda), or a value one made (made: Some 1,
 // [] the empty list's constructor's, [1] the list's cons's); type: a type
 // taking so many parameters (computed: one a definition with parameters
 // computes, SizedInts n = Vect n Int); written: read as the type it spells
@@ -604,7 +604,7 @@ export type Binding =
     | { kind: "type"; arity: number; computed: boolean };
 // A record key's pattern, the name read as a clause reads it (bound): the
 // constructor it names given a field for each it takes (Some x, Cons x xs,
-// S k, None), and the fields' names in order. A value given a record of
+// Succ k, None), and the fields' names in order. A value given a record of
 // functions is taken apart by the key whose pattern matches it.
 export function keyPattern(key: string, bound: Binding): { pattern: Pattern; fields: string[] } | undefined {
     if (!/^[A-Z]/.test(key)) return undefined;

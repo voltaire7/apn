@@ -53,7 +53,7 @@ Deno.test("lint reports real layout and syntax errors without executing APN", ()
     equal(endless("loop x = loop x\nup n = up (n + 1)\nspin n = n > 0 ? spin n : 0\ncount n = 1 + count n"), [0, 1, 2, 3]);
     equal(endless([
         "down 0 = 0", "down n = down (n - 1)", "len [] = 0", "len (_::xs) = 1 + len xs", "nats n = n :: nats (n + 1)",
-        "fact Z = 1", "fact (S k) = (k + 1) * fact k", "rest xs = null xs ? 0 : rest (tail xs)",
+        "fact Zero = 1", "fact (Succ k) = (k + 1) * fact k", "rest xs = null xs ? 0 : rest (tail xs)",
         "act n = {", "    print n", "    act (n + 1)", "}", "xs = [1,2]", "xs 0 = xs 1", "f g = x -> f g x",
         "body (Lambda p b) = body b",
     ].join("\n")), []);

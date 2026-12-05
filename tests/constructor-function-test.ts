@@ -36,7 +36,7 @@ for (const checked of [true, false]) {
         ["Box a = a\n[Box 1, Box Int]", "[1,Int]"],
         ["Twice w h = [w,h]\nTwice 1 2", "[1,2]"],
         ["V n = Vect (n + 0) Int\n([1,2,3] : V 3)", "[1,2,3]"],
-        ["Pairs Z a = []\nPairs (S k) a = a :: a :: Pairs k a\nPairs 1 Int", "Pairs 1 Int"],
+        ["Pairs Zero a = []\nPairs (Succ k) a = a :: a :: Pairs k a\nPairs 1 Int", "Pairs 1 Int"],
         // A type a capitalized function gives remembers how it was written,
         // and so do the values it makes; patterns read that back.
         [PAIRS + "xs = [1,2,3,4] : Pairs 2 Int\n[typeOf xs, length xs, map (* 2) xs]", "[Pairs 2 Int, 4, [2,4,6,8]]"],

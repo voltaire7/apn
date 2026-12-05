@@ -673,7 +673,7 @@ Array helpers belong in `lib/std/array.apn`. Tests: `tests/array-test.ts`.
   `variant` of the constructor's family (`ownerFamily`), typed by its shape
   (`taggedType`). A constructor pattern is the value applied: `matchPattern`
   and `cases` share `construction` (a value's constructor and fields), which
-  also reads values stored natively: a list's `[]`/`::`, a natural's `Z`/`S`
+  also reads values stored natively: a list's `[]`/`::`, a natural's `Zero`/`Succ`
   (through the `UInt` conversion), a one-clause function's `Lambda`
   (`clauseOf`). Their constructor natives are `CONSTRUCTOR_NATIVES`; the
   checker keeps a name bound to one as `ownTag` and reads known numbers with
@@ -784,11 +784,11 @@ Behavior: `docs/gradual-and-dependent-types.md`.
   (`alternativeClaims`) is compared inside `functionType`, while the
   alternative's `lengthFacts` hold; the match keeps a length only when every
   alternative's equals it. `tests/typed-pattern-forms-test.ts`.
-- `Z`/`S k` patterns take a number apart by the value they meet (runtime
-  `matchPattern`, checker `naturalArgument`), so a program's own `Z`/`S`
-  variants keep matching as variants. The parser reads a bare `Z` as nullary
-  unless the program declared `Z` with fields. Clauses whose types differ
-  only in known-versus-unknown list lengths (`toList Z = []`) are separate
+- `Zero`/`Succ k` patterns take a number apart by the value they meet (runtime
+  `matchPattern`, checker `naturalArgument`), so a program's own `Zero`/`Succ`
+  variants keep matching as variants. The parser reads a bare `Zero` as nullary
+  unless the program declared `Zero` with fields. Clauses whose types differ
+  only in known-versus-unknown list lengths (`toList Zero = []`) are separate
   overload choices, like differing lengths. The checker types a numeric
   constructor pattern's payload untyped (`untypedPayload`), as the runtime
   binds it, but checks a literal payload against the type; unifying function

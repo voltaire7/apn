@@ -433,8 +433,8 @@ declared) is a pattern, so `Rect w h = r` takes `r` apart, except with the body
 parameters. Adjacent clauses of one name are one definition:
 
 ```apn
-Pairs Z a = []
-Pairs (S k) a = a :: a :: Pairs k a
+Pairs Zero a = []
+Pairs (Succ k) a = a :: a :: Pairs k a
 Pairs 2 Int                 # [Int,Int,Int,Int]
 ```
 
@@ -517,7 +517,7 @@ A constructor can name the type it makes: `Name fields : T = _` declares it
 into `T`, and is the form a union declaration stands for: `typeOf`, typed
 patterns and monads (`return = Some`) key on `T`. Declarations naming
 one type make one type, each adding its constructor; `T`'s lowercase names are
-its parameters, and a computed index (`S k`) makes an indexed family, whose
+its parameters, and a computed index (`Succ k`) makes an indexed family, whose
 constructor makes that type. Without `: T` a constructor is its own type
 (`Box x = _` is `Box x : Box x = _`). A body with logic works as above.
 Within one source the type is declared where its first constructor is;
@@ -535,8 +535,8 @@ Circle (r : Float) : Shape = _   # Shape = Circle Float | Square Float
 Square (s : Float) : Shape = _
 Some a : Option a = _            # Option a = Some a | None
 None : Option a = _
-Nil : Vect Z a = _               # Vect n a = Nil -> Vect Z a | ...
-Cons a (xs : Vect k a) : Vect (S k) a = _
+Nil : Vect Zero a = _               # Vect n a = Nil -> Vect Zero a | ...
+Cons a (xs : Vect k a) : Vect (Succ k) a = _
 NewBox = Box                     # a name for a constructor is it: (NewBox x)
                                  # matches Box terms
 Opt a : Type = _                 # a type, its constructors declared after

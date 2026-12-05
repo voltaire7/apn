@@ -156,7 +156,7 @@ constructor's `_` is, written by the parser). Numbers as data (3) is
 built by one rule:
 any value but a record or map, given a record of functions, is taken apart by
 the first key whose pattern (the constructor it names, given a field
-for each it takes: `keyPattern`) matches it, so `5 [Z = 0, S = k -> k]` is 4
+for each it takes: `keyPattern`) matches it, so `5 [Zero = 0, Succ = k -> k]` is 4
 and `[1,2] [Cons = x -> xs -> x, Nil = 0]` is 1; a record no longer indexes a
 list (`xs [a = 0]` and its assignment are gone). Lists are data the same way:
 `intrinsics.cons` is a constructor native (`CONSTRUCTOR_NATIVES`), `[]` the
@@ -166,10 +166,10 @@ in a pattern as the constructor is (`constructorPattern`: `Cons x xs` is
 
 Decided on the user's "just do the rest" (say so if any is wrong):
 
-- **`view` is gone** (the user's call): `Z`, `S` and `Lambda` are
+- **`view` is gone** (the user's call): `Zero`, `Succ` and `Lambda` are
   constructors of values the interpreter stores natively (a bigint, a
   closure), as lists and `Bool` are, each with its APN definition in
-  `docs/intrinsics.md`: `construction` reads a natural as `Z`/`S` (through
+  `docs/intrinsics.md`: `construction` reads a natural as `Zero`/`Succ` (through
   the `UInt` conversion) and a one-clause function as `Lambda`, and
   `CONSTRUCTOR_NATIVES` names their constructors (`intrinsics.successor`,
   `intrinsics.lambda`). A program's own view has no spelling left.

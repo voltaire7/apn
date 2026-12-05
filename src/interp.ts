@@ -730,7 +730,7 @@ export class Interpreter {
             }
             const arity = clauses[0].params.length;
             if (clauses.some(c => c.params.length !== arity)) throw new APNError("runtime", `every clause of ${name} takes ${arity} parameters`);
-            // One whose length its index makes (Vect Z a = [], Vect (S k) a =
+            // One whose length its index makes (Vect Zero a = [], Vect (Succ k) a =
             // a :: Vect k a) is known by that length (see countingOf); those
             // counting n are one type, Vect.
             const counts = countingOf(name, clauses);
@@ -2756,9 +2756,9 @@ export class Interpreter {
     private construction(v: Value): { name: string; fields: Value[] } | undefined {
         if (v.kind === "bool") return { name: v.v ? "True" : "False", fields: [] };
         if (v.kind === "variant") return { name: v.tag, fields: v.v };
-        // A natural is Z or S k, read as (n : UInt) converts (2.0 is S 1).
+        // A natural is Zero or Succ k, read as (n : UInt) converts (2.0 is Succ 1).
         const natural = this.natural(v);
-        if (natural) return natural.v.v ? { name: "S", fields: [this.natural(mkInt(natural.v.v - 1n))!.v] } : { name: "Z", fields: [] };
+        if (natural) return natural.v.v ? { name: "Succ", fields: [this.natural(mkInt(natural.v.v - 1n))!.v] } : { name: "Zero", fields: [] };
         // A union is Union of its members: a function of several clauses its
         // one-clause functions, a union of types its types.
         if (v.kind === "type" && v.choices && !v.refine) return { name: "Union", fields: [mkList(v.choices)] };
@@ -2802,7 +2802,7 @@ export class Interpreter {
     // v given a record of functions: the function of the key whose pattern
     // takes v apart (the constructor or view the key names, given a field for
     // each it takes), applied to the fields: Some 1 [Some = y -> y, None = 0]
-    // is 1, and 5 [Z = 0, S = k -> k] is 4.
+    // is 1, and 5 [Zero = 0, Succ = k -> k] is 4.
     private cases(v: Value, record: Extract<Value, { kind: "record" }>): Value {
         for (const [key, own] of record.v) {
             const pattern = keyPattern(key, this.binding(key)), binds = new Map<string, Value>();
@@ -5946,10 +5946,10 @@ export class Interpreter {
             case "intrinsics.isFunction": return mkBool(this.isFunction(args[0]));
             // The prelude's Lambda: a function built from code, and taken apart into it.
             case "intrinsics.lambda": return this.lambdaOf(args[0], args[1]);
-            // The prelude's S: the natural after k, a natural itself (S 4 is 5).
+            // The prelude's S: the natural after k, a natural itself (Succ 4 is 5).
             case "intrinsics.successor": {
                 const k = this.natural(this.demand(args[0]));
-                if (!k) throw new APNError("runtime", `S takes a natural, not ${this.renderString(args[0])}`);
+                if (!k) throw new APNError("runtime", `Succ takes a natural, not ${this.renderString(args[0])}`);
                 return this.callNative("intrinsics.add", [k.v, mkInt(1n)]);
             }
             case "intToString":
@@ -6430,10 +6430,10 @@ export class Interpreter {
     }
     // A type function's arguments read back from a value its clauses
     // describe, by running them backwards: [1,2,3,4] is Pairs 2 Int, through
-    // Pairs Z a = [] and Pairs (S k) a = a :: a :: Pairs k a. A clause's
+    // Pairs Zero a = [] and Pairs (Succ k) a = a :: a :: Pairs k a. A clause's
     // result is matched as a pattern ([], [a,b], x :: rest, the function
     // again), its elements' types binding its type variables, and its
-    // parameter patterns (Z, S k, a) are built from what they bound.
+    // parameter patterns (Zero, Succ k, a) are built from what they bound.
     private readBack(f: Extract<Value, { kind: "clauseFn" }>, value: Value): Value[] | undefined {
         for (const clause of f.clauses) {
             const variables = new Set(clause.params.flatMap(patternVariables)), binds = new Map<string, Value>();
@@ -7119,7 +7119,7 @@ export class Interpreter {
         const actual = this.dataValue(v);
         if (actual.kind !== "variant" || actual.family !== family) return false;
         const indices = this.familyArguments(actual)!;
-        // An index position (one a constructor's result computes: Z, S k) is a
+        // An index position (one a constructor's result computes: Zero, Succ k) is a
         // value; a type position follows the written-function-type rule.
         const valueAt = (n: number) => [...family.results?.values() ?? []].some(result => {
             const parts: Expr[] = [];
