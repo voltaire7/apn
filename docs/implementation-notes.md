@@ -913,7 +913,8 @@ Behavior: `docs/gradual-and-dependent-types.md`.
   Top-level cells (`KnownCell.program`, made while
   `creatingTopLevel`) are written only by `executeTopLevel`, which statically
   runs each top-level statement that `mayWrite` (reaches `set` or `load`
-  through named definitions and opened fields) before it is checked; reads in that
+  through named definitions and opened fields, by the names it mentions, its
+  core's included: `mentionedNames`) before it is checked; reads in that
   statement come from `executedParts`, the values that run gave each
   argument-free part (unknown if it never evaluated them). A top-level value
   whose definition touches a top-level cell (`touchedTopLevel`) keeps its

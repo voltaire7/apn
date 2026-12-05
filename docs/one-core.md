@@ -142,8 +142,13 @@ own code for the form. Order, least risk first:
    every reader reads the call; the run's own range case and the checker's
    are gone, the checker's evaluator computes `intrinsics.range`, and a range
    call's type has the length its known bounds make, so `enumFromTo 1 2` is
-   now known as `[1..2]` always was. Left: the cell tracking itself, an
-   analysis with no counterpart in the run.
+   now known as `[1..2]` always was. The cell tracking was already an
+   analysis of the core (its static run of each statement is the checker's
+   evaluator, which reads sugar through `coreOf`); what it reads of written
+   code now does too: the names a statement mentions, which decide what it
+   can reach, are its core's (`0 <+> 1` reaches a cell `<+>` writes).
+   Every form that needs no scope is now read through its core by the run,
+   the checker and the analyses alike.
 
 Each step is measured by the lines it deletes from both files; a step that
 adds more than it deletes is wrong and is reconsidered.
@@ -160,7 +165,8 @@ adds more than it deletes is wrong and is reconsidered.
   passes type classes), and a run without checking would infer the same.
   Settled: the run reads the inferred type in both modes (step 5).
 - **The checker's cell tracking** (reading `Mutable` cells in statement
-  order) is a rule the run has no counterpart for; it stays an analysis.
+  order) is a rule the run has no counterpart for; it stays an analysis, of
+  the core (step 6).
 - **Error messages** name surface forms; the side table must reach every
   error site, or messages regress.
 - **Speed**: the run's per-form shortcuts (written lists kept native,

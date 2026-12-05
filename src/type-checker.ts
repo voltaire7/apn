@@ -6688,14 +6688,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const collect = (x: Expr | null | undefined): void => { if (x) pending.push(x); };
         while (pending.length) {
             const x = pending.pop()!;
-            if (x.t === "var" && scope.get(x.name)?.ref) names.add(x.name);
+            // (Sugar is read as its core.)
+            const core = coreOf(x);
+            if (core) collect(core);
+            else if (x.t === "var" && scope.get(x.name)?.ref) names.add(x.name);
             else if (x.t === "binop") { collect(x.l); collect(x.r); }
-            else if (x.t === "unop") collect(x.e);
-            else if (x.t === "ternary") { collect(x.cond); collect(x.then); collect(x.els); }
             else if (x.t === "app") { collect(x.f); collect(x.a); }
             else if (x.t === "list") x.v.forEach(collect);
             else if (x.t === "record") x.v.forEach(([, y]) => collect(y));
-            else if (x.t === "range") [x.lo, x.second, x.hi].forEach(collect);
             else if (x.t === "lambda") collect(x.body);
             else if (x.t === "block") for (const st of x.stmts) {
                 if (st.t === "patDef") collect(st.value);
@@ -7080,6 +7080,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         return a.type === b.type && a.builtin === b.builtin && a.mono === b.mono && a.clauses === b.clauses &&
             (["index", "size", "items", "cell", "range", "mutable", "boolean", "string", "char", "float", "number", "tag", "ref", "call", "expr", "fn"] as const).every(key => a[key] === b[key]);
     }
+    // The core a written node expands into without its scope, if any.
+    function expansionOf(e: Expr): Expr | undefined {
+        if (e.t === "block") return doExpansion(e);
+        if (e.t === "list") return e.v.length && !e.v.some(x => x.t === "stmDef" || x.t === "patDef" || isUse(x)) ? listExpansion(e) : undefined;
+        return coreOf(e);
+    }
     // Every variable name an expression mentions (shadowing ignored: more is safe).
     const mentioned = new WeakMap<Expr, string[]>();
     function mentionedNames(e: Expr): string[] {
@@ -7092,6 +7098,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const node = x as Record<string, unknown>;
                 if (node.t === "var" && typeof node.name === "string") found.add(node.name);
                 for (const value of Object.values(node)) if (value && typeof value === "object") walk(value);
+                // Sugar mentions what its core does (a do-block >>=, a written
+                // list ::), and an operator given operands its name, however a
+                // chain is grouped (a <+> b mentions <+>).
+                if (typeof node.t === "string") {
+                    const given = operands(node as Expr);
+                    if (given) found.add(given.op);
+                    walk(expansionOf(node as Expr));
+                }
             };
             walk(e);
             mentioned.set(e, names = [...found]);
