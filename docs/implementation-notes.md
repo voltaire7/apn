@@ -366,8 +366,7 @@ Behavior: `docs/templates-and-types.md`, `docs/zero-initialization.md`.
   disagree); `eval` realizes a `pending` result by the expression it returns
   from, or the outermost one a tail call left (`decided`). `throw e` is a `pending` `throw` step, realized as `return`
   is (`instanceIn`): `[]` for a list, a failing action for IO, else the
-  `throw` instance whose head is the target's. `intrinsics.source` reads a
-  parameter's argument expression one step back, as `assert` reads its own.
+  `throw` instance whose head is the target's.
 - Typed list and variant patterns (`(xs : List Int)`, `(x : Option Int)`): the
   checker records list and variant types in the session's `valueTypes`, keyed
   by source position (a disagreement stores `null`), and each schema pattern's

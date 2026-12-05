@@ -325,8 +325,9 @@ counting a step = a :: counting (a + step) step
 countingTo a step c = (step > 0 ? a > c : a < c) ? [] : a :: countingTo (a + step) step c
 ```
 
-`assert condition x` is `condition ? x : fail ("assertion failed: " ++
-intrinsics.source condition)`, the run adding where the call is.
+`assert condition x` is `condition ? x : fail "assertion failed"`, in the
+prelude; a failure is where the program called it
+([errors](errors.md)).
 
 ## Monads
 
@@ -381,8 +382,7 @@ reasons:
   correct, but a case per type and per program type.
 - **Code as data**: `intrinsics.syntax`, `intrinsics.written`,
   `intrinsics.binding`, `intrinsics.yields`, `intrinsics.runs`,
-  `intrinsics.bound`, `intrinsics.fixity`, `intrinsics.source`,
-  `intrinsics.parse`, `step` (which descends into code) and `debug` (which
+  `intrinsics.bound`, `intrinsics.fixity`, `intrinsics.parse`, `step` (which descends into code) and `debug` (which
   prints code) read code as it was written, which needs the parser. `intrinsics.eval` is the
   [metacircular evaluator](metacircular-evaluator.md)'s `eval`, and `~`
   (`intrinsics.match`) is a function's clauses written in place:

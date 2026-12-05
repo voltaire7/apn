@@ -124,7 +124,7 @@ for (const [name, source, expected] of [
     ["assert c x is x once c holds", "double n = assert (n > 0) (n * 2)\nprint (double 3)\nxs = {\n    x <- [1,2]\n    assert (x > 0) (return x)\n}\nprint xs\nassert True (print \"ran\")",
         ["6", "[1,2]", "ran"]],
     ["guard stops a list, Option or Result block; empty is decided by its context", 'std <- import "std"\n[..] = std.[option,number]\nevens = {\n    x <- [1..6]\n    guard (x % 2 == 0)\n    return x\n}\nprint evens\npositive n = {\n    _ <- Some n\n    guard (n > 0)\n    return n\n}\nprint [positive 3, positive -1]\nprint (empty : Option Int)\nprint (empty : List Int)\nprint empty\ncheck n = {\n    _ <- Ok n\n    guard (n > 0)\n    return n\n}\nprint [check 1, check 0]\nhalf n = {\n    guard (n % 2 == 0)\n    return (n / 2)\n} : Result Int String\nprint [half 4, half 3, ({ guard False; return 1 } : Option Int)]',
-        ["[2,4,6]", "[Some 3, None]", "None", "[]", '[]\nNone\nErr "empty"', '[Ok 1, Err "guard failed: n > 0"]', '[Ok 2, Err "guard failed: n % 2 == 0", None]']],
+        ["[2,4,6]", "[Some 3, None]", "None", "[]", '[]\nNone\nErr "empty"', '[Ok 1, Err "guard failed"]', '[Ok 2, Err "guard failed", None]']],
     ["when and unless work in any monad", 'std <- import "std"; [..] = std.option\nprint (unless False (Err "no"))\nprint (when False (Some 1) : Option _)\nwhen True (print "ran")',
         ['Err "no"', "Some []", "ran"]],
     // As Haskell's: m (List x) in the elements' monad, each in turn.
@@ -153,7 +153,7 @@ for (const [source, message, kind] of [
     ['std <- import "std"; [..] = std.option\nmixed n = {\n    Some 1\n    Ok n\n}', "must be an Option value, not Result", "type"],
     ['std <- import "std"; [..] = std.option\nmixed n = {\n    _ <- Some n\n    Ok n\n    return n\n}', "must be an Option value, not Result", "type"],
     ['Tree = Leaf Int | Node Tree Tree\nprint (empty : Tree)', "no throw instance for Tree", "runtime"],
-    ['act n = {\n    guard (n > 0)\n    print n\n}\nact 0', "guard failed: n > 0", "runtime"],
+    ['act n = {\n    guard (n > 0)\n    print n\n}\nact 0', "guard failed", "runtime"],
     ['std <- import "std"; [..] = std.option\nprint (sequence [Some 1, [2]])', "cannot use Vect 1 Int where Option a is required", "type"],
     ["print (sequence [1,2])", "sequence needs a list of actions or monadic values, not Int", "type"],
     // As in Haskell, a do-block is >>= and >>: a statement that binds
@@ -172,12 +172,12 @@ for (const [source, message, kind] of [
 // A block of returns and guards takes the monad its other statements name, as
 // types decide in Haskell: the checker finds it, and the run uses it.
 // throw e is the monad's failure, chosen by the context as return is; a
-// false guard throws its condition as the call wrote it.
+// false guard throws "guard failed", whatever its condition.
 for (const [name, source, expected] of [
     ["throw in each monad", 'std <- import "std"; [..] = std.option\nprint [(throw "x" : Option Int), (throw "x" : Result Int String), (throw "x" : List Int)]\nprint (throw 1)',
         ['[None, Err "x", []]', "[]\nNone\nErr 1"]],
-    ["guard names the condition its call wrote", 'std <- import "std"; [..] = std.option\ng x = guard x\nb = False\nprint [\n    ({ g (1 > 2); return 1 } : Result Int String)\n    ({ guard b; return 1 } : Result Int String)\n    ({ guard $ 1 == 2; return 1 } : Result Int String)\n]',
-        ['[Err "guard failed: x", Err "guard failed: b", Err "guard failed: 1 == 2"]']],
+    ["guard fails alike however its condition is written", 'std <- import "std"; [..] = std.option\ng x = guard x\nb = False\nprint [\n    ({ g (1 > 2); return 1 } : Result Int String)\n    ({ guard b; return 1 } : Result Int String)\n    ({ guard $ 1 == 2; return 1 } : Result Int String)\n]',
+        ['[Err "guard failed", Err "guard failed", Err "guard failed"]']],
 ] as const) Deno.test(`monads: ${name}`, () => {
     const actual = run(source);
     if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(JSON.stringify(actual));
@@ -193,7 +193,7 @@ Deno.test("monads: >>= with no function fails when it would apply it", () => {
 // A run without checking infers the same, so it decides alike.
 for (const [name, source, expected] of [
     ["a >> chain", 'std <- import "std"; [..] = std.option\ncheck n = unless (n > 0) (Err "not positive") >> guard (n < 100) >> return (n * 2)\nprint [check 2, check 0, check 200]',
-        ['[Ok 4, Err "not positive", Err "guard failed: n < 100"]']],
+        ['[Ok 4, Err "not positive", Err "guard failed"]']],
     ["a call", 'std <- import "std"; [..] = std.option\ncheck n = unless (n > 0) (Err "not positive")\nprint [check 1, check 0]', ['[Ok [], Err "not positive"]']],
     ["a list chain", "evens = [1..6] >>= x -> guard (x % 2 == 0) >> return x\nprint evens", ["[2,4,6]"]],
     ["not a generic function", 'std <- import "std"; [..] = std.option\nwrap x = return x\nprint [(wrap 1 : Option Int), (wrap 2 : List Int)]', ["[Some 1, [2]]"]],

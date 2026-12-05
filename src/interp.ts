@@ -1708,7 +1708,7 @@ export class Interpreter {
         catch (error) { if (error instanceof APNError) return v; throw error; }
     }
     private evaluate(e: Expr, tailLoad = false): Value {
-        const caller = this.env;
+        const caller = this.env, written = e;
         let forceResult = false;
         // The monad the checker found for an expression a tail call left.
         let decided: Value | undefined;
@@ -1922,6 +1922,14 @@ export class Interpreter {
             // The host's stack, filled before STACK_LIMIT (by frames that
             // nest more per level), is the same overflow.
             if (error instanceof RangeError && error.message.includes("call stack")) throw stackOverflow();
+            // A failure with no place of its own (fail "x", head []) is where
+            // the innermost expression of the program running it was written:
+            // this one, or the one this evaluation began at (a call that went
+            // on into the prelude's definition).
+            if (error instanceof APNError && error.pos === undefined) {
+                const at = [e, written].map(x => sourceLocations.get(x)).find(at => at && at.file !== PRELUDE_FILE);
+                if (at) Object.assign(error, { pos: at.start, len: Math.max(1, at.end - at.start), src: at.source });
+            }
             throw error;
         } finally {
             this.env = caller;
@@ -5601,22 +5609,6 @@ export class Interpreter {
             }
             return { kind: "io", result: ACTIONS.get(name), run: () => this.callNative(name, argsIn.map(fresh), tag, true) };
         }
-        if (name === "assert") {
-            const argument = argsIn[0];
-            const condition = this.demand(argument);
-            if (!this.truthy(condition)) {
-                const body = argument.kind === "thunk" ? argument.body : undefined;
-                const location = body && sourceLocations.get(body);
-                const expression = location ? location.source.slice(location.start, location.end).trim() : body ? exprToSource(body) : "False";
-                const line = location ? location.source.slice(0, location.start).split("\n").length : undefined;
-                const error = new APNError("runtime", `assertion failed: ${expression}${location ? ` (${location.file}:${line})` : ""}`,
-                    location ? { pos: location.start, len: Math.max(1, location.end - location.start) } : {});
-                if (location) error.src = location.source;
-                throw error;
-            }
-            // assert c x is x, as Haskell's: a value, or an action, checked first.
-            return argsIn[1];
-        }
         if (name === "intrinsics.match") {
             // The most specific alternative that fits, as among a function's
             // clauses (one scores as its best clause; written order breaks ties).
@@ -5655,17 +5647,6 @@ export class Interpreter {
             return { kind: "record", v: [...fields], bound: new Set(fields.keys()) };
         }
         if (name === "intrinsics.throw") return { kind: "pending", step: { op: "throw", value: argsIn[0] } };
-        // The source a parameter's argument was written as at the call (guard's
-        // condition), as assert shows its expression.
-        if (name === "intrinsics.source") {
-            let argument = argsIn[0];
-            if (argument.kind === "thunk" && argument.body.t === "var") argument = argument.env?.get(argument.body.name) ?? argument;
-            let body = argument.kind === "thunk" ? argument.body : undefined;
-            // Without its grouping parentheses: n > 0, not (n > 0).
-            while (body?.t === "block" && body.style === "(" && body.stmts.length === 1) body = body.stmts[0];
-            const at = body && sourceLocations.get(body);
-            return mkStr(at ? at.source.slice(at.start, at.end).trim() : body ? exprToSource(body) : this.renderString(argument));
-        }
         if (name === OPEN) {
             const value = this.dataValue(argsIn[0]);
             // Code is spliced where use stands: an action running its statements.

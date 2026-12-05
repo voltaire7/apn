@@ -28,9 +28,7 @@ for (const row of table) {
     }
 }
 
-// Programs print the same run as trees as run as closures. (A guard's or an
-// assertion's message quotes its argument as written, which a tree's argument
-// is not, so programs that print one, like the showcase, are left out.)
+// Programs print the same run as trees as run as closures.
 function output(path: URL, trees: boolean): string {
     const i = new Interpreter(), printed: string[] = [];
     i.enableChecking();
@@ -48,7 +46,7 @@ for (const path of [
     "../examples/features.apn", "../examples/combinators.apn", "../examples/standard-library.apn",
     "../examples/metacircular.apn", "../examples/types/dependent-vectors.apn",
     "../examples/types/dynamic-boundaries.apn", "../examples/packages/main.apn",
-    "../examples/editor-playground.apn",
+    "../examples/editor-playground.apn", "fixtures/showcase.apn",
 ]) Deno.test(`trees compute what closures do: ${path}`, () => {
     const url = new URL(path, import.meta.url), closures = output(url, false), trees = output(url, true);
     if (!closures || trees !== closures) throw new Error(`as trees:\n${trees}\nas closures:\n${closures}`);

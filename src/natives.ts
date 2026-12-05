@@ -7,7 +7,7 @@ import { PRIMITIVE_OPERATORS } from "./parser.ts";
 // The natives every program has, by arity (also REPL tab completion).
 export const NATIVES: Array<[string, number]> = [
     ...NUMBER_NATIVES,
-    ["assert", 2], ["intrinsics.match", 2], ["set", 2], ["while", 2], ["for", 2], ["typeOf", 1], ["isType", 2], ["insert", 2], ["lookup", 2], ["has", 2], ["remove", 2], ["keys", 1], ["values", 1],
+    ["intrinsics.match", 2], ["set", 2], ["while", 2], ["for", 2], ["typeOf", 1], ["isType", 2], ["insert", 2], ["lookup", 2], ["has", 2], ["remove", 2], ["keys", 1], ["values", 1],
     ["print", 1], ["debug", 1], ["repl", 0], ["compile", 2], ["head", 1], ["tail", 1], ["length", 1], ["null", 1],
     ["iterate", 2], ["enumerate", 1], ["map", 2], ["filter", 2], ["foldl", 3], ["foldr", 3],
     ["intToString", 1], ["pairs", 1], ["format", 2], ["zipWith", 3],
@@ -20,7 +20,7 @@ export const NATIVES: Array<[string, number]> = [
     // The two combinators every function is made of (docs/lambda.md): K x y
     // is x, S f g x is f x (g x).
     ["K", 2], ["S", 3],
-    ["intrinsics.bind", 2], ["intrinsics.negate", 1], ["intrinsics.range", 3], ["intrinsics.record", 1], ["intrinsics.ap", 2], ["intrinsics.return", 1], ["intrinsics.throw", 1], ["intrinsics.source", 1],
+    ["intrinsics.bind", 2], ["intrinsics.negate", 1], ["intrinsics.range", 3], ["intrinsics.record", 1], ["intrinsics.ap", 2], ["intrinsics.return", 1], ["intrinsics.throw", 1],
     // Whether a value is a function; the function code writes (the prelude's
     // Lambda); the natural after one (the prelude's Succ).
     ["intrinsics.isFunction", 1], ["intrinsics.lambda", 2], ["intrinsics.successor", 1],
@@ -102,7 +102,7 @@ export const READS_CODE = new Set(["debug", "intrinsics.written", "intrinsics.sy
 // arguments first.
 const EVALUATED_STRICT = [
     "head", "tail", "null", "length", "chars", "fromChars", "upper", "lower", "toString", "intToString",
-    "parse", "print", "debug", "emit", "assert", "set", "intrinsics.seq", "intrinsics.negate", "readFile", "[..]",
+    "parse", "print", "debug", "emit", "set", "intrinsics.seq", "intrinsics.negate", "readFile", "[..]",
 ];
 // Natives that demand their arguments (each it takes): a call of one
 // evaluates them (truthy's condition too, computed by a rule of its own).

@@ -335,7 +335,7 @@ function helpText(): string {
         `  map/<$>, return, <*>, >>=, >>, =<<, sequence, mapM, when, unless (IO, lists, Option)`,
         `  while [n < 3] (set n (n + 1)) runs its code anew each pass; loop action runs forever`,
         `  for [i = 0, i < 3, i = i + 1] { print i }: the step rebinds i (or set a cell)`,
-        `  throw e (None, Err e, [], an IO failure), guard c: a False guard throws c; so does a discarded None/Err`,
+        `  throw e (None, Err e, [], an IO failure), guard c: a False guard throws "guard failed"; so does a discarded None/Err`,
         `  map f (Leaf x) = ...; Box x >>= f = ...; return = Box   instances (beside the type)`,
         `  Option Int { return 42 } => Some 42; List Int { a <- [1,2]; return a }   any monad`,
         `  indentation: strict 4-space layout (exactly +4 per level); lines are at most 99 characters`,

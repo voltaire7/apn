@@ -143,10 +143,13 @@ return = intrinsics.return
 # throw e: the monad's failure, decided by the context as return is: [] in a
 # list, None in an Option, Err e in a Result, and in IO an action failing
 # with e. empty is throw "empty"; guard condition is return [] when it holds,
-# else a throw naming the condition: a False guard stops a do-block.
+# else throw "guard failed": a False guard stops a do-block.
 throw = intrinsics.throw
 empty = throw "empty"
-guard condition = condition ? return [] : throw ("guard failed: " ++ intrinsics.source condition)
+guard condition = condition ? return [] : throw "guard failed"
+# assert c x is x once c holds, as Haskell's: a value, or an action, checked
+# first; a failure is where the program called it.
+assert condition x = condition ? x : fail "assertion failed"
 (<*>) = intrinsics.ap
 # >>= runs an action, and waits on a return no context has decided yet; each
 # other monad's are its clauses, f's returns made in that monad.

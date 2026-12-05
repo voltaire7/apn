@@ -248,9 +248,7 @@ What follows from the translation:
   it shows as written (`add 1` is `y -> 1 + y`), and runs as its tree once
   given all of them. What the checker decided of a
   part's value (an undecided `return`'s monad, a `String`'s name) is a host
-  function applied to it in the tree, as Haskell passes type classes. An
-  argument's source (`guard`'s and `assert`'s messages quote it) is the quote,
-  the host's: a tree's argument has none, so the message shows its value.
+  function applied to it in the tree, as Haskell passes type classes.
 
 ## What the host supplies
 

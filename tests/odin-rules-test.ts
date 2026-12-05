@@ -36,8 +36,8 @@ for (const [source, error] of [
     ['Distance (x : Int) = _\nDistance 2 < Distance 3', 'cannot compare'],
     ['Money (x : Float) = _\nsqrt (Money 4.0)', 'sqrt expects numbers'],
     ['Distance (x : Int8) = _\nDistance 128', 'out of range'],
-    ['assert (1 == 2) 0', 'assertion failed: (1 == 2)'],
-    ['check = assert\ncheck False 0', 'assertion failed: False'],
+    ['assert (1 == 2) 0', 'assertion failed'],
+    ['check = assert\ncheck False 0', 'assertion failed'],
     ['std <- import "std"; [..] = std.function\nbracket 1 (_ -> []) (x -> y -> x)', 'must return data'],
     ['std <- import "std"; [..] = std.function\nbracket 1 (x, y -> []) (x -> x)', 'release must take one remaining argument'],
     ['std <- import "std"; [..] = std.io\nwithFile "lib/std/io.apn" 123', 'callback must take one remaining argument'],
@@ -45,11 +45,12 @@ for (const [source, error] of [
     try { result(source); } catch (e) { if (String(e).includes(error)) return; throw e; }
     throw new Error('expected rejection');
 });
-Deno.test('assert captures its original source file and line', () => {
-    const i = new Interpreter();
-    try { i.run(parse('x = 1\nassert (x == 2) []', 'original.apn')); }
+// A failure is where the program called it, in that program's source.
+Deno.test('assert fails where its call is', () => {
+    const i = new Interpreter(), source = 'x = 1\nassert (x == 2) []';
+    try { i.run(parse(source, 'original.apn')); }
     catch (e) {
-        if (!(e instanceof APNError) || !e.message.includes('original.apn:2') || e.src !== 'x = 1\nassert (x == 2) []') throw e;
+        if (!(e instanceof APNError) || e.message !== 'assertion failed' || e.src !== source || e.pos !== source.indexOf('assert')) throw e;
         return;
     }
     throw new Error('expected assertion failure');
@@ -109,11 +110,11 @@ Deno.test('bracket does not release a resource that failed to acquire', () => {
     try { i.run(parseDocument('bracket missing (_ -> set released True) (x -> x)')); } catch { /* expected */ }
     if (i.renderString(i.run(parseDocument('released'))) !== 'False') throw new Error('released absent resource');
 });
-Deno.test('assert reports its source with a piped value', () => {
-    const i = new Interpreter();
+Deno.test('assert fails where its call is with a piped value', () => {
+    const i = new Interpreter(), source = 'assert (counter == 1) $ []';
     i.run(parseDocument('counter = Mutable 0'));
-    try { i.run(parse('assert (counter == 1) $ []', 'pipe.apn')); throw new Error('accepted'); }
-    catch (e) { if (!String(e).includes('pipe.apn:1')) throw e; }
+    try { i.run(parse(source, 'pipe.apn')); throw new Error('accepted'); }
+    catch (e) { if (!(e instanceof APNError) || e.src !== source || e.pos === undefined) throw e; }
 });
 
 Deno.test("assert accepts a truthy number", () => {

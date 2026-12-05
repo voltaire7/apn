@@ -12,7 +12,12 @@ rendered by `formatError(err, color)`:
   '...'?` for unbound variables (edit distance over bound names + natives)
   and missing record fields (over the record's fields). The non-exhaustive
   function error names the function. Operator type errors are uniform:
-  `cannot apply '+' to list and int`.
+  `cannot apply '+' to list and int`. A failure with no place of its own
+  (`fail "x"`, `head []`, `assert False x`) points at the innermost
+  expression of the program that was running, or the one its evaluation
+  began at when a call went on into the prelude's definition, so it is where
+  the program called it (`evaluate`). No function reads how its arguments
+  were written to say what failed.
 - **Type errors** name an unknown name, where it is written, before any
   other error its unknown value leads to: `unbound variable 'x'`, or
   `unknown constructor 'Some' in a pattern`. A name the standard library

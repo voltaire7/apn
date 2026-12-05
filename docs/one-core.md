@@ -173,7 +173,7 @@ own code for the form. Order, least risk first:
      and the clauses' order the run's for the arguments (a leaf too, since a
      typed pattern's rank depends on its value: `idKind 1` takes
      `(_ : Int)` before `(_ : AccountId)`). Every example and the showcase
-     print the same as trees, but for the quoted `guard` message;
+     print the same as trees;
    - done: a tree runner beside the closure run (`apn --sk`, `src/sk.ts`),
      rewriting by the two rules with the host's leaves, and a test that runs
      programs both ways and compares what they print (`tests/sk-test.ts`,

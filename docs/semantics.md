@@ -1213,8 +1213,8 @@ check n = {
     return (n * 2)       # check 2 is Ok 4, check 0 is Err "not positive"
 }
 half n = {
-    guard (n % 2 == 0)   # a False guard throws its condition
-    return (n / 2)       # half 4 is Ok 2, half 3 is Err "guard failed: n % 2 == 0"
+    guard (n % 2 == 0)   # a False guard throws "guard failed"
+    return (n / 2)       # half 4 is Ok 2, half 3 is Err "guard failed"
 } : Result Int String
 ```
 
@@ -1245,7 +1245,7 @@ its call wrote it, as `assert` shows its expression (`guard b` names `b`).
 | `for [start, c, step] m` | [code](#code) as written: `start`'s bindings, then while `c` holds, `m` (which reads the code's names, as code joined after it does) and `step`, an action it runs or a binding the next pass sees: `for [i = 0, i < 3, i = i + 1] { print i }`, or with a cell, `for [i = Mutable 0, i < 3, set i $ i + 1] { print i }` |
 | `throw e` | the monad's failure: `[]` in a list, `None` in an Option, `Err e` in a Result, a failing action in IO (instances: `throw _ = None`) |
 | `empty` | `throw "empty"`: the monad's value holding nothing |
-| `guard c` | `return []` when `c` holds, else `throw "guard failed: c"` (as written): a false guard stops a do-block |
+| `guard c` | `return []` when `c` holds, else `throw "guard failed"`: a false guard stops a do-block (`unless c e` throws an error of your own) |
 | `do statements` | the block with those statements: `do [a,b]` is `{ a; b }` |
 
 `xs * f` iterates: when `f` returns actions it is the single action running

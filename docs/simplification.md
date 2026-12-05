@@ -34,7 +34,7 @@ Becomes: a record an expansion makes is `intrinsics.record` given its pairs,
 binding nothing; a written record is a block's bindings. Deletes the nested
 lambdas and the second way `c ? a : b`'s handlers were read.
 
-## 3. A function sees values, not how they were written
+## 3. A function sees values, not how they were written (done)
 
 Now: `guard` and `assert` quote their argument's source
 (`intrinsics.source`): `guard (n < 100)` fails with `"guard failed: n < 100"`,
@@ -45,8 +45,11 @@ written list (`[x + 1]`), the quote. `guard c` fails with `"guard failed"`
 and `assert c x` with `"assertion failed"`, the run adding where the call is,
 which says which condition failed. A program wanting its own message writes
 it (`unless (n < 100) (Err "too big")`, as the library already shows).
-Deletes `intrinsics.source` from the run, the checker and the docs. Changes:
-the messages, in the showcase and the tests that print them.
+Deletes `intrinsics.source` from the run, the checker and the docs, and
+`assert` is the prelude's; a failure with no place of its own points at the
+innermost expression of the program running it ([errors](errors.md)), which
+gives `fail "x"` a place it lacked. Changes: the messages, in the showcase and
+the tests that print them.
 
 ## 4. Clauses are tried in an order the patterns alone decide
 

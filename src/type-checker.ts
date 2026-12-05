@@ -7670,8 +7670,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const n = k?.string !== undefined ? textNatives.length(k.string) : knownLength(k);
                 return n === undefined ? undefined : { index: constant(n) };
             }
-            // assert c x is x, as Haskell's (c is checked when it runs).
-            case "intrinsics.seq": case "assert": args[0](); return args[1]();
+            case "intrinsics.seq": args[0](); return args[1]();
             // K x y is x; S f g x is f x (g x), g x computed when f uses it.
             case "K": return args[0]();
             case "S": {
@@ -9156,7 +9155,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     for (const name of ["print", "debug", "emit"]) native(name, [variable()], io(empty));
     native("repl", [], io(empty));
     native("compile", [variable(), variable()], io(empty));
-    { const held = variable(); native("assert", [variable(), held], held); }
     native("isType", [variable(), variable()], bool);
     native("parse", [str], explicitDynamic);
     // (Code: a list of one item, as written.)
@@ -9230,7 +9228,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     for (const [name, op] of [["map", "map"], ["intrinsics.ap", "ap"], ["intrinsics.bind", "bind"]] as const) scope.set(name, { type: { k: "intrinsic", name: op, arity: 2 } });
     { const t = variable(); scope.set("intrinsics.return", { type: fn(t, pendingTy(t)) }); }
     { const t = variable(); scope.set("intrinsics.throw", { type: fn(t, pendingTy(variable())) }); }
-    scope.set("intrinsics.source", { type: fn(variable(), atom("String")) });
     // Prefix - is the prelude's negate (toAST writes -x as ["negate","x"]).
     scope.set("intrinsics.negate", { type: { k: "intrinsic", name: "negate", arity: 1 } });
     native("while", [list(variable()), variable()], io(empty));

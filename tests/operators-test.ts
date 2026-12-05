@@ -40,8 +40,8 @@ for (const [name, source, expected] of [
         "boom = fail \"forced\"\nprint (Box 1 + boom)\npick (Box a) b = a\npick a (Box b) = b\nprint (pick (Box 2) boom)", ["1", "2"]],
     ["written order decides", "Box a = | Box a\na + Box b = b\nBox a + b = a\nboom = fail \"forced\"\nprint (boom + Box 3)", ["3"]],
     // Each use of an intrinsic has its own type variables.
-    ["intrinsics are polymorphic at each use", "x <- intrinsics.return 1\ny <- intrinsics.return \"s\"\nprint [x + 1]\nprint (y ++ \"!\")\nprint (intrinsics.source 1 ++ intrinsics.source \"a\")",
-        ["[2]", "s!", "1\"a\""]],
+    ["intrinsics are polymorphic at each use", "x <- intrinsics.return 1\ny <- intrinsics.return \"s\"\nprint [x + 1]\nprint (y ++ \"!\")",
+        ["[2]", "s!"]],
     ["sections of any operator", "print (map (2 ^) [1,2,3])\nprint (map (++ [0]) [[1],[2]])\nprint (filter (>= 2) [1,2,3])", ["[2,4,8]", "[[1,0],[2,0]]", "[2,3]"]],
     ["prelude fixities", "print (1 + 2 * 3)\nprint (2 ^ 3 ^ 2)\nprint (10 - 3 - 2)\nprint (1 :: 2 :: [3])\nprint (-2 ^ 2)", ["7", "512", "5", "[1,2,3]", "-4"]],
     ["cons stays lazy", "ones = 1::ones\nprint (take 3 ones)", ["[1,1,1]"]],
