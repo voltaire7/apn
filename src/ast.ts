@@ -873,6 +873,7 @@ export function coreOf(e: Expr): Expr | undefined {
         // (A chain regrouped where it runs needs its scope's fixities.)
         case "binop": return e.reassociate ? undefined : operatorExpansion(e);
         case "pipe": return operatorExpansion(e);
+        case "range": return rangeExpansion(e);
         default: return undefined;
     }
 }
@@ -941,6 +942,17 @@ export function listExpansion(e: Extract<Expr, { t: "list" }>): Expr {
 // [a..] is enumFrom a, [a,b..c] enumFromThenTo a b c, and so on.
 export function rangeName(e: Extract<Expr, { t: "range" }>): string {
     return e.second ? e.hi ? "enumFromThenTo" : "enumFromThen" : e.hi ? "enumFromTo" : "enumFrom";
+}
+// The range functions, with the arguments each takes.
+export const RANGE_FUNCTIONS = new Map([["enumFrom", 1], ["enumFromThen", 2], ["enumFromTo", 2], ["enumFromThenTo", 3]]);
+// A range's bounds however written: [a,b..c], or enumFromThenTo a b c it is.
+export function rangeBounds(e: Expr): { lo: Expr; second: Expr | null; hi: Expr | null } | undefined {
+    if (e.t === "range") return e;
+    const args: Expr[] = [];
+    let head: Expr = e;
+    for (; head.t === "app"; head = head.f) args.unshift(head.a);
+    if (head.t !== "var" || RANGE_FUNCTIONS.get(head.name) !== args.length) return undefined;
+    return { lo: args[0], second: head.name.includes("Then") ? args[1] : null, hi: head.name.endsWith("To") ? args[args.length - 1] : null };
 }
 export function rangeExpansion(e: Extract<Expr, { t: "range" }>): Expr {
     let core = sugar.get(e);

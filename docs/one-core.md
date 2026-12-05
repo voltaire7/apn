@@ -137,8 +137,13 @@ own code for the form. Order, least risk first:
    analysis. Learned: a written node typed as its core spends no depth or
    step of its own; the cell tracking stopped trusting a cell once a
    statement it could not follow wrote it, and now trusts it again when a
-   later statement certainly writes it. Left: ranges (typed by their
-   bounds) and the cell tracking itself.
+   later statement certainly writes it. Ranges are done: `[a..c]` is
+   `enumFromTo a c`, which the prelude defines as `intrinsics.range`, and
+   every reader reads the call; the run's own range case and the checker's
+   are gone, the checker's evaluator computes `intrinsics.range`, and a range
+   call's type has the length its known bounds make, so `enumFromTo 1 2` is
+   now known as `[1..2]` always was. Left: the cell tracking itself, an
+   analysis with no counterpart in the run.
 
 Each step is measured by the lines it deletes from both files; a step that
 adds more than it deletes is wrong and is reconsidered.

@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, writtenMatch, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, updateExpansion, declaration, doExpansion, coreOf, operands, type Operands } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, writtenMatch, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, updateExpansion, declaration, doExpansion, coreOf, operands, type Operands, RANGE_FUNCTIONS, rangeBounds } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -25,7 +25,6 @@ const NOT_BUILTIN = Symbol("not a builtin");
 // evaluator loops on it instead of nesting a call, so recursion in evaluated
 // code costs few JavaScript frames.
 class Tail { constructor(readonly e: Expr, readonly env: Map<string, Known>, readonly scope: Scope, readonly depth: number) {} }
-const RANGE_FUNCTIONS = new Map([["enumFrom", 1], ["enumFromThen", 2], ["enumFromTo", 2], ["enumFromThenTo", 3]]);
 // The prelude's functions that read a list's code, not its values: an open
 // list may go to them (see closed).
 // IO t: an action yielding t.
@@ -3984,6 +3983,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             // get v k: the builtin meaning of applying a value (xs 2, r "x").
             if (f.name === "get") return application(args[0], entries[1], e, true);
+            // enumFrom a and the rest ([a..] and the rest): integer bounds known
+            // here give its length ([1..400] has 400).
+            if (RANGE_FUNCTIONS.has(f.name) && !args.some(x => ["var", "operation"].includes(resolve(x).k))) {
+                const size = () => { const k = peek(() => computed(e, activeScope!), {} as Known); return k.items ? BigInt(k.items.length) : k.size; };
+                return rangeType(args[0], args.slice(1).map((type, n) => ({ at: e, type })), f.name.includes("Then"), f.name.endsWith("To"), e, size);
+            }
             return operation(f.name, args);
         }
         if (f.k === "operation") return deferredCall(f, argument, ascribed);
@@ -5126,15 +5131,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     else { const opened = resolve(type); if (opened.k === "record") for (const [name, field] of opened.fields) fieldScope.set(name, { type: field }); }
                 }
                 return result;
-            }
-            case "range": {
-                // [a..] is enumFrom a, and so on, with what those mean here.
-                const name = rangeName(e);
-                if (scope.has(name) && !scope.get(name)!.builtin) return infer(rangeExpansion(e), scope, expected);
-                const bounds = [e.second, e.hi].flatMap(x => x ? [{ at: x, type: infer(x, scope) }] : []);
-                // Integer bounds known here give its length ([1..400] has 400).
-                const size = () => { const known = peek(() => computed(e, scope), {} as Known); return known.items ? BigInt(known.items.length) : known.size; };
-                return rangeType(infer(e.lo, scope), bounds, !!e.second, !!e.hi, e, size);
             }
             case "lambda":
                 return functionType(e.params.map((name) => ({ p: "var", name })), e.body, scope, undefined, undefined, lambdaGiven.get(e)?.());
@@ -7198,14 +7194,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const refutable = new Set(names.filter((x, i) => names.indexOf(x) !== i));
                 return { fn: { summary: { scope, clauses: [{ index: 0, place: 0, params: e.params, body: e.body, refutable }] }, env: [...env], applied: [] } };
             }
-            case "range": {
-                const bound = (x: Expr | null) => x && numericOf(value(x));
-                const lo = bound(e.lo), second = bound(e.second), hi = bound(e.hi);
-                if (!lo || e.second && !second || e.hi && !hi) return undefined;
-                if ([lo, second, hi].some(x => x && x.kind !== "int")) return undefined;
-                const range = rangeValue(lo as Real, second as Real | null, hi as Real | null);
-                return range.kind === "range" ? rangeKnown(range.lo, range.step, range.hi) : undefined;
-            }
             // f $ x applies f to x.
             case "pipe": return evaluateKnown({ t: "app", f: e.f, a: e.x }, env, scope, depth);
             // Code this evaluator does not follow may have effects: mark it skipped.
@@ -7503,6 +7491,13 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             return evaluateNative(head.name, args.map((a, n) => () => !strict ? lazily(() => value(a))
                 : head.name === "set" && n === 0 ? demand(value(a)) : readMutable(value(a))), depth, { exprs: args, env });
         }
+        // The prelude's enumFrom a and the rest are intrinsics.range a [] []
+        // and the rest, [] no bound.
+        const bounds = builtin ? rangeBounds(e) : undefined;
+        if (bounds) {
+            const bound = (x: Expr | null) => () => x ? value(x) : known([]);
+            return evaluateNative("intrinsics.range", [bound(bounds.lo), bound(bounds.second), bound(bounds.hi)], depth, { exprs: args, env });
+        }
         if (head.name === "Mutable" && builtin && args.length === 1) {
             // A local cell belongs to the evaluation that made it: its making is
             // never shared (see cachedEvaluation), as a rebound name's Mutable 1
@@ -7650,6 +7645,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             // assert c x is x, as Haskell's (c is checked when it runs).
             case "intrinsics.seq": case "assert": args[0](); return args[1]();
+            // A range of integers ([] is no bound: enumFrom a is intrinsics.range a [] []).
+            case "intrinsics.range": {
+                const bound = (k: Known | undefined) => knownLength(k) === 0n ? null : numericOf(demand(k));
+                const [lo, second, hi] = args.map(a => bound(a()));
+                if (!lo || second === undefined || hi === undefined || [lo, second, hi].some(x => x && x.kind !== "int")) return undefined;
+                const range = rangeValue(lo as Real, second as Real | null, hi as Real | null);
+                return range.kind === "range" ? rangeKnown(range.lo, range.step, range.hi) : undefined;
+            }
             // Effects are actions, run statically where the program runs them;
             // print, echo, emit, debug and set yield []. Printing
             // renders, forcing every element in order.

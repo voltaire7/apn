@@ -1,4 +1,4 @@
-import { boolSelection, coreOf, type Expr, matchedClauses, operands, type Operands, type Pattern } from "./ast.ts";
+import { boolSelection, coreOf, type Expr, matchedClauses, operands, type Operands, type Pattern, rangeBounds } from "./ast.ts";
 import { type Env, type Value, type VariantFamily, typeToString } from "./types.ts";
 import { numericType, NUMERIC_TYPES } from "./type-system.ts";
 import { builtinSignature } from "./type-checker.ts";
@@ -277,8 +277,6 @@ export function describeType(value: Value, element = false): string {
             case "int": case "float": case "bool": case "string": case "char":
                 return named({ int: "Int", float: "Float", bool: "Bool", string: "String", char: "Char" }[e.t]);
             case "var": return locals.get(e.name) ?? (env.get(e.name) ? inspect(env.get(e.name)!) : fresh());
-            // A range without a bound is endless: [1..] is [Int..], [Int..] [Type..].
-            case "range": return ranged(expr(e.lo, env, locals), e.hi);
             case "list": return sequence(e.v.map(x => expr(x, env, locals)));
             case "record": return named("Record");
             case "lambda": return fn(e.params.map(name => ({ p: "var", name })), e.body, env, [], locals);
@@ -286,6 +284,10 @@ export function describeType(value: Value, element = false): string {
             case "app": {
                 const given = operands(e);
                 if (given && !locals.has(given.op)) return operator(given, env, locals);
+                // A range ([a..] is enumFrom a): endless without an upper bound,
+                // [1..] being [Int..] and [Int..] [Type..].
+                const bounds = rangeBounds(e);
+                if (bounds) return ranged(expr(bounds.lo, env, locals), bounds.hi);
                 if (e.f.t === "var" && !locals.has(e.f.name)) {
                     const v = env.get(e.f.name);
                     if (v?.kind === "type") return named(v.name);

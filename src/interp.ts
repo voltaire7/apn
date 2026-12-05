@@ -19,7 +19,7 @@ import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_T
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, updateExpansion, doExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, updateExpansion, doExpansion, readPatterns, listExpansion, listPatternExpansion, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { coreOf, enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -1725,17 +1725,6 @@ export class Interpreter {
                 let r: Value = { kind: "list", v: [] };
                 let next: TailCall | undefined;
                 switch (e.t) {
-                    case "range": {
-                        // [a..] is enumFrom a, and so on: with the prelude's, a
-                        // range of numbers is made in place, and one of a type
-                        // repeats it (enumFrom's own clause).
-                        const name = rangeName(e), bound = this.loadingPrelude ? undefined : this.env.get(name);
-                        if (bound !== undefined && (this.reference(bound) !== this.preludeBindings.get(name) || this.joins(bound))) { next = new TailCall(rangeExpansion(e), this.env); break; }
-                        const lo: Value = this.reference(this.dataValue(this.eval(e.lo)));
-                        if (this.isTypeValue(lo) && bound && !e.second && !e.hi) { r = this.apply(this.reference(bound), lo); break; }
-                        r = this.range(lo, e.second && this.eval(e.second), e.hi && this.eval(e.hi));
-                        break;
-                    }
                     case "numeric": r = e.v; break;
                     case "int": r = mkInt(e.v); break;
                     case "float": r = { kind: "float", v: e.v }; break;

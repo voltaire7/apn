@@ -106,7 +106,7 @@ const EVALUATED_STRICT = [
 export const STRICT_NATIVES = new Set([...EVALUATED_STRICT, "intrinsics.truthy"]);
 // Natives the checker evaluates on values it knows.
 export const EVALUATED_NATIVES = new Set([
-    ...EVALUATED_STRICT, "filter", "map", "take", "drop", "zipWith", "foldl", "foldr", "iterate", "enumerate",
+    ...EVALUATED_STRICT, "filter", "map", "take", "drop", "zipWith", "foldl", "foldr", "iterate", "enumerate", "intrinsics.range",
 ]);
 // Builtins whose calls the checker computes on what it knows: the evaluated
 // natives, and those its evaluator has a rule of its own for.

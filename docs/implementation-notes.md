@@ -177,8 +177,12 @@ constructors, lossless conversions, and arithmetic promotion.
   fractions; never compare an unsafe integer with a float as a double.
 
 - `mkInt(number)` accepts only safe host counters. A range is one `range`
-  node holding its bounds as written; `rangeValue` (`src/types.ts`) makes its
-  value for the runtime and the checker's evaluator. Integer ranges stay exact;
+  node holding its bounds as written, read as its call of the prelude's
+  `enum*` function (`rangeExpansion`); `rangeBounds` gives a range's bounds
+  however written, and `intrinsics.range` (what each `enum*` is) makes its
+  value with `rangeValue` (`src/types.ts`), in the runtime and the checker's
+  evaluator alike; the checker gives a range call's type the length its
+  known integer bounds make. Integer ranges stay exact;
   fractional exact ranges use `rationalRange`, mixed ranges `floatRange`.
   Float-range cells use origin + index × step, a bounded endpoint tolerance,
   and a no-progress guard, and must work through every lazy consumer.
