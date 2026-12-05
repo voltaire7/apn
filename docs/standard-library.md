@@ -49,8 +49,8 @@ backticked keys that are not names, or keywords). Invalid input is rejected
 before any fields are installed. Bindings inside a block stay local.
 
 ```apn
-[..] <- import "std/combinator"
-identity 123
+[..] <- import "std/function"
+id 123
 
 [..] = [[first = 10], [second = 20]]
 first + second                         # 30
@@ -352,12 +352,12 @@ text and its characters, `upper`, `lower`, and the I/O primitives `readFile`, `r
 joining, replacement and trimming are implemented in APN.
 
 
-## Combinators — `combinator`
+## Combinators
 
-`std` also exports the classical `combinators` record (I, K, KI, S, B, C, W,
-M, T, V, B1, Q, U, Y, Z, Theta), descriptive equivalents, and shared `fix`.
-All are implemented in APN. See [equations, self-application factorial, and
-Haskell's type distinction](combinators.md).
+The classical combinators (I, K, KI, S, B, C, W, M, T, V, B1, Q, U, Y, Z,
+Theta) and `fix` are the prelude's, with no import: `S` and `K` are given,
+and each other one is a term in them. See [their equations, self-application
+and Haskell's type distinction](combinators.md).
 
 
 ## Input and puzzle utilities — `io`, `search`

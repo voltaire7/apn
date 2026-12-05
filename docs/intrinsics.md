@@ -52,7 +52,18 @@ takes a number as `(n : UInt)` converts it. A natural is
 a list of units, `List []`, its length the only thing it keeps: the two have
 the same shape (`Zero` is `Nil`, `Succ n` is `Cons [] n`).
 
-## Functions: `Lambda`
+## Functions: `S`, `K` and `Lambda`
+
+```
+K x y = x
+S f g x = f x (g x)
+```
+
+`S` and `K` are what every function is made of ([combinators](lambda.md)),
+so they are not written in APN: a definition with parameters is a lambda,
+itself made of them. They are built in, and behave exactly as these two
+equations, `g x` computed when `f` uses it; every other combinator is a term
+in them, in the prelude (`I = S K K`).
 
 ```apn
 Function = Lambda (patterns : List _) (body : List _)   # one clause, as code

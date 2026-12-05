@@ -47,13 +47,12 @@ handlers ([data](#data)); a literal pattern is an equality (`0 -> a` is
 | `fact n = ... fact (n - 1) ...` | `fact = fix (fact -> n -> ... fact (n - 1) ...)` | [bindings](semantics.md#bindings-and-output) |
 | `f = ... g ...`, `g = ... f ...` | `[f,g] = fix (r -> [f = ... r.g ..., g = ... r.f ...])` | [bindings](semantics.md#bindings-and-output) |
 
-A name is bound for its whole scope, so a definition may use itself; `fix`
-(`std/combinator`, as is the self-applying `yCombinator f = (x -> f (x x)) (x -> f (x x))`)
-gives the calculus that, with no named recursive call:
+A name is bound for its whole scope, so a definition may use itself; the
+prelude's `fix`, or its self-applying `Y` (`Y f` is `f (Y f)`), gives the
+calculus that, with no named recursive call:
 
 ```apn
-[yCombinator] <- import "std/combinator"
-fact = yCombinator (f -> n -> n == 0 ? 1 : n * f (n - 1))
+fact = Y (f -> n -> n == 0 ? 1 : n * f (n - 1))
 fact 5                          # 120
 ```
 
@@ -189,8 +188,9 @@ and `f == g`.
 
 **Leaves.** What the host supplies (below) is a leaf: a number, a character
 or a string written as a literal (a string is the list of its characters, a
-leaf only for speed), a native, the world. `S` and `K` are leaves too, and
-also ordinary definitions: the prelude's `K x y = x` and `S f g x = f x (g x)`.
+leaf only for speed), a native, the world. `S` and `K` are leaves too: they
+are built in, the two names everything else is made of, and the prelude's
+other combinators are terms in them (`I = S K K`, `B = S (K S) K`).
 
 **Patterns.** A function of several clauses (or a match's alternatives) is
 one lambda over a fresh name per parameter, whose body tries the clauses in

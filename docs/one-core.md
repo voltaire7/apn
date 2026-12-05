@@ -154,8 +154,10 @@ own code for the form. Order, least risk first:
    program means, `docs/lambda.md`, which fixes the translation). The core
    above stops at lambdas and clauses; this step takes it the rest of the way
    while the run keeps closures:
-   - `S`, `K` and `abstract` (the three rules over code) in the prelude, and
-     the successor is `Succ` and zero `Zero`, so `S` and `Z` are free;
+   - done: the naturals are `Zero | Succ`, freeing `S` and `Z`; `S` and `K`
+     are built in, and the other combinators are the prelude's terms in them
+     (`std/combinator` is gone);
+   - `abstract` (the three rules over code) in the prelude;
    - `Lambda [x] [e]` builds `abstract x e`, so `intrinsics.lambda` goes, and
      a function's tree (its source translated) is what `Lambda`, `==`, `<=`
      and `&` read, so `intrinsics.clause` goes;

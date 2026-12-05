@@ -5,9 +5,9 @@ function result(i: Interpreter, source: string): string {
     return i.renderString(i.run(parseDocument(source)));
 }
 for (const [source, expected] of [
-    ['combinators <- import "std/combinator"\n[..] = combinators\nidentity 123', '123'],
-    ['[..] <- import "std/combinator"\nidentity 123', '123'],
-    ['c.[..] <- import "std/combinator"\n[c.identity 1, identity 2]', '[1,2]'],
+    ['functions <- import "std/function"\n[..] = functions\nid 123', '123'],
+    ['[..] <- import "std/function"\nid 123', '123'],
+    ['f.[..] <- import "std/function"\n[f.id 1, id 2]', '[1,2]'],
     ['shared.[..] = [a = 1, f x = x * 2]\n[shared.a, f 3]', '[1,6]'],
     ['unused = missing + 1\n[..] = [x = 1, unused = unused]\nx', '1'],
     ['[..] = [x = 1]\n[..] = [y = 2, x = 3]\n[x,y]', '[3,2]'],

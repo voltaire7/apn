@@ -17,6 +17,9 @@ export const NATIVES: Array<[string, number]> = [
     // Functor, Applicative and Monad, for actions, lists and Option-like variants.
     // seq a b: b, once a is evaluated (std/function's seq; foldl's strictness).
     ["intrinsics.seq", 2],
+    // The two combinators every function is made of (docs/lambda.md): K x y
+    // is x, S f g x is f x (g x).
+    ["K", 2], ["S", 3],
     ["intrinsics.bind", 2], ["intrinsics.negate", 1], ["intrinsics.range", 3], ["intrinsics.ap", 2], ["intrinsics.return", 1], ["intrinsics.throw", 1], ["intrinsics.source", 1],
     // Whether a value is a function; the function code writes (the prelude's
     // Lambda); the natural after one (the prelude's Succ).
@@ -107,6 +110,7 @@ export const STRICT_NATIVES = new Set([...EVALUATED_STRICT, "intrinsics.truthy"]
 // Natives the checker evaluates on values it knows.
 export const EVALUATED_NATIVES = new Set([
     ...EVALUATED_STRICT, "filter", "map", "take", "drop", "zipWith", "foldl", "foldr", "iterate", "enumerate", "intrinsics.range",
+    "K", "S",
 ]);
 // Builtins whose calls the checker computes on what it knows: the evaluated
 // natives, and those its evaluator has a rule of its own for.

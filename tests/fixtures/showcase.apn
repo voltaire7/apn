@@ -1356,7 +1356,7 @@ print decoded                                 # => [1, 2.5, []]
 # opens them ([..] = std.option one, [..] = std.[option,text] several). import
 # "std/option" reads one module alone. Using a standard export before its module
 # is opened (fail, upper, okOr) is a static error at the name naming the module.
-[..] = std.[function,option,sequence,array,number,text,map,combinator,io,system,search]
+[..] = std.[function,option,sequence,array,number,text,map,io,system,search]
 print (("hello" : List Char) : String) # => "hello"
 # reverse is implemented in APN with a linear-time accumulator fold.
 print (head (reverse [1..10000]))   # 10000
@@ -1411,8 +1411,8 @@ print (length "\r\v\f")                         # 3: whitespace escapes
 # Self-application, SKI, and fixed points, entirely in APN.
 selfFactorial = (self -> n -> self self n) (self -> n -> n == 0 ? 1 : n * self self (n - 1))
 print (selfFactorial 5)                         # 120
-print (combinators.S combinators.K combinators.K 42)  # 42
-print (combinators.Y (recur, n -> n == 0 ? 1 : n * recur (n - 1)) 5) # 120
+print (S K K 42)                                # 42
+print (Y (recur, n -> n == 0 ? 1 : n * recur (n - 1)) 5)  # 120
 print (take 4 (fix (xs -> 1 :: xs)))              # [1,1,1,1]
 
 # Advent of Code helpers: parsing, strict simulation and graph traversal.
@@ -1752,8 +1752,8 @@ print (numberModule.sq 7)                 # => 49
 
 # REPL/Neovim: load shares import's keyword color.
 # Open a namespace record in the current scope.
-[..] <- import "std/combinator"
-print (identity 123)                     # => 123
+[..] <- import "std/function"
+print (id 123)                           # => 123
 [..] = [[useFirst = 10], [useSecond = 20]]
 print (useFirst + useSecond)              # => 30
 

@@ -162,7 +162,7 @@ for (const [source, expected] of [
     ['r = [x = 1, x = x + 1, y = x * 10, ones = 1 :: ones]\n[r.x, r.y, head r.ones]', '[2,20,1]'],
     ['r = [\n    Box a = | Box a\n    map f (Box x) = Box (f x)\n    unbox (Box x) = x\n]\nr.unbox (map (+ 1) (r.Box 1))', '2'],
     // A record defines operators and declares their fixity as a block does.
-    ['r = [\n    V = | V Int\n    V a + V b = V (a + b)\n    infixr 3 <|>\n    a <|> b = a ++ b\n]\n[..] = r\n[V 1 + V 2, [1] <|> [2]]', '[V 3, [1,2]]'],
+    ['r = [\n    Vec = | Vec Int\n    Vec a + Vec b = Vec (a + b)\n    infixr 3 <|>\n    a <|> b = a ++ b\n]\n[..] = r\n[Vec 1 + Vec 2, [1] <|> [2]]', '[Vec 3, [1,2]]'],
     // A block's functions are defined for the whole block, as the top level's are.
     ['{ f x = g x; g x = x + 1; f 1 }', '2'],
     ['k n = {\n    even 0 = True\n    even m = odd (m - 1)\n    odd 0 = False\n    odd m = even (m - 1)\n    even n\n}\n[k 4, k 5]', '[True,False]'],
@@ -332,7 +332,7 @@ Deno.test("invalid loaded source is rejected before any output", () => {
 });
 Deno.test("all standard modules check without evaluation", () => {
     const checker = new CheckingSession();
-    for (const name of ['function', 'option', 'sequence', 'array', 'number', 'text', 'map', 'combinator', 'io', 'system', 'search', 'meta', 'html', 'browser', 'p5', 'ffi']) checker.module(`std/${name}`);
+    for (const name of ['function', 'option', 'sequence', 'array', 'number', 'text', 'map', 'io', 'system', 'search', 'meta', 'html', 'browser', 'p5', 'ffi']) checker.module(`std/${name}`);
 });
 
 Deno.test("Dynamic writes cannot invalidate a checked Mutable payload", () => {

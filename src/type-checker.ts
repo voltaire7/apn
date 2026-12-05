@@ -7659,6 +7659,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             }
             // assert c x is x, as Haskell's (c is checked when it runs).
             case "intrinsics.seq": case "assert": args[0](); return args[1]();
+            // K x y is x; S f g x is f x (g x), g x computed when f uses it.
+            case "K": return args[0]();
+            case "S": {
+                const f = demand(args[0]())?.fn, g = demand(args[1]())?.fn, x = args[2]() ?? {};
+                const fx = f && applyKnown(f, [x], depth);
+                const gx = g && lazily(() => applyKnown(g, [x], depth));
+                return fx?.fn && gx !== undefined ? applyKnown(fx.fn, [gx ?? {}], depth) : undefined;
+            }
             // A range of integers ([] is no bound: enumFrom a is intrinsics.range a [] []).
             case "intrinsics.range": {
                 const bound = (k: Known | undefined) => knownLength(k) === 0n ? null : numericOf(demand(k));
@@ -9153,6 +9161,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     native("exit", [int], io(empty));
     scope.set("intrinsics.truthy", { type: { k: "intrinsic", name: "truthy", arity: 1 } });
     { const a = variable(), b = variable(); native("intrinsics.seq", [a, b], b); }
+    // K : a -> b -> a and S : (a -> b -> c) -> (a -> b) -> a -> c.
+    { const a = variable(), b = variable(); native("K", [a, b], a); }
+    { const a = variable(), b = variable(), c = variable(); native("S", [fn(a, fn(b, c)), fn(a, b), a], c); }
     { const seq = scope.get("intrinsics.seq"); if (seq) {
         setShape(seq.type, { arg: 1 });
         const summary: Summary = { scope, clauses: [{ index: 0, place: 0, params: [{ p: "var", name: "a" }, { p: "var", name: "b" }], body: { t: "var", name: "b" }, refutable: new Set() }] };
@@ -9499,11 +9510,17 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
 // A builtin's type as APN writes one (a -> List a), or undefined when it has
 // parts APN cannot write. Type variables are named a, b, ... in order.
 function signatureText(type: Ty): string | undefined {
-    const names = new Map<Ty, string>();
+    const names = new Map<Ty, string>(), writing = new Set<Ty>();
     // level: 0 anywhere, 1 left of an arrow (arrows need parentheses), 2 an
-    // argument (applications do too).
+    // argument (applications do too). A type that contains itself (M's,
+    // x -> x x) has no such writing.
     const write = (x: Ty, level: number): string | undefined => {
         const t = resolve(x);
+        if (writing.has(t)) return undefined;
+        writing.add(t);
+        try { return written(t, level); } finally { writing.delete(t); }
+    };
+    const written = (t: Ty, level: number): string | undefined => {
         const wrap = (s: string, needs: number) => level >= needs ? `(${s})` : s;
         switch (t.k) {
             case "var": {

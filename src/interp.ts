@@ -3132,7 +3132,7 @@ export class Interpreter {
                 // type is known: see holdsType).
                 // (A capitalized one written as a type names it, as a block's
                 // definition does: G = String; [x = Float] holds Float, and
-                // Y = yCombinator is a function.)
+                // Y = B M (C B M) is a function.)
                 const now = e.declared?.includes(key) || ["int", "float", "numeric", "string", "char", "bool"].includes(expression.t);
                 let head = expression;
                 while (head.t === "app") head = head.f;
@@ -5655,6 +5655,12 @@ export class Interpreter {
             return { kind: "list", v: [] };
         }
         if (name === "intrinsics.seq") { this.demand(argsIn[0]); return argsIn[1]; }
+        // K x y is x; S f g x is f x (g x), g x computed when f uses it.
+        if (name === "K") return argsIn[0];
+        if (name === "S") {
+            const [f, g, x] = argsIn;
+            return this.apply(this.apply(f, x), mkDeferred(() => this.apply(g, x)));
+        }
         if (STANDARD_NAMES.has(name)) return standardNative(this, name, argsIn);
         if (name === "typeOf") {
             const ref = this.reference(argsIn[0]);

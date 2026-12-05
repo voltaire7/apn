@@ -36,11 +36,11 @@ for (const [form, lambdas, expected] of [
     ["{ x = 2; x * x }", "(x -> x * x) 2", "4"],
     ["{ x = 1 }", '(x -> ["x",x]) 1', '["x", 1]'],
     ["fact n = n == 0 ? 1 : n * fact (n - 1)\nfact 5",
-        '[fix] <- import "std/combinator"\nfact = fix (fact -> n -> n == 0 ? 1 : n * fact (n - 1))\nfact 5', "120"],
+        'fact = fix (fact -> n -> n == 0 ? 1 : n * fact (n - 1))\nfact 5', "120"],
     ["fact n = n == 0 ? 1 : n * fact (n - 1)\nfact 5",
-        '[yCombinator] <- import "std/combinator"\nfact = yCombinator (f -> n -> n == 0 ? 1 : n * f (n - 1))\nfact 5', "120"],
+        'fact = Y (f -> n -> n == 0 ? 1 : n * f (n - 1))\nfact 5', "120"],
     ["even n = n == 0 ? True : odd (n - 1)\nodd n = n == 0 ? False : even (n - 1)\n[even 4, odd 4]",
-        '[fix] <- import "std/combinator"\n[even,odd] = fix (r -> [\n' +
+        '[even,odd] = fix (r -> [\n' +
         "    even = n -> n == 0 ? True : r.odd (n - 1)\n    odd = n -> n == 0 ? False : r.even (n - 1)\n])\n[even 4, odd 4]",
         "[True,False]"],
     // Data: a constructed value applied to a record of functions by
@@ -73,7 +73,7 @@ for (const [form, lambdas, expected] of [
     // Forcing is a match on the views that take every value.
     ['intrinsics.seq 5 "ok"', 'seq a b = a ~ [Lambda _ _ -> b, _ -> b]\nseq 5 "ok"', '"ok"'],
     // x -> x is S K K.
-    ["(x -> x) 5", '[starling,kestrel] <- import "std/combinator"\nstarling kestrel kestrel 5', "5"],
+    ["(x -> x) 5", 'S K K 5', "5"],
 ] as const) {
     Deno.test(`lambdas: ${form.replaceAll("\n", "; ")}`, () => {
         for (const checked of [true, false]) {

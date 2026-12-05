@@ -43,6 +43,30 @@ truthy = intrinsics.truthy
 # A guard that always holds: the last of a definition's guards (| else = ...).
 else = True
 f $ x = f x
+# The combinators. The built-in S and K are what every function is made of
+# (docs/lambda.md): K x y is x and S f g x is f x (g x). Each other one is a
+# term in them.
+I = S K K
+KI = K I
+B = S (K S) K
+C = S (B B S) (K K)
+W = S S (K I)
+M = S I I
+T = C I
+V = B C T
+B1 = B B B
+Q = C B
+U = S I M
+# Fixed points by self-application: Curry's Y, Turing's Theta, and Z, which
+# delays its recursion behind a lambda.
+Y = B M (C B M)
+Theta = M (B (S I) M)
+Z = B M (C B (C (B S (B K M)) I))
+# A fixed point that shares its value: a definition that uses itself.
+fix f = {
+    result = [f (head result)]
+    head result
+}
 # x ~ [p -> a, q -> b] matches x: the most specific alternative that fits, as
 # among a function's clauses (f p = a; f q = b is f x = x ~ [p -> a, q -> b]).
 (~) = intrinsics.match
