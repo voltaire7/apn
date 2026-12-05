@@ -166,8 +166,14 @@ own code for the form. Order, least risk first:
      alike) and needs new machinery to take code apart and read a name in
      code's scope, more than the native it would replace. The rules are
      written once, in the tree runner. `intrinsics.clause` is already gone;
-   - clauses, guards and typed patterns translated by the pattern table, the
-     match the run already performs written as its tree;
+   - done: clauses, guards and typed patterns translated by the pattern table,
+     the match the run already performs written as its tree: each clause a
+     function of the clauses after it, each pattern but a name or `_` the
+     run's test of it (a leaf, given the names before it that it mentions),
+     and the clauses' order the run's for the arguments (a leaf too, since a
+     typed pattern's rank depends on its value: `idKind 1` takes
+     `(_ : Int)` before `(_ : AccountId)`). Every example and the showcase
+     print the same as trees, but for the quoted `guard` message;
    - done: a tree runner beside the closure run (`apn --sk`, `src/sk.ts`),
      rewriting by the two rules with the host's leaves, and a test that runs
      programs both ways and compares what they print (`tests/sk-test.ts`,
@@ -184,6 +190,9 @@ own code for the form. Order, least risk first:
      `String`'s name), so the tree applies it as a host function there:
      elaboration, as Haskell passes type classes.
    The checker keeps typing the lambdas, the readable form of the same trees.
+   Step 7 is done. What still runs as a closure under `--sk` is a block and a
+   record of definitions, each a scope whose names may refer to each other;
+   they become trees when blocks get their expansion (`fix` for recursion).
 
 Each step is measured by the lines it deletes from both files; a step that
 adds more than it deletes is wrong and is reconsidered.

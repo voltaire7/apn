@@ -10,7 +10,7 @@ import { fieldSource, keySource } from "./record-keys.ts";
 import doSource from "../lib/std/do.apn" with { type: "text" };
 import preludeSource from "../lib/prelude.apn" with { type: "text" };
 import { captureSnapshot } from "./snapshot.ts";
-import { lambdaTree, treeRunner, type Tree } from "./sk.ts";
+import { clausesTree, treeRunner, type Clause, type Tree } from "./sk.ts";
 import { buildExecutable } from "./compile.ts";
 import { standardNative } from "./standard-natives.ts";
 import { ACTIONS, CONSTRUCTOR_NATIVES, MODELED, nativeArity, NATIVE_EXPORTS, NATIVES, RETIRED_NATIVES, STANDARD_NAMES, STANDARD_NATIVES, TAKES_UNDECIDED } from "./natives.ts";
@@ -20,7 +20,7 @@ import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_T
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, updateExpansion, doExpansion, readPatterns, listExpansion, listPatternExpansion, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, patternNames, keyPattern, updateExpansion, doExpansion, readPatterns, listExpansion, listPatternExpansion, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { coreOf, enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -2546,8 +2546,11 @@ export class Interpreter {
                     //   addTwo = add 2   addTwo 10  ==  (add 2) 10
                     return this.apply(this.callBlockFn(f), arg);
                 }
-                const tree = treeRunner && !f.applied?.length && f.env ? this.treeOf(f, f.params, f.body, f.env) : undefined;
-                if (tree) return this.apply(tree, arg);
+                // (Given its last argument, a function runs as its tree, given
+                // all of them: given fewer, it is the run's, as written.)
+                const whole = f.whole ?? f.params;
+                const tree = treeRunner && f.params.length === 1 && f.env ? this.treeOf(f.body, [{ params: whole.map((name): Pattern => ({ p: "var", name })), body: f.body }], whole.length, "<lambda>", f.env) : undefined;
+                if (tree) return [...f.applied ?? [], arg].reduce((g: Value, x) => this.apply(g, x), tree);
                 const child = new Env(f.env);
                 child.setLocal(f.params[0], arg);
                 if (f.params.length === 1) {
@@ -2582,13 +2585,15 @@ export class Interpreter {
                 return result;
             }
             case "clauseFn": {
-                const [only] = f.clauses;
-                const tree = treeRunner && f.clauses.length === 1 && !f.applied.length && !f.fallback && !only.guard
-                    && only.params.every(p => p.p === "var") && !this.attachments.get(this.functionKey(f))
-                    ? this.treeOf(f, only.params.map(p => (p as { name: string }).name), only.body, only.env ?? f.env) : undefined;
-                if (tree) return this.apply(tree, arg);
                 const raw = [...f.applied, arg];
                 if (raw.length < f.arity) return { ...f, applied: raw };
+                // (As a tree: clauses written in one scope, of one arity, not
+                // joined to others, tried for a fit (probe) or chosen by the
+                // result's type.)
+                const tree = treeRunner && !probe && !f.fallback && !this.attachments.get(this.functionKey(f))
+                    && f.clauses.every(c => (c.env ?? f.env) === (f.clauses[0].env ?? f.env) && c.params.length === f.arity) && !this.resultOverloads(f).size
+                    ? this.treeOf(f.clauses, f.clauses, f.arity, f.name, f.clauses[0].env ?? f.env) : undefined;
+                if (tree) return raw.reduce((g: Value, x) => this.apply(g, x), tree);
                 // Patterns demand only the structure they inspect. Shared
                 // argument thunks prevent repeated effects across fallthrough.
                 // The definition name is the first binding in a named clause:
@@ -4566,21 +4571,74 @@ export class Interpreter {
         }
         return undefined;
     }
-    // A function of one clause of names as its tree of S and K (apn --sk;
-    // docs/lambda.md), the leaves evaluated in its scope; none where its body
-    // has a form the translation does not reach.
-    private trees = new WeakMap<Value, Value | null>();
-    private treeOf(f: Value, params: string[], body: Expr, env: Env): Value | undefined {
-        if (!this.trees.has(f)) {
-            const tree = lambdaTree(params, body, e => !!this.elaboration(e, env));
-            const value = (t: Tree): Value => t.t === "leaf" ? mkThunk(t.expr, env)
-                : t.t === "elaborate" ? { kind: "native", name: "<elaborate>", arity: 1, applied: [], invoke: ([v]) => this.elaboration(t.expr, env)!(v) }
-                : t.t === "app" ? mkDeferred(() => this.apply(value(t.f), value(t.a)))
-                : t.t === "name" ? mkThunk({ t: "var", name: t.name }, env)
-                : { kind: "native", name: t.t, arity: nativeArity(t.t)!, applied: [] };
-            this.trees.set(f, tree ? value(tree) : null);
+    // A function as its tree of S and K (apn --sk; docs/lambda.md), the
+    // leaves evaluated in its scope, each pattern's test the run's own; none
+    // where its body has a form the translation does not reach. The
+    // translation is the function's (by its code); the run's functions it
+    // names are bound in each scope it runs in.
+    private translations = new WeakMap<object, { tree?: Tree; hosts: ((env: Env) => Value)[] }>();
+    private treeOf(code: object, clauses: DefClause[], arity: number, name: string, env: Env): Value | undefined {
+        const native = (invoke: (v: Value) => Value): Value => ({ kind: "native", name: "<host>", arity: 1, applied: [], invoke: ([v]) => invoke(v) });
+        let translation = this.translations.get(code);
+        if (!translation) {
+            const hosts: ((env: Env) => Value)[] = [];
+            const host = (make: (env: Env) => Value): string => { hosts.push(make); return `$host${hosts.length - 1}`; };
+            const tree = clausesTree(clauses, arity, `no clause of '${name}' matches the given arguments`, {
+                elaborates: e => !!this.elaboration(e, env),
+                // A value fits p as choose matches it, in the function's scope
+                // with the names bound before p, once per value; p binds its
+                // names and the type variables it introduces (t1 1 t2).
+                test: (p, before) => {
+                    const matched = new WeakMap<Value, { given: Value[]; binds: Map<string, Value> | null }>();
+                    const match = (scope: Env) => (args: Value[]): Map<string, Value> | null => {
+                        const v = args[args.length - 1], given = args.slice(0, -1), known = matched.get(v);
+                        if (known && known.given.every((x, n) => x === given[n])) return known.binds;
+                        const binds = new Map<string, Value>(), caller = this.env;
+                        this.env = new Env(scope);
+                        before.forEach((x, n) => this.env.setLocal(x, given[n]));
+                        try { matched.set(v, { given, binds: this.matchPattern(p, v, binds) ? binds : null }); } finally { this.env = caller; }
+                        return matched.get(v)!.binds;
+                    };
+                    const native = (scope: Env, invoke: (binds: Map<string, Value> | null) => Value): Value =>
+                        ({ kind: "native", name: "<host>", arity: before.length + 1, applied: [], invoke: args => invoke(match(scope)(args)) });
+                    const types = (q: Pattern): string[] => q.p === "schema" ? [...freeTypeNames(q.type), ...types(q.value)]
+                        : Object.values(q).flatMap(x => Array.isArray(x) ? x.flatMap(y => y && typeof y === "object" && "p" in y ? types(y) : []) : x && typeof x === "object" && "p" in x ? types(x as Pattern) : []);
+                    const names = [...new Set([...patternNames(p), ...types(p).filter(x => !before.includes(x) && env.get(x) === undefined)])];
+                    const fits = host(scope => native(scope, binds => mkBool(binds !== null)));
+                    const binds = new Map(names.map((x): [string, string] => [x, host(scope => native(scope, found => found!.get(x)!))]));
+                    return { fits, names, binds: x => binds.get(x)! };
+                },
+                match: e => {
+                    const written = e.t === "app" && e.f.t === "app" && e.f.f.t === "var" ? writtenMatch(e) : undefined;
+                    return written && this.preludeCons() && this.isBuiltinMatch(env.get(((e as { f: { f: { name: string } } }).f.f.name))) ? written : undefined;
+                },
+                // The clauses in choose's order for these arguments, each given
+                // the ones after it, the last the failure.
+                tries: (cs, message) => host(scope => ({ kind: "native", name: "<host>", arity: cs[0].params.length + 1, applied: [], invoke: args => {
+                    const values = args.slice(0, -1), tried = this.items(args[args.length - 1]), caller = this.env;
+                    this.env = scope;
+                    try {
+                        for (const c of cs) this.typesAfterValues(c.params, scope, c);
+                        const constructed = cs.some(c => c.params.some(p => p.p === "constr"));
+                        const score = (c: Clause) => c.params.reduce((total, p, i) => total + (constructed ? this.patternScore(p, values[i]) : LITERAL_PATTERNS.has(p.p) ? 1 : 0), 0);
+                        const order = this.ranked(cs.map((_, n) => n), n => score(cs[n]), clausePlaces(cs, this.containsPattern));
+                        const failure: Value = mkDeferred(() => { throw new APNError("runtime", message); });
+                        return order.reduceRight((rest: Value, n) => mkDeferred(() => this.apply(tried[n], rest)), failure);
+                    } finally { this.env = caller; }
+                } })),
+            });
+            translation = { tree, hosts };
+            this.translations.set(code, translation);
         }
-        return this.trees.get(f) ?? undefined;
+        if (!translation.tree) return undefined;
+        const scope = new Env(env);
+        translation.hosts.forEach((make, n) => scope.setLocal(`$host${n}`, make(env)));
+        const value = (t: Tree): Value => t.t === "leaf" ? mkThunk(t.expr, scope)
+            : t.t === "elaborate" ? native(v => this.elaboration(t.expr, env)?.(v) ?? v)
+            : t.t === "app" ? mkDeferred(() => this.apply(value(t.f), value(t.a)))
+            : t.t === "name" ? mkThunk({ t: "var", name: t.name }, scope)
+            : { kind: "native", name: t.t, arity: nativeArity(t.t)!, applied: [] };
+        return value(translation.tree);
     }
     // What the checker decided of an expression's value, as evaluate applies
     // it: an undecided value's monad, and the names its type gives a call's.

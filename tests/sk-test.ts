@@ -47,7 +47,8 @@ function output(path: URL, trees: boolean): string {
 for (const path of [
     "../examples/features.apn", "../examples/combinators.apn", "../examples/standard-library.apn",
     "../examples/metacircular.apn", "../examples/types/dependent-vectors.apn",
-    "../examples/types/dynamic-boundaries.apn",
+    "../examples/types/dynamic-boundaries.apn", "../examples/packages/main.apn",
+    "../examples/editor-playground.apn",
 ]) Deno.test(`trees compute what closures do: ${path}`, () => {
     const url = new URL(path, import.meta.url), closures = output(url, false), trees = output(url, true);
     if (!closures || trees !== closures) throw new Error(`as trees:\n${trees}\nas closures:\n${closures}`);

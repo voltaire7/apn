@@ -87,8 +87,9 @@ and `[]` is `h -> h.Nil`: `[1,2] [Cons = x -> xs -> x, Nil = 0]` is `1`. A
 record is made from the list of its (key, value) pairs (`intrinsics.record
 [["x", 1]]`), and `r.x` is a lookup in it; fields that see those before them are
 lambdas around that: `[x = 1, y = x + 1]` is `(x -> (y -> intrinsics.record
-[["x",x],["y",y]]) (x + 1)) 1`. A number is stored as a bigint, not as `Succ (Succ Zero)`, but it is that
-data: `Zero` is `h -> h.Zero` and `Succ k` is `h -> h.Succ k`.
+[["x",x],["y",y]]) (x + 1)) 1`. A number is stored as a bigint, not as
+`Succ (Succ Zero)`, but it is that data: `Zero` is `h -> h.Zero` and `Succ k`
+is `h -> h.Succ k`.
 
 ```apn
 5 [Zero = 0, Succ = k -> k]            # 4
@@ -194,24 +195,29 @@ leaf only for speed), a native, the world. `S` and `K` are leaves too: they
 are built in, the two names everything else is made of, and the prelude's
 other combinators are terms in them (`I = S K K`, `B = S (K S) K`).
 
-**Patterns.** A function of several clauses (or a match's alternatives) is
-one lambda over a fresh name per parameter, whose body tries the clauses in
-the order the run does (the most specific first, then as written). Each
-clause tests its patterns in turn; `next` stands for the clauses after it,
-given the same arguments, and is written once, not copied into each test:
+**Patterns.** A function of several clauses (or a match's alternatives, or a
+lambda whose parameter is a pattern) is one lambda over a fresh name per
+parameter. Each clause is a function of `next`, the clauses after it given the
+same arguments (written once, not copied into each test), that tests its
+patterns in turn, then its guard, then gives its body:
 
 | Pattern on `v` | Tests and binds |
 | --- | --- |
 | a name `x` | `(x -> rest) v` |
 | `_` | `rest` |
-| `C p q` of a type with constructors `C`, `D` | `v [C = a -> b -> rest, D = next]`, with `rest` matching `p` on `a` and `q` on `b` |
-| a literal `0`, `'a'`, `"s"` | `truthy (v == 0) [True = rest, False = next]` |
-| `(p : T)` | `truthy (isType T v) [True = rest, False = next]`, with `rest` matching `p` on `v : T` |
+| any other `p` | `truthy (fits v) [True = rest, False = next]`, `rest` given each name `p` binds |
 | a guard `\| g` | `truthy g [True = rest, False = next]` |
 
-After the last clause, `next` is `fail "no clause of f matches"`. A record of
-handlers is data (a list of pairs), and `truthy`, `==`, `isType` and `get`
-are functions, so a match is S, K and leaves as well.
+`fits` is the run's test of `p` on `v`, a leaf as `==` is: a constructor's
+pattern takes `v` apart (`v [C = a -> b -> rest, D = next]`), a literal is
+`v == 0`, `(p : T)` is `isType T v` with `p` matched on `v : T`, and a pattern
+may name what the patterns before it bound (`copy n (xs : Vect n Int)`). The
+clauses are tried in the run's order for the arguments, the most specific
+first (a value taken as it is before one converted), so that order is a leaf
+too: given the arguments and the clauses, it gives each the ones after it, the
+last `fail "no clause of f matches"`. A record of handlers is data (a list of
+pairs), and `truthy` and the tests are functions, so a match is S, K and
+leaves as well.
 
 **Building a function from code.** `Lambda [x] [e]` is `x -> e` written as
 code, so its tree is the same: `[x] ⟦e⟧` (a parameter that is a pattern goes
@@ -236,9 +242,12 @@ What follows from the translation:
   `apn --sk` runs the trees instead (`src/sk.ts`, `tests/sk-test.ts` comparing
   the two): a function of one clause of names becomes its tree, applied by
   the built-in `S` and `K`, with each part of its body that mentions none of
-  its names a leaf. A body whose bound names stand in a form the core does not
-  yet make applications of (a match, a block, a record of definitions) runs as
-  a closure, until that form has its expansion. What the checker decided of a
+  its names a leaf; clauses and matches go through the table above. A body
+  whose bound names stand in a form the core does not yet make applications
+  of (a block, a record of definitions) runs as a closure, until that form has
+  its expansion. A function given only some of its arguments is the run's, so
+  it shows as written (`add 1` is `y -> 1 + y`), and runs as its tree once
+  given all of them. What the checker decided of a
   part's value (an undecided `return`'s monad, a `String`'s name) is a host
   function applied to it in the tree, as Haskell passes type classes. An
   argument's source (`guard`'s and `assert`'s messages quote it) is the quote,
