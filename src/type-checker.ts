@@ -4453,6 +4453,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             const selection = f.pattern?.p === "schema" && resolve(f.input).k === "list" ? f.pattern.value : f.pattern;
             const selected = selection ? recordSelection(selection, argument.type, e) : argument.type;
             if (selected !== argument.type) return application({ ...f, pattern: undefined }, { ...argument, type: selected }, e);
+            if (f.coerce && resolve(argument.type).k === "mutable" && !["mutable", "var"].includes(resolve(f.input).k)) return application(f, contents(argument), e);
             const expected = resolve(f.input), actual = resolve(argument.type);
             const measured = measuredList(expected, argument);
             if (measured) return application(f, measured, e);
@@ -5929,13 +5930,21 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     function valueBlind(f: Ty): boolean {
         return f.k === "fn" && resolve(f.input).k === "var" && !f.binder && !f.coerce && !f.pattern && !f.shape && !f.clauses && !f.checks?.length && !f.selfName && !f.summary;
     }
+    // A cell where a pattern takes its contents apart ((n : UInt) given
+    // Mutable 1) is read there, as at runtime: what is known of its contents
+    // in statement order, or only their type. (A name binds the cell itself.)
+    function contents(entry: Entry): Entry {
+        const held = resolve(entry.type);
+        return held.k === "mutable" ? { type: held.value, ...readMutable(entry) } : entry;
+    }
     function rankClause(c: ClauseOrder, args: Entry[]): { low: number; high: number; matches: boolean; fails: boolean } {
         let low = 0, high = 0, matches = true, fails = false;
         c.params.forEach((p, n) => {
-            const [a, b] = patternScore(p, args[n], c.scope);
+            const given = p.p === "var" || p.p === "wildcard" || !args[n] ? args[n] : contents(args[n]);
+            const [a, b] = patternScore(p, given, c.scope);
             low += a; high += b;
-            if (!definitelyMatches(p, args[n], c.refutable, a, c.scope)) matches = false;
-            if (definitelyFails(p, args[n], a, b, c.scope)) fails = true;
+            if (!definitelyMatches(p, given, c.refutable, a, c.scope)) matches = false;
+            if (definitelyFails(p, given, a, b, c.scope)) fails = true;
         });
         return { low, high, matches, fails };
     }

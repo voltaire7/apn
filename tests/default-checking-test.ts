@@ -34,6 +34,13 @@ for (const [source, expected] of [
     ['v = {\n    a = b + 1\n    b = 2\n    a\n}\nv', '3'],
     ['f = g\ng = f\n1', '1'],
     ['x = Mutable 1; set x 2; x + 1', '3'],
+    // A pattern that takes a cell's contents apart reads them, as at runtime;
+    // a name binds the cell.
+    ['one [a] = a; c = Mutable 1; one (take c [7,8,9])', '7'],
+    ['one [a] = a; c = Mutable 0; set c 1; one (take c [7,8,9])', '7'],
+    ['one [a] = a; ap f x = f x; c = Mutable 0; ap (set c) 1; one (take c [7,8,9])', '7'],
+    ['one [a] = a; t 0 = [0,0]; t (n : UInt) = [n]; c = Mutable 1; one (t c)', '1'],
+    ['Cents = | Cents Int\nCents a + Cents b = Cents (a + b)\none [a] = a; c = Mutable 0; set c 1; one (take c [7,8,9])', '7'],
     ['Direction = North | South; [10,20] South', '20'],
     ['templates = [String,Int]; values = ["x", 1]; (values : templates)', '["x", 1]'],
     ['xs = [1]; xs = [2,3]; xs', '[2,3]'],

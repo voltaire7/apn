@@ -902,7 +902,11 @@ Behavior: `docs/gradual-and-dependent-types.md`.
   `CELL_TOUCHED` at any cell access (`once` and `lazyList` reset on it); a
   value that touches a cell becomes `Known.deferred`, forced by `demand` at
   the points the run forces it (`readMutable`, strict builtins, application,
-  equality). Top-level cells (`KnownCell.program`, made while
+  equality); a pattern that takes a cell's contents apart (a clause's
+  literal or typed parameter, in `rankClause` and a typed call) reads it
+  there (`contents`), while a name binds the cell. A statement's static run
+  that writes a top-level cell makes it known again however it was lost.
+  Top-level cells (`KnownCell.program`, made while
   `creatingTopLevel`) are written only by `executeTopLevel`, which statically
   runs each top-level statement that `mayWrite` (reaches `set` or `load`
   through named definitions and opened fields) before it is checked; reads in that
