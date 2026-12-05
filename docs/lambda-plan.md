@@ -71,6 +71,17 @@ rules left to merge (each needs the user's yes) and step 5.
 
 The user rejected these explicitly; each was built and discarded:
 
+- **A clause order the patterns alone decide.** Both fixed orders were built
+  and measured. Converting, most specific first, made `f 3` take `(x : Small)`
+  over `(x : Int)` and `1 ~ [(x : Float) -> .., (x : Int) -> ..]` take Float
+  (23 tests); typed patterns that never convert broke `Percent 150` for a
+  `Float` field, typed bindings, `take 2` on `UInt` and `Char` from `Int` (89).
+  Kept: a clause taking the value as it is before one converting it, per call.
+- **Typed patterns that ignore the inferred type.** A list's items are checked
+  as they are used, so `(xs : List Int)` took `["a"]` and an empty list could
+  not tell its clause (21 tests); deciding it now would force every list a
+  pattern meets. Kept: the checker's type decides, as Haskell's types do.
+
 - **Types as conversion functions**: `Int 5` meaning `5 : Int`, `map Int32 xs`
   converting each item, `(Int | String) "a"`. Wrong because a type takes no
   value: `Int32` has arity 0 and `Int32 5` would give it two arities (see
@@ -290,13 +301,6 @@ the core. Today `src/interp.ts` and `src/type-checker.ts` (about 9,500 lines)
 each handle every surface form. The checker then is "the program over the
 program", and could in time be written in APN over code as data. The written
 design is [one core](one-core.md); nothing is built until the user agrees.
-
-### 5b. Simpler rules
-
-Six rules found more complicated than they need be (opening a record, two
-record scopes, functions reading their arguments' source, clause order by
-value, the run reading inferred types, what the trees reach), each with the
-rule it becomes: [simpler rules](simplification.md).
 
 ### 6. Last: convert the interpreter to Rust
 
