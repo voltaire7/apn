@@ -1614,6 +1614,9 @@ class Parser {
         if (types.some(t => t)) return { t: "patDef", pattern: { p: "var", name }, value: this.typedAssignment(name, path, rhs, entries, aliases, types) };
         // v.[x, _] = [a, b]: _ takes its value and discards it, as in a list pattern.
         if (bracketed && entries.includes("_")) return this.discardingAssignment(name, path, rhs, entries, aliases);
+        if (bracketed && !aliases.length && rhs.t === "list" && rhs.v.length !== entries.length) {
+            throw new Error(`Parser: ${entries.length} field${entries.length === 1 ? "" : "s"} need ${entries.length} value${entries.length === 1 ? "" : "s"} (got ${rhs.v.length})`);
+        }
         const value = bracketed ? rhs : { t: "list", v: [rhs] } as Expr;
         const update: Expr = { t: "setFields", rec: { t: "var", name }, entries, value, ...(aliases.length ? { aliases } : {}), ...(path.length ? { path } : {}) };
         return pattern?.p === "as"
@@ -2923,12 +2926,9 @@ function recordFieldsSource(e: Extract<Expr, { t: "record" }>, of: (x: Expr) => 
         return typed ? `${fieldSource(key, of(typed.f), true)} = ${of(typed.a)}` : fieldSource(key, of(x), true);
     });
 }
-// The item code.x = v puts in place of the item binding x: x = v (a field
-// assignment's value is the list of its fields' values; one field's is its
-// only item).
+// The item code.x = v puts in place of the item binding x: x = v.
 export function bindingItem(name: string, value: Expr): Expr {
-    const body: Expr = value.t === "list" && value.v.length === 1 ? value.v[0] : { t: "app", f: value, a: { t: "int", v: 0n } };
-    return { t: "stmDef", name, clauses: [{ params: [], body }] };
+    return { t: "stmDef", name, clauses: [{ params: [], body: value }] };
 }
 // A list whose items are all fields is a record: [x = 1, y = x + 1] (each
 // field in scope for those after it), [x : Float, y : Float = 1.0] (a declared

@@ -19,7 +19,7 @@ import { CONSTRUCTING_TYPES, FLOAT_TYPES, TYPE_NAMES, NUMERIC_CLASSES, NUMERIC_T
 import { isNumeric, numberText, arithmetic, negate, equalNumbers, compareNumbers, numericNative, NUMBER_ARITIES, NUMBER_NATIVES, integer, type Numeric, type Real } from "./numbers.ts";
 import { ACTION_SHOWN, APNError, LIST_FIELDS, didYouMean, missingTypeParameters, placeholderError, typeApplied, UnboundName, withArticle } from "./errors.ts";
 import type { Expr, Pattern, TopLevel } from "./ast.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, scopedExpansion, selectionExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion, prefixExpansion, readPatterns, listExpansion, listPatternExpansion, rangeExpansion, rangeName, extendedDeclaration, headError, declaresNames, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, flatTypedPattern, mentions, mergeClauses, constructorPattern, listAlternatives, listClauses, listUnion, isUnionBody, unionClause, unionKind } from "./ast.ts";
 import type { DefClause, Type, VariantFamily } from "./types.ts";
 import { type Value, Env, IOTail } from "./types.ts";
 import { enumerationPositions, givesValue, isUse, OPEN, opening } from "./ast.ts";
@@ -1137,6 +1137,15 @@ export class Interpreter {
             // as code's last binding of a name is the one read; a new key's
             // pair joins the end, as a record gains a field.
             if (key.kind === "string") {
+                // [] given a name is the record of it, as [] is the empty record too.
+                if (this.cell(collection) === null) return this.assignFields({ kind: "record", v: [] }, [[key.v, this.demand(evaluate())]]);
+                // Code given a name it binds replaces that item with name = value
+                // (code.x = v): the items after it see it.
+                const binding = "kind" in given ? undefined : this.codeBinding(collection, key.v);
+                if (binding && !("kind" in given)) {
+                    if (!binding.simple) throw new APNError("runtime", `code binds ${key.v} with a pattern; replace the item: code ${binding.index} = (...)`);
+                    return this.setIndex(collection, binding.index, mkList([]), { expr: bindingItem(key.v, given), env: this.env });
+                }
                 let rest = collection, position = 0n, last: { position: bigint; key: Value; value: Value } | undefined;
                 for (let entry = this.cell(rest); entry; rest = entry.tail, entry = this.cell(rest), position++) {
                     checkInterrupt();
@@ -1913,68 +1922,18 @@ export class Interpreter {
                         break;
                     }
                     case "setFields": {
-                        // eager: read the OLD record and the RHS fully BEFORE building the
-                        // new one, so  vec.[x, y] = vec.[y, x]  swaps correctly
-                        let rec = this.dataValue(this.eval(e.rec));
-                        const parents: Array<[Value, string]> = [];
-                        for (const key of e.path ?? []) {
-                            parents.push([rec, key]);
-                            rec = this.dataValue(this.keyedField(rec, key));
-                        }
-                        // code.x = v replaces the item binding x with x = v, as
-                        // code i = (x = v) does: the items after it see it.
-                        const [only] = e.entries;
-                        const binding = this.isList(rec) && e.entries.length === 1 && !e.aliases && only !== "_" ? this.codeBinding(rec, only) : undefined;
-                        if (binding) {
-                            if (!binding.simple) throw new APNError("runtime", `code binds ${only} with a pattern; replace the item: code ${binding.index} = (...)`);
-                            r = this.rebuild(parents, this.setIndex(rec, binding.index, mkList([]), { expr: bindingItem(only, e.value), env: this.env }));
-                            break;
-                        }
-                        if (this.isList(rec) && this.cell(rec) === null) rec = mkList([]);
-                        let base: Array<[string, Value]> | null = null;
-                        if (rec.kind === "record") base = rec.v;
-                        else if (rec.kind === "list" && rec.v.length === 0) base = []; // [] seeds a record
-                        // Another value's fields are set by with v "x" value, when clauses for
-                        // with give it fields; a list's or HashMap's by the builtin with.
-                        const keyed = base === null && (this.isList(rec) || rec.kind === "hashmap") && e.entries[0] !== "_";
-                        const through = base === null && !CALLABLE_KINDS.has(rec.kind) ? this.extended("with") : undefined;
-                        if (base === null && !through && !keyed) {
-                            throw new APNError("runtime", `cannot set a field on a ${rec.kind}`, {
-                                hint: rec.kind === "io" ? "bind the action's result first: x <- action; x.field = 1" : "only records accept fields (an empty list promotes to a record)",
-                            });
-                        }
-                        if (e.entries.length === 1 && e.entries[0] === "_" && base !== null) {
-                            const expression = e.value.t === "list" ? e.value.v[0] : e.value;
-                            const spread = this.dataValue(this.eval(expression));
-                            if (spread.kind !== "record") throw new APNError("runtime", "record flattening expects a record");
-                            if (rec.kind === "record") for (const [key] of spread.v) if (!base.some(([k]) => k === key)) this.newField(rec, key);
-                            r = this.rebuild(parents, this.keepType(rec, { kind: "record", v: [...new Map([...base!, ...spread.v])] }));
-                            break;
-                        }
-                        const rhsValue = this.demand(this.eval(e.value));
-                        let rhs = this.isList(rhsValue) ? mkList(this.items(rhsValue).map((x) => this.demand(x))) : rhsValue;
-                        if (e.aliases) {
-                            if (rhsValue.kind !== "record") throw new APNError("runtime", "renamed selection assignment requires a record");
-                            const fields = new Map(rhsValue.v);
-                            if (fields.size !== new Set(e.aliases).size || e.aliases.some(name => !fields.has(name))) throw new APNError("runtime", "replacement fields must match selection names");
-                            const present = (name: string) => base ? base.some(([key]) => key === name) : this.hasKey(rec, name);
-                            if (e.entries.some(name => !present(name))) throw new APNError("runtime", "renamed selection requires existing fields");
-                            rhs = mkList(e.aliases.map(name => this.demand(fields.get(name)!)));
-                        }
-                        if (rhs.kind !== "list") {
-                            throw new APNError("runtime", "field assignment needs a list of values on the right");
-                        }
-                        if (rhs.v.length !== e.entries.length) {
-                            throw new APNError(
-                                "runtime",
-                                `${e.entries.length} field${e.entries.length === 1 ? "" : "s"} need ${e.entries.length} value${e.entries.length === 1 ? "" : "s"} (got ${rhs.v.length})`,
-                            );
-                        }
-                        const values = rhs.v;
-                        r = through ? e.entries.reduce((v, key, i) => this.apply(this.apply(this.apply(through, v), mkStr(key)), values[i]), rec)
-                            : keyed ? e.entries.reduce((v, key, i) => this.assignItem(v, mkStr(key), values[i]), rec)
-                            : this.assignFields(rec.kind === "record" ? rec : { kind: "record", v: base! }, e.entries.map((key, i) => [key, values[i]]));
-                        r = this.rebuild(parents, r);
+                        const core = updateExpansion(e);
+                        if (core) { next = new TailCall(core, this.env); break; }
+                        // v._ = r merges r's fields into a copy of v, keeping its type.
+                        const rec = this.dataValue(this.eval(e.rec));
+                        const base = rec.kind === "record" ? rec.v : this.isList(rec) && this.cell(rec) === null ? [] : undefined;
+                        if (!base) throw new APNError("runtime", `cannot set a field on a ${rec.kind}`, {
+                            hint: rec.kind === "io" ? "bind the action's result first: x <- action; x.field = 1" : "only records accept fields (an empty list promotes to a record)",
+                        });
+                        const spread = this.dataValue(this.eval(e.value.t === "list" ? e.value.v[0] : e.value));
+                        if (spread.kind !== "record") throw new APNError("runtime", "record flattening expects a record");
+                        if (rec.kind === "record") for (const [key] of spread.v) if (!base.some(([k]) => k === key)) this.newField(rec, key);
+                        r = this.keepType(rec, { kind: "record", v: [...new Map([...base, ...spread.v])] });
                         break;
                     }
                     case "pipe": {
@@ -6274,25 +6233,6 @@ export class Interpreter {
         return this.defer(() => mkCons(value, this.defer(() => this.iterateList(f, this.defer(() => this.apply(this.demand(f), value))))));
     }
 
-    // A step of a nested assignment's path (r.a.b = v): a record's field, or
-    // on a list or HashMap get v "key", as v.key reads it.
-    private keyedField(rec: Value, key: string): Value {
-        if (rec.kind === "record") return this.recordField(rec, key);
-        if (this.isList(rec)) return this.codeBinding(rec, key)?.value ?? this.associationValue(rec, key);
-        if (rec.kind === "hashmap") return this.mapLookup(rec, mkStr(key));
-        throw new APNError("runtime", "nested field assignment requires a record, list or HashMap");
-    }
-    // The containers of a nested assignment's path, each with its key's value
-    // replaced by the one inside it, innermost first.
-    private rebuild(parents: Array<[Value, string]>, child: Value): Value {
-        return parents.reduceRight((inner, [parent, key]) => parent.kind === "record"
-            ? this.keepType(parent, { kind: "record", v: parent.v.map(([name, value]) => [name, name === key ? inner : value]) })
-            : this.assignItem(parent, mkStr(key), inner), child);
-    }
-    private hasKey(rec: Value, key: string): boolean {
-        try { this.keyedField(rec, key); return true; }
-        catch (error) { if (error instanceof APNError) return false; throw error; }
-    }
     // (Its last pair with the key, as code's last binding of a name is read.)
     private associationValue(entries: Value, key: string): Value {
         let rest = entries, found: Value | undefined;

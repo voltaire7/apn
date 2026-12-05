@@ -26,6 +26,10 @@ for (const [source, expected] of [
     ['code = [x = 1, x + 1]; [code.x, code "x"]', '[1,1]'],
     ['f = k -> k ++ "!"; f.hi', '"hi!"'],
     ['f w = w.x; [f [x = 1], f (k -> 2)]', '[1,2]'],
+    // v.x = y is v "x" = y: [] given a name is the record of it.
+    ['r = []; r "x" = 5; s = []; s.x = 5; [r,s]', '[[x = 5], [x = 5]]'],
+    ['r = Mutable [x = 1]; r.x = 5; r', '[x = 5]'],
+    ['code = [x = 1, x + 1]; code "x" = 10; code', '[["x", 10], 11]'],
     // (A program's get leaves a record's field to the prelude's clause.)
     ['get x k = "mine"; r = [x = 1]; [r.x, 5 "k"]', '[1, "mine"]'],
 ] as const) for (const checked of [false, true]) Deno.test(`dot (checked=${checked}): ${source}`, () => {

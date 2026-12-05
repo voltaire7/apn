@@ -850,7 +850,8 @@ Ordinary scalar lists such as `[10,20]` are not association lists and reject str
 A HashMap likewise keeps numeric `0` and string `"0"` distinct keys.
 
 On an existing record, `obj "field" = value` updates or adds the field `field`,
-just like `obj.field = value`. The key may be a string literal, variable, or
+just like `obj.field = value`, which it is; on `[]`, the empty record too, it
+makes the record of that field (`r = []; r "x" = 5` is `[x = 5]`). The key may be a string literal, variable, or
 expression: `obj key = value` and `obj (prefix ++ key) = value`. An integer
 writes the entry at that position as reading it gives it, a `[key,value]` pair:
 for `v = [x = 1, y = 2]`, `v 0 = ["x1",22]` makes `[x1 = 22, y = 2]` (a key another entry has is an

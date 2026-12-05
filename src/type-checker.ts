@@ -1,5 +1,5 @@
 import { fieldSource } from "./record-keys.ts";
-import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion, fieldExpansion, scopedExpansion, selectionExpansion } from "./ast.ts";
+import { type Alternative, type Binding, clausePlaces, keyPattern, walkObjects, type Contains, readPatterns as readStatementPatterns, extendedDeclaration, headError, declaresNames, givesValue, isUse, OPEN, opening, listExpansion, listPatternExpansion, rangeExpansion, rangeName, type CoreMatch, matchedClauses, patternNames, type PatternLambda, boolSelection, ternaryExpansion, writtenMatch, enumerationPositions, TYPE_RANGE, clauseKey, type DataDef, type Counting, countingOf, isForTypes, METHOD_INTRINSICS, type Expr, flatTypedPattern, mentions, rewriteInfixConstructors, isUnionBody, constructorPattern, listAlternatives, listClauses, mergeClauses, type Pattern, sourceLocations, type TopLevel, typedForm, listUnion, unionClause, unionKind, prefixExpansion, fieldExpansion, scopedExpansion, selectionExpansion, updateExpansion } from "./ast.ts";
 import { proveIndexClaims } from "./index-proofs.ts";
 import { COMPUTED_BUILTINS, CONSTRUCTOR_NATIVES, EVALUATED_NATIVES, MODELED, nativeArity, READS_CODE, RETIRED_NATIVES, SHOWS, STANDARD_NATIVES, STRICT_NATIVES } from "./natives.ts";
 import { objectFields, type P5Field, sketchFields } from "./p5.ts";
@@ -2512,6 +2512,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (n === undefined) return undefined;
                 edits.push([n, e.value.v[m]]);
             }
+        } else if (e.index.t === "string") {
+            // code.x = v replaces the item binding x with x = v.
+            const coded = codeBinding(rec, e.index.v);
+            if (!coded) return undefined;
+            if (!coded.simple) return problem(`code binds ${e.index.v} with a pattern; replace the item: code ${coded.index} = (...)`, e);
+            edits.push([coded.index, bindingItem(e.index.v, e.value)]);
         } else {
             const n = at(key);
             if (n === undefined) return undefined;
@@ -5285,115 +5291,26 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 return callees.has(e) ? result : withoutShapes(result);
             }
             case "setFields": {
+                const core = updateExpansion(e);
+                if (core) return infer(core, scope, expected);
+                // v._ = r merges r's fields into a copy of v, keeping its type.
                 let rec = resolve(infer(e.rec, scope));
-                const value = infer(e.value, scope);
-                let v = resolve(value);
+                const value = resolve(infer(e.value, scope));
                 if (isExplicit(rec)) { runtimeChecks++; return explicitDynamic; }
-                const parents: Array<[Map<string, Ty>, string, boolean | undefined]> = [];
-                // A parameter's record is known only from the fields code uses.
-                const opened = (t: Ty, key?: string): Ty => {
-                    unify(t, { k: "record", fields: new Map(key === undefined ? [] : [[key, variable()]]), open: true }, e);
-                    return resolve(t);
-                };
-                const path = e.path ?? [];
-                const reached = (n: number): Expr => path.slice(0, n).reduce<Expr>((r, field) => ({ t: "recordAccess", rec: r, field }), e.rec);
-                for (const [n, key] of path.entries()) {
-                    if (rec.k === "dynamic") return unknown();
-                    if (rec.k === "var") rec = opened(rec, key);
-                    // Through a list or HashMap, r.a.b = v is r.a = [r.a.b = v]
-                    // there: its key takes the inner assignment's value.
-                    if (rec.k === "list" || rec.k === "map") {
-                        const inner: Expr = { ...e, rec: reached(n + 1), path: path.slice(n + 1) };
-                        let result = infer({ t: "setFields", rec: reached(n), entries: [key], value: { t: "list", v: [inner] } }, scope);
-                        for (let i = parents.length - 1; i >= 0; i--) {
-                            const [parent, field, open] = parents[i];
-                            result = { k: "record", fields: new Map([...parent, [field, result]]), open };
-                        }
-                        return result;
-                    }
-                    if (rec.k !== "record") return problem("nested field assignment requires a record, list or HashMap", e);
-                    if (!rec.fields.has(key) && rec.open) rec.fields.set(key, variable());
-                    const child = rec.fields.get(key);
-                    if (!child) return problem(`missing field '${key}'`, e);
-                    parents.push([rec.fields, key, rec.open]);
-                    rec = resolve(child);
-                }
                 if (rec.k === "dynamic") return unknown();
-                // code.x = v replaces the item binding x with x = v.
-                const [only] = e.entries;
-                const coded = rec.k === "list" && e.entries.length === 1 && !e.aliases && only !== "_" ? codeBinding(rec, only) : undefined;
-                if (coded && rec.k === "list") {
-                    if (!coded.simple) return problem(`code binds ${only} with a pattern; replace the item: code ${coded.index} = (...)`, e);
-                    let result = replaceItems(rec, [[coded.index, bindingItem(only, e.value)]], scope);
-                    for (let i = parents.length - 1; i >= 0; i--) {
-                        const [parent, key, open] = parents[i];
-                        result = { k: "record", fields: new Map([...parent, [key, result]]), open };
-                    }
-                    return result;
-                }
                 if (rec.k === "list" && rec.items?.length === 0) rec = { k: "record", fields: new Map() };
-                if (rec.k === "var") rec = opened(rec);
-                // Another value's fields are set by clauses for with that take it.
-                const own = extendedFunctions.get("with"), clauses = own && (resolve(own) as Extract<Ty, { k: "overload" }>).choices[0];
-                if (rec.k !== "record" && clauses && gotten(rec) && e.entries[0] !== "_" && !e.aliases && overloadAccepts(clauses, rec, atom("String"))) {
-                    let made: Ty = e.entries.reduce((t: Ty, key, n) => application(application(application(copy(clauses), { type: t }, e),
-                        { type: atom("String"), string: key }, e), { type: v.k === "list" ? v.items?.[n] ?? v.element : value }, e), rec);
-                    for (let n = parents.length - 1; n >= 0; n--) {
-                        const [parent, key, open] = parents[n];
-                        made = { k: "record", fields: new Map([...parent, [key, made]]), open };
-                    }
-                    return made;
-                }
-                // On a list or HashMap, v.[x,y] = vs is v "x" = vs 0, then v "y" = vs 1
-                // (v.[y = x] = r is v "y" = r.x).
-                if ((rec.k === "list" || rec.k === "map") && e.entries[0] !== "_") {
-                    const item = (n: number): Expr => e.aliases ? { t: "recordAccess", rec: e.value, field: e.aliases[n] }
-                        : e.value.t === "list" ? e.value.v[n] : { t: "app", f: e.value, a: { t: "int", v: BigInt(n) } };
-                    if (!e.aliases && e.value.t === "list" && e.value.v.length !== e.entries.length) return problem(`${e.entries.length} fields need ${e.entries.length} values`, e);
-                    let result = infer(e.entries.reduce((target: Expr, key, n) => ({ t: "setItem", rec: target, index: { t: "string", v: key }, value: item(n) }), reached(path.length)), scope);
-                    for (let i = parents.length - 1; i >= 0; i--) {
-                        const [parent, field, open] = parents[i];
-                        result = { k: "record", fields: new Map([...parent, [field, result]]), open };
-                    }
-                    return result;
-                }
+                if (rec.k === "var") { unify(rec, { k: "record", fields: new Map(), open: true }, e); rec = resolve(rec); }
                 if (rec.k !== "record") return problem("field assignment requires a record", e);
-                const fields = new Map(rec.fields);
-                if (e.entries.length === 1 && e.entries[0] === "_") {
-                    const spread = resolve(v.k === "list" ? v.items?.[0] ?? v.element : value);
-                    if (spread.k !== "record") return problem("record flattening expects a record", e);
-                    for (const key of spread.fields.keys()) if (!fields.has(key)) newField(rec, key, e);
-                    let merged: Ty = { k: "record", fields: new Map([...fields, ...spread.fields]), open: rec.open, closed: rec.closed };
-                    for (let n = parents.length - 1; n >= 0; n--) {
-                        const [parent, key, open] = parents[n];
-                        merged = { k: "record", fields: new Map([...parent, [key, merged]]), open };
-                    }
-                    return merged;
-                }
-                if (e.aliases) {
-                    if (v.k !== "record") return problem("renamed selection assignment requires a record", e);
-                    const incoming = v.fields;
-                    if (incoming.size !== new Set(e.aliases).size || e.aliases.some(name => !incoming.has(name))) return problem("replacement fields must match selection names", e);
-                    if (e.entries.some(name => !fields.has(name))) return problem("renamed selection requires existing fields", e);
-                    const items = e.aliases.map(name => incoming.get(name)!);
-                    v = { k: "list", items, element: union(items), length: constant(BigInt(items.length)) };
-                }
-                if (v.k !== "list" && v.k !== "dynamic" && v.k !== "var") {
-                    problem("field assignment needs a list of values on the right", e);
-                }
-                if (v.k === "list" && v.items && v.items.length !== e.entries.length) {
-                    problem("field assignment length mismatch", e);
-                }
-                let result = assignFields(rec, e.entries.map((key, n) => [key, v.k === "list" ? v.items?.[n] ?? v.element : dynamic,
-                    e.value.t === "list" ? e.value.v[n] ?? e.value : e.value]), e);
-                for (let i = parents.length - 1; i >= 0; i--) {
-                    const [parent, key, open] = parents[i];
-                    result = { k: "record", fields: new Map([...parent, [key, result]]), open };
-                }
-                return result;
+                const spread = resolve(value.k === "list" ? value.items?.[0] ?? value.element : value);
+                if (spread.k !== "record") return problem("record flattening expects a record", e);
+                for (const key of spread.fields.keys()) if (!rec.fields.has(key)) newField(rec, key, e);
+                return { k: "record", fields: new Map([...rec.fields, ...spread.fields]), open: rec.open, closed: rec.closed };
             }
             case "setItem": {
-                const rec = resolve(infer(e.rec, scope)), key = index(e.index, scope);
+                let rec = resolve(infer(e.rec, scope));
+                const key = index(e.index, scope);
+                // (A Mutable cell is updated as its contents, as the run reads it.)
+                while (rec.k === "mutable") rec = resolve(rec.value);
                 // Clauses for with that take the value and key assign through them.
                 const own = extendedFunctions.get("with"), clauses = own && (resolve(own) as Extract<Ty, { k: "overload" }>).choices[0];
                 if (clauses && gotten(rec)) {
@@ -5407,6 +5324,15 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (edited) return edited;
                 const value = infer(e.value, scope);
                 if (isExplicit(rec)) { infer(e.index, scope); runtimeChecks++; return explicitDynamic; }
+                const field = e.index.t === "string" ? e.index.v : e.index.t === "var" ? scope.get(e.index.name)?.string : undefined;
+                // Given a name, [] is the empty record, and a value known only
+                // by its uses a record known so.
+                if (field !== undefined && rec.k === "list" && rec.items?.length === 0) rec = { k: "record", fields: new Map() };
+                if (field !== undefined && rec.k === "var") { unify(rec, { k: "record", fields: new Map(), open: true }, e); rec = resolve(rec); }
+                // (Only a collection takes an update: text's items are its characters.)
+                if (["fn", "overload", "intrinsic", "variant"].includes(rec.k) || rec.k === "atom" && !TEXT_TYPES.has(rec.name) && rec.name !== "Record") {
+                    return problem(field !== undefined ? "field assignment requires a record" : `cannot assign into ${text(rec)}`, e);
+                }
                 if (rec.k === "list") {
                     const keys = resolve(infer(e.index, scope));
                     if (keys.k === "atom" && keys.name === "String") {
@@ -5454,7 +5380,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     convert(rec.element, value, e.value);
                     return rec;
                 }
-                const field = e.index.t === "string" ? e.index.v : e.index.t === "var" ? scope.get(e.index.name)?.string : undefined;
                 // v 0 = ["x1",22]: entry n replaced by a [key,value] pair, as v 0 reads it.
                 if (rec.k === "record" && field === undefined && key && !key.terms.size) {
                     const entries = [...rec.fields], n = Number(key.constant < 0n ? key.constant + BigInt(entries.length) : key.constant);
@@ -5484,7 +5409,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     const fields = new Map(rec.fields), old = fields.get(field), bound = new Set(rec.bound);
                     if (!old) { newField(rec, field, e); bound.add(field); }
                     fields.set(field, slotValue(old, value, e.value, bound.has(field)));
-                    return { k: "record", fields, closed: rec.closed, ...bound.size ? { bound } : {} };
+                    return { k: "record", fields, closed: rec.closed, open: rec.open, ...bound.size ? { bound } : {} };
                 }
                 // A HashMap's key takes the value, as its type says.
                 if (rec.k === "map") { convert(rec.key, infer(e.index, scope), e.index); convert(rec.value, value, e.value); return rec; }

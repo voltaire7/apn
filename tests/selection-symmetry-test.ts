@@ -10,6 +10,8 @@ for (const checked of [false, true]) {
                 "[child = [x = 3, y = 2]]",
             ],
             ["v = [x : Float = 1]; v.[x = a] = [a = 3]; v", "[x = 3.0]"],
+            // (Each field is assigned as v.y = 2 is: a new one is added.)
+            ["v = [x = 1]; v.[y = a] = [a = 2]; v", "[x = 1, y = 2]"],
             // _ takes its value and discards it, as in a list pattern.
             ["v = [x = 0, y = 0]; v.[x,_] = [1,2]; v", "[x = 1, y = 0]"],
             ["v = [x = 0, y = 0]; pair = [7,8]; v.[_,y] = pair; v", "[x = 0, y = 8]"],
@@ -58,7 +60,6 @@ for (const checked of [false, true]) {
     for (
         const source of [
             "v = [x = 1]; v.[x = a] = [b = 2]",
-            "v = [x = 1]; v.[y = a] = [a = 2]",
             "v = [x = 1]; v.[x = a] = [a = .2]",
             'a = [["x", 1]]; a "x" = .2',
             "[first = x, rest = _] = [y = 1]",

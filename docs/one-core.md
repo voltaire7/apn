@@ -84,7 +84,10 @@ own code for the form. Order, least risk first:
    moves into application and unification, where it serves `v "x"` too.
    `v.(e)` is done too: `scopedExpansion`, `{ [..] = v; e }`; and `v.[x,y]`:
    `selectionExpansion`, `[v.x, v.y]` (renamed, a record) with `v` bound once
-   to a name no program can write.
+   to a name no program can write; and updates: `updateExpansion`, nested
+   keyed updates (`v "x" = y`, which runs `with`), a path's records updated
+   outward. Left: `v._ = r`, a merge that keeps the old values' types where
+   `with` converts them, stays a node of its own.
 3. Data declarations: constructors and a union, `declare` in the checker and
    `evalTypeDef` in the run becoming one expansion.
 4. Do-blocks and statements: `>>=` and the run of an action.

@@ -779,6 +779,29 @@ export function selectionExpansion(e: Extract<Expr, { t: "pluck" }>): Expr {
     sugar.set(e, core);
     return core;
 }
+// v.x = y is v "x" = y (setItem: with v "x" y), v.[x,y] = vs those in turn,
+// vs read once (a renamed v.[x = a] = r takes r.a), and a path's records are
+// updated outward: v.a.x = y is v "a" = (v.a "x" = y). A merge, v._ = r,
+// stays a node of its own, at the end of its path.
+const ASSIGNED = "$assigned";
+export function updateExpansion(e: Extract<Expr, { t: "setFields" }>): Expr | undefined {
+    const merge = e.entries.length === 1 && e.entries[0] === "_", path = e.path ?? [];
+    if (merge && !path.length) return undefined;
+    let core = sugar.get(e);
+    if (core) return core;
+    const key = (rec: Expr, name: string): Expr => ({ t: "app", f: rec, a: { t: "string", v: name }, field: true });
+    const literal = !e.aliases && e.value.t === "list" ? e.value.v : undefined;
+    const held: Expr = { t: "var", name: ASSIGNED };
+    const given = (n: number): Expr => e.aliases ? key(held, e.aliases[n]) : literal ? literal[n] : { t: "app", f: held, a: { t: "int", v: BigInt(n) } };
+    const at = path.reduce(key, e.rec);
+    let updated: Expr = merge ? { t: "setFields", rec: at, entries: ["_"], value: e.value }
+        : e.entries.reduce((rec: Expr, name, n): Expr => ({ t: "setItem", rec, index: { t: "string", v: name }, value: given(n) }), at);
+    for (let n = path.length - 1; n >= 0; n--) updated = { t: "setItem", rec: path.slice(0, n).reduce(key, e.rec), index: { t: "string", v: path[n] }, value: updated };
+    core = placed(literal || merge ? updated
+        : { t: "block", style: "{", stmts: [{ t: "stmDef", name: ASSIGNED, clauses: [{ params: [], body: e.value }] }, updated] }, e);
+    sugar.set(e, core);
+    return core;
+}
 // -x is negate x and !x is not x, with whatever those mean where written.
 export function prefixExpansion(e: Extract<Expr, { t: "unop" }>): Expr {
     let core = sugar.get(e);

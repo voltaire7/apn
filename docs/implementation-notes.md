@@ -145,9 +145,11 @@ intentional evaluation change.
   has no place of its own (types recorded by place are the access's), and the
   mark is all the checker reads of it, to infer an unknown value given its key
   as an open record (which `unify` lets a function of keys satisfy).
-- Field/pluck assignment desugars to an eager pattern binding
-  `vec = setFields(vec, entries, rhs)` that reads the old record and the RHS
-  before rebinding (so `vec.[x,y] = vec.[y,x]` swaps).
+- Field/pluck assignment is a pattern binding `vec = setFields(vec, entries,
+  rhs)` whose value is `updateExpansion`: nested keyed updates (`setItem`, the
+  run's `assigned`), the RHS read once under a name no program can write, each
+  read of `vec` the old one (so `vec.[x,y] = vec.[y,x]` swaps). Only a merge,
+  `v._ = r`, stays a `setFields` node, at the end of its path.
 - `(-2)` is negation because the lexer has no whitespace information.
 - The REPL echo is gated by `lastIsBinding`, which keeps assignments silent.
 - Inside `{ }`, statements sit at one flat level; an `indent` token directly
