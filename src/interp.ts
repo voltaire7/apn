@@ -286,13 +286,6 @@ export class Interpreter {
             return OWN_SCALAR_TYPES.has(base.name) && !base.family && !base.alias && !base.arguments?.length && !base.variable;
         }
     }
-    // (p : T), T a refinement: the value as its base's pattern takes it
-    // (converted: (c : Scalar) takes 65 as (c : UInt) does), its condition
-    // holding, then p.
-    private refinedPattern(type: Extract<Value, { kind: "type" }>, p: Pattern, v: Value, binds: Map<string, Value>): boolean {
-        const member = this.refinedMember(type, v);
-        return member !== undefined && this.matchPattern(p, member, binds);
-    }
     private refinedMember(type: Value, v: Value): Value | undefined {
         if (type.kind === "type" && type.refine) {
             let member = this.refinedMember(this.reference(type.choices![0]), v);
@@ -1785,14 +1778,8 @@ export class Interpreter {
                         const argument: Value = e.a.t === "placeholder" && this.takesTypes(head) ? { kind: "type", name: "$any" } : mkThunk(e.a, this.env);
                         // e : T: a type applied to a value, as a member of it. A
                         // constructor named as its type is the type there (Point, Box Int).
-                        const ascribed = e.ascribed ? this.reference(head) : undefined;
-                        const type = ascribed && (this.sharedType(ascribed) ?? ascribed);
-                        if (type?.kind === "type") { r = this.typeValue(this.valuesType(type), argument); break; }
-                        // A function type's member is a contract (f : Int -> Int).
-                        if (type?.kind === "functionType") { r = this.conform(type, argument); break; }
-                        // A record or list of types makes its value ([] : [v : Int],
-                        // [1] : [Float]); its first item tells a list of types.
-                        if (ascribed && (ascribed.kind === "record" || this.isList(ascribed) && this.listOfTypes(ascribed) || this.asWritten.has(ascribed))) { r = this.conform(ascribed, argument); break; }
+                        const member = e.ascribed ? this.ascribe(head, argument) : undefined;
+                        if (member) { r = member; break; }
                         this.writtenApplication = !e.ascribed;
                         if (e.types) {
                             this.typeOperands++;
@@ -6994,6 +6981,29 @@ export class Interpreter {
     }
     // A type applied to a value, as e : T is: the value as a member of it,
     // collapsed to it (1.0 : Int is 1), Bool its truthiness, Dynamic a boundary.
+    // e : T, the value as a member of T; undefined where T is no type (then
+    // e : T applies T). A constructor named as its type is the type there.
+    private ascribe(head: Value, argument: Value): Value | undefined {
+        const ascribed = this.reference(head), type = this.sharedType(ascribed) ?? ascribed;
+        if (type.kind === "type") return this.typeValue(this.valuesType(type), argument);
+        // A function type's member is a contract (f : Int -> Int).
+        if (type.kind === "functionType") return this.conform(type, argument);
+        // A record or list of types makes its value ([] : [v : Int],
+        // [1] : [Float]); its first item tells a list of types.
+        if (ascribed.kind === "record" || this.isList(ascribed) && this.listOfTypes(ascribed) || this.asWritten.has(ascribed)) return this.conform(ascribed, argument);
+        return undefined;
+    }
+    // v : T as a typed pattern (p : T) decides it: the member as far as it is
+    // made now, null where v is no member, undefined where T is no type.
+    // A type of written shape (a list or record of types, Vect n a) decides
+    // each item now; another as far as v : T makes its value.
+    private memberOf(type: Value, v: Value): Value | null | undefined {
+        const t = this.reference(type);
+        const written = this.isList(t) && !this.repeatedType(t) || t.kind === "record" || t.kind === "type" && this.counted(t);
+        if (written && !this.hasSchemaCapture(t) && !this.converts(t, v)) return null;
+        try { const made = this.ascribe(type, v); if (made) this.demand(made); return made; }
+        catch (error) { if (error instanceof APNError && error.kind === "runtime") return null; throw error; }
+    }
     typeValue(f: Extract<Value, { kind: "type" }>, arg: Value): Value {
         try { return this.typeMember(f, arg); }
         catch (error) {
@@ -7295,63 +7305,23 @@ export class Interpreter {
             // value fits it, so a run takes the clause the checker chose; then
             // whether e : T converts the value (converts), each kind below.
             if (!this.staticallyFits(p.type, v)) return false;
-            if (type.kind === "type" && this.counted(type)) {
-                return this.converts(type, v) && this.matchPattern(p.value, this.conform(type, v), binds);
-            }
-            if (!this.isTypeValue(type)) throw new APNError("runtime", "pattern expects a type description");
-            let actual = this.reference(v);
+            // Then whether v : T makes a member (as far as it is decided now),
+            // which p takes.
+            // ([x, y] : [a, b]) given a record takes its fields x and y.
+            let given = v;
+            const actual = this.reference(v);
             if (this.isList(type) && actual.kind === "record" && p.value.p === "list") {
                 const fields = new Map(actual.v), selected: Value[] = [];
                 for (const field of p.value.v) {
                     if (field.p !== "var" || !fields.has(field.name)) return false;
                     selected.push(fields.get(field.name)!);
                 }
-                actual = mkList(selected);
+                given = mkList(selected);
             }
-            if (type.kind === "type") {
-                if (type.alias) return false;
-                // ((Int | String) x): a value of one of the union's types.
-                if (type.refine) return this.refinedPattern(type, p.value, actual, binds);
-                if (type.choices) return this.belongsToType(type, actual) && this.matchPattern(p.value, actual, binds);
-                // (List Int xs): a list, its elements converted as they are used
-                // (as a variant's payload is), so an infinite one matches too.
-                if (this.isListType(type)) {
-                    const given = this.demand(actual);
-                    if (!this.listy(given)) return false;
-                    return this.matchPattern(p.value, this.conform(type, actual), binds);
-                }
-                // (IO T a): an action, what it yields made a T when it runs; a
-                // return no context has decided yet is one.
-                if (this.isIOType(type)) {
-                    const action = this.demand(actual);
-                    if (action.kind !== "io" && action.kind !== "pending") return false;
-                    return this.matchPattern(p.value, this.conform(type, this.realize(action, type)), binds);
-                }
-                if (!type.family) return this.matchPattern({ p: "constr", tag: type.name, args: [p.value] }, actual, binds);
-                let variant = this.dataValue(actual);
-                // Another value, what a to instance for the type makes of it.
-                if (!(variant.kind === "variant" && variant.family === type.family)) {
-                    const made = this.declaredConversion(type, variant);
-                    if (made) variant = actual = this.dataValue(made);
-                }
-                if (variant.kind !== "variant" || variant.family !== type.family) return false;
-            }
-            if (type.kind === "record") {
-                const input = this.recordPatternInput(type, this.demand(actual));
-                if (input === null || !this.hasSchemaCapture(type) && !this.converts(type, input)) return false;
-                const converted = this.conform(type, input);
-                const captured = this.hasSchemaCapture(type) ? this.captureSchema(type, converted, binds) : converted;
-                return captured !== null && this.matchPattern(p.value, captured, binds);
-            }
-            if ((this.isList(type) && !this.isList(this.demand(actual))) || (type.kind === "functionType" && !this.matchesValueType("Function", actual))) return false;
-            // An endless type ([Int..]) takes no list of written items: what the
-            // checker typed the value decides, as for (List Int xs).
-            if (this.repeatedType(type) && this.demand(actual).kind === "list") return false;
-            // A written list of types ([Int,Int], which is Vect 2 Int) takes what
-            // converts to it; another does not match.
-            if (this.isList(type) && !this.repeatedType(type) && !this.hasSchemaCapture(type) && !this.converts(type, actual)) return false;
-            const converted = this.conform(type, actual);
-            const captured = this.hasSchemaCapture(type) ? this.captureSchema(type, converted, binds) : converted;
+            const made = this.memberOf(type, given);
+            if (made === undefined) throw new APNError("runtime", "pattern expects a type description");
+            if (made === null) return false;
+            const captured = this.hasSchemaCapture(type) ? this.captureSchema(type, made, binds) : made;
             return captured !== null && this.matchPattern(p.value, captured, binds);
         }
         // A written type's parameters, and a value it made, are read back from
@@ -7373,8 +7343,8 @@ export class Interpreter {
                 if (!args && p.args.length > count) {
                     const types = p.args.slice(0, count).map(arg => arg.p === "constr" && !arg.args.length ? this.env.get(arg.tag) : undefined);
                     const made = types.every(Boolean) ? this.reference(this.construct(alias as Extract<Value, { kind: "type" }>, types as Value[])) : undefined;
-                    if (made?.kind === "type" && made.refine) return this.refinedPattern(made, p.args[count], given, binds);
-                    if (made?.kind === "type" && made.choices) return this.belongsToType(made, given) && this.matchPattern(p.args[count], given, binds);
+                    const member = made?.kind === "type" && (made.refine || made.choices) ? this.memberOf(made, given) : undefined;
+                    if (member !== undefined) return member !== null && this.matchPattern(p.args[count], member, binds);
                 }
                 if (written || args) {
                     return !!args && p.args.slice(0, count).every((arg, n) => this.matchPattern(arg, args[n], binds))

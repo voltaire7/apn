@@ -109,6 +109,14 @@ own code for the form. Order, least risk first:
    `seq x []` statements became `seq x next`. A file's top level still runs
    statements as it goes.
 5. Typed patterns and ascription: membership, and the declared conversion.
+   Done: `(p : T)` matches what `v : T` makes (the same code, `ascribe`),
+   failing where it fails, and the run's own list of cases (unions,
+   refinements, lists, IO, records, lists of types, variants) is gone. The
+   checker already typed a typed pattern as that ascription. Learned: the run
+   already follows the checker's inferred type in both modes (a run without
+   checking infers too), so the obstacle below was settled as Haskell
+   settles it; turning it off changes 19 tests, each a static type ruling a
+   clause out (`f ["a"]` skips `(xs : List Int)`).
 6. Last, the remaining checker-only rules (strictness, cells read in order),
    which become analyses of the core rather than of each form.
 
@@ -125,7 +133,7 @@ adds more than it deletes is wrong and is reconsidered.
   `[1,2.5]`), so the run depends on the checker's inference. In a shared
   core the checker would hand the run its choice (elaboration, as Haskell
   passes type classes), and a run without checking would infer the same.
-  A decision for the user.
+  Settled: the run reads the inferred type in both modes (step 5).
 - **The checker's cell tracking** (reading `Mutable` cells in statement
   order) is a rule the run has no counterpart for; it stays an analysis.
 - **Error messages** name surface forms; the side table must reach every

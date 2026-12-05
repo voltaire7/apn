@@ -481,6 +481,10 @@ Behavior: `docs/templates-and-types.md`, `docs/zero-initialization.md`.
   `Interpreter.valueFixities` (through aliases and `fallback`s) and the
   checker's `Entry.fixity`, both set where a program defines the operator and
   kept by added clauses. Tests: `tests/operators-test.ts`.
+- A typed pattern `(p : T)` is ascription: `memberOf` runs `ascribe`, the
+  code `e : T` evaluates, demands the outer value it makes and fails where
+  that throws; `p` takes the member. Before it, `staticallyFits` asks
+  whether the checker's type for the value fits `T`.
 - Typed patterns (`staticallyFits`) read a value's type through the thunks
   it was passed in: an argument's expression, then the name's binding, which
   a name's thunk keeps once forced (`read`), as its scope goes; a typed
