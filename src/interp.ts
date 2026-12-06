@@ -27,7 +27,7 @@ import { coreOf, enumerationPositions, givesValue, isUse, OPEN, opening } from "
 import { canonicalTypeText, ioTypeText, compoundArgument, slotField, mkInt, mkBool, mkStr, mkThunk, mkDeferred, mkCons, mkList, rangeValue, typeToString, valueToString, rawString } from "./types.ts";
 import { argument, functionSource, residualSource } from "./function-source.ts";
 import { KEYWORDS, lex } from "./lexer.ts";
-import { bindingItem, getPreludeUsed, parse, parseDocument, exprToSource, itemComparisonHint, patternSource, wholePatternSource, patternVariables, isOperatorName, PRIMITIVE_OPERATORS, DEFAULT_FIXITY, type Fixity, fixitiesOf, getLooseSpacing, preludeFixity, regroup, setLooseSpacing } from "./parser.ts";
+import { bindingItem, declaredClauses, getPreludeUsed, parse, parseDocument, exprToSource, itemComparisonHint, patternSource, wholePatternSource, patternVariables, isOperatorName, PRIMITIVE_OPERATORS, DEFAULT_FIXITY, type Fixity, fixitiesOf, getLooseSpacing, preludeFixity, regroup, setLooseSpacing } from "./parser.ts";
 import { charLiteral, itemsText, literalKind, spacedItem, stringLiteral } from "./separators.ts";
 
 // ---------------- Evaluator ----------------
@@ -55,6 +55,10 @@ function bindNatives(env: Env, natives: Iterable<readonly [string, number]>): vo
     env.setLocal("intrinsics", { kind: "record", v: intrinsics });
 }
 const LITERAL_PATTERNS = new Set(["int", "bool", "string", "char", "float"]);
+// Expressions that are their value: a definition of one holds it at once.
+const LITERAL_EXPRESSIONS = new Set(["int", "float", "numeric", "string", "char", "bool"]);
+// The statements that bind rather than give a value.
+const DEFINITIONS = new Set(["stmDef", "typeDef", "patDef"]);
 // Written alternatives in the order they are tried, when that does not depend
 // on the value (null when it does).
 const rankedAlternatives = new WeakMap<object, PatternLambda[] | null>();
@@ -254,14 +258,15 @@ export class Interpreter {
             rest = cell.tail;
         }
     }
-    // A definition names the type it gives, whatever its name's case: a scalar
-    // type names a subtype (Money = Float: a Float wherever one is accepted,
+    // A capitalized definition names the type it gives (a lowercase one binds
+    // it as it is: b = Int holds Int): a scalar type names a subtype (Money = Float: a Float wherever one is accepted,
     // keeping its name, and (x : Money) takes a Money or a Float it converts);
     // so does a refinement of one (Int32 = (n : Int) | ...), its values the
     // refinement's; another type remembers it (see remembered). A list or
     // record of types is named where written as one (Point = [x : Float]), not
     // computed (ts = t :: ts), whose values are data first.
     private namedValue(name: string, value: Value, body: Expr): Value {
+        if (!/^[A-Z]/.test(name)) return value;
         while (body.t === "block" && body.stmts.length === 1) body = body.stmts[0];
         // Written as types: names of types, types applied, lists and records of them.
         const writtenType = (e: Expr): boolean => e.t === "var" ? /^[A-Z]/.test(e.name) : e.t === "placeholder" ? true
@@ -741,6 +746,8 @@ export class Interpreter {
                 return type;
             }
             if (arity && clauses.length > 1 && !clauses[0].params.length) throw new APNError("runtime", `${name} is defined twice`);
+            // (A literal costs nothing: held at once, as any definition's.)
+            if (!arity && LITERAL_EXPRESSIONS.has(clauses[0].body.t)) { const held = this.eval(clauses[0].body); this.bindNames([[name, held]]); return held; }
             const scope = new Env(this.env);
             // A capitalized function (Pairs n a = Vect (n * 2) a): its clauses
             // run as a function's do.
@@ -820,29 +827,20 @@ export class Interpreter {
             this.bindNames([[name, clo]]);
             return clo;
         }
-        // An ACTION body (a block, an application, or a pipe — with or without
-        // {}s, `f = print "hi"` == `f = { print "hi" }`) declares a 0-arg
-        // FUNCTION: nothing runs at the definition, expression position yields
-        // the function itself, statement position CALLS it (the bare name runs).
-        // As for a thunk below: a rebinding reads the version before it
-        // (xs = map f xs), a new name itself.
-        if (value.t === "block" || value.t === "app" || value.t === "pipe") {
-            const child = new Env(this.env);
-            const clo: Value = { kind: "closure", params: [], body: value, env: child, names: name };
-            if (this.env.get(name) === undefined) child.setLocal(name, clo);
-            this.bindNames([[name, clo]]);
-            return clo;
-        }
-        // Otherwise it's a lazy value binding: a THUNK. The body is not run at
-        // definition time. Forcing memoizes the outer value across aliases and
-        // arguments; lazy container components retain their own thunks.
-        // A rebinding's right side reads the version before it (count = count + 1);
-        // a new name's reads itself (ones = 1 :: ones).
-        // A type it gives is named, as by any definition (see namedValue).
-        const thunk: Value = mkThunk(value, this.env, name);
-        if (this.env.get(name) === undefined) this.env.root().setLocal(name, thunk);
-        else this.bindNames([[name, thunk]]);
-        return thunk;
+        // Any other is a lazy value: a THUNK, not run at the definition and
+        // computed once, memoized across aliases and arguments (an action
+        // bound so, greet = print "hi", runs where its name is a statement, as
+        // any action does). A rebinding's right side reads the version before
+        // it (count = count + 1); a new name's reads itself (ones = 1 :: ones).
+        // A type it gives is named (see namedValue). A declared value
+        // (x : Float = 1, a slot x : Float) is computed and checked here,
+        // where it is defined, and bound as that value, as a literal is (it
+        // costs nothing).
+        const now = declaredClauses.has(clauses[0]) || LITERAL_EXPRESSIONS.has(value.t);
+        const held: Value = now ? this.eval(value) : mkThunk(value, this.env, name);
+        if (this.env.get(name) === undefined) this.env.root().setLocal(name, held);
+        else this.bindNames([[name, held]]);
+        return held;
     }
 
     // These forms have both a pattern reading (function definitions) and an
@@ -1811,7 +1809,7 @@ export class Interpreter {
                                 // clauses read the scope here, not a later use's), a
                                 // literal costs nothing, and a declared field is checked
                                 // now (a slot's type is known: see holdsType).
-                                const now = !!e.declared?.includes(key) || ["int", "float", "numeric", "string", "char", "bool"].includes(expression.t)
+                                const now = !!e.declared?.includes(key) || LITERAL_EXPRESSIONS.has(expression.t)
                                     || expression.t === "block" && expression.stmts[0]?.t === "stmDef";
                                 if (key !== "_") { bind(key, now ? this.eval(expression) : this.delay(expression), !slots.has(key)); continue; }
                                 const spread = this.dataValue(this.eval(expression));
@@ -1879,13 +1877,10 @@ export class Interpreter {
                                 // A binding last is followed by {}: { x = 1 } is (x -> {}) 1, [].
                                 // (One last is the block's value, as do's last item: see boundValue.)
                                 const lastOne = si === e.stmts.length - 1;
-                                if (s.t === "stmDef") { this.evalDef(s.name, s.clauses); r = lastOne ? this.boundValue(this.definedNames(s)) : r; continue; }
-                                if (s.t === "typeDef") { this.declare(s.def, this.env); r = mkList([]); continue; }
-                                if (s.t === "patDef") { this.evalPatBinding(s); r = lastOne ? this.boundValue(patternVariables(s.pattern)) : r; continue; }
-                                if (lastOne) { forceResult = true; next = new TailCall(s, this.env); break; }
-                                // ([..] = r opens r: it binds, and gives nothing.)
-                                this.demand(this.eval(s));
-                                this.adoptPublished();
+                                if (lastOne && !DEFINITIONS.has(s.t)) { forceResult = true; next = new TailCall(s, this.env); break; }
+                                this.runStatement(s);
+                                if (s.t === "typeDef") r = mkList([]);
+                                else if (lastOne) r = this.boundValue(s.t === "stmDef" ? this.definedNames(s) : patternVariables((s as Extract<Expr, { t: "patDef" }>).pattern));
                             }
                             // Reveal the last value without traversing a returned list.
                             if (!next) r = this.force(r);
@@ -3111,58 +3106,46 @@ export class Interpreter {
     // type declares its constructors. Its fields are the names it binds, as
     // their last versions have them, in the order first bound; each is bound
     // to its value, except one declared with only its type, a slot (x : Float).
+    // One statement of a block, run in this.env: a definition (an operator's
+    // fixity is its value's, as at the top level), a type, a pattern binding,
+    // or an action run for its effect ([..] = r opens r: it binds, and gives
+    // nothing).
+    private runStatement(s: Expr): void {
+        if (s.t === "stmDef") {
+            this.evalDef(s.name, s.clauses);
+            const fixity = this.runningFixities?.get(s.name), bound = this.env.get(s.name);
+            if (fixity && bound) this.valueFixities.set(bound, fixity);
+            return;
+        }
+        if (s.t === "typeDef") { this.declare(s.def, this.env); return; }
+        if (s.t === "patDef") { this.evalPatBinding(s); return; }
+        this.demand(this.eval(s));
+        this.adoptPublished();
+    }
+    // A written record is a block of its items, its fields the names they
+    // bind, each where first bound and its newest value; a field declared with
+    // only its type is a slot (x : Float), unbound.
     private recordBlock(e: Extract<Expr, { t: "record" }> & { items: Expr[] }): Value {
-        const outer = this.env, order: string[] = [], bound = new Set<string>();
+        const outer = this.env;
         const slots = new Set(e.declared?.filter(key => !e.v.some(([k, x]) => k === key && x.t === "app" && x.ascribed)));
-        const field = (name: string, isBound: boolean) => {
-            if (!order.includes(name)) order.push(name);
-            if (isBound) bound.add(name); else bound.delete(name);
-        };
         this.env = new Env(outer);
         try {
-            let n = 0;
+            const order: string[] = [];
             for (const item of e.items) {
-                if (item.t === "typeDef") {
-                    this.declare(item.def, this.env);
-                    const own = this.env.bindings();
-                    for (const name of [item.def.name, ...item.def.variants.map(v => v.tag)]) if (own.has(name)) field(name, true);
-                    continue;
+                this.readPatterns(item);
+                // (A spread record's slots stay slots: [[..] = [x : Int], y = 1].)
+                if (isUse(item)) {
+                    const spread = this.dataValue(this.eval(item.a));
+                    if (spread.kind === "record") for (const [name] of spread.v) if (!spread.bound?.has(name)) slots.add(name);
                 }
-                const [key, expression] = e.v[n++];
-                if (key === "_") {
-                    const spread = this.dataValue(this.eval(expression));
-                    if (spread.kind !== "record") throw new APNError("runtime", "[..] opens a record");
-                    for (const [name, value] of spread.v) { this.bindNames([[name, value]]); field(name, !!spread.bound?.has(name)); }
-                    continue;
+                this.runStatement(item);
+                // (The names it bound, in this scope or a new version of it.)
+                for (let scope: Env | null = this.env; scope && scope !== outer; scope = scope.parent) {
+                    for (const name of scope.map.keys()) if (!order.includes(name)) order.push(name);
                 }
-                const { clauses } = item as Extract<Expr, { t: "stmDef" }>;
-                // A function is defined as a block defines it (its clauses join,
-                // and travel with the types they take).
-                if (clauses[0].params.length) {
-                    this.evalDef(key, clauses);
-                    // An operator's fixity is its value's, as at the top level.
-                    const fixity = this.runningFixities?.get(key), bound = this.env.get(key);
-                    if (fixity && bound) this.valueFixities.set(bound, fixity);
-                    field(key, true);
-                    continue;
-                }
-                // A method's value for a type travels with the type, as a block's does (return = Some).
-                if (!e.declared?.includes(key) && this.travelling(key, clauses)) { field(key, true); continue; }
-                // A value is computed when used, as a list's item is; a literal
-                // costs nothing, and a declared field is checked now (a slot's
-                // type is known: see holdsType).
-                // (A capitalized one written as a type names it, as a block's
-                // definition does: G = String; [x = Float] holds Float, and
-                // Y = B M (C B M) is a function.)
-                const now = e.declared?.includes(key) || ["int", "float", "numeric", "string", "char", "bool"].includes(expression.t);
-                let head = expression;
-                while (head.t === "app") head = head.f;
-                const typed = head.t === "var" && /^[A-Z]/.test(head.name) || ["list", "record"].includes(expression.t) || expression.t === "binop" && expression.op === "|";
-                const later: Value = /^[A-Z]/.test(key) && typed ? mkThunk(expression, this.env, key) : this.delay(expression);
-                this.bindNames([[key, now ? this.eval(expression) : later]]);
-                field(key, !slots.has(key));
             }
             const live = this.env;
+            const bound = new Set(order.filter(name => !slots.has(name)));
             const r: Value = { kind: "record", v: order.map(name => [name, live.get(name)!]), ...bound.size ? { bound } : {} };
             this.recordCode.set(r, { exprs: e.items, env: outer });
             return r;
@@ -6917,11 +6900,12 @@ export class Interpreter {
     }
     // The function a binding is, through aliases ((+) = intrinsics.add) and
     // scoped extensions to what they extend; undefined for any other value
-    // (a thunk not yet known to be a function is not run: x = x never ends).
+    // (a thunk not yet known to be a function is not run: x = x never ends;
+    // nor is one being computed now, whatever it reads).
     private functionRoot(value: Value): Value | undefined {
         let v = value;
         for (let n = 0; n < 64; n++) {
-            if (v.kind === "thunk" && v.value === undefined && v.body.t !== "recordAccess") return undefined;
+            if (v.kind === "thunk" && v.value === undefined && (v.body.t !== "recordAccess" || v.busy)) return undefined;
             if (v.kind === "thunk" || v.kind === "deferred") {
                 try { v = this.reference(v); } catch (error) { if (error instanceof APNError) return undefined; throw error; }
                 continue;

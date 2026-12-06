@@ -126,8 +126,10 @@ for (const checked of [true, false]) {
         ["f x = _\nk = _\n[f 2, k, typeOf (f 2)]", "[f 2, k, f Int]"],
         ["sin x = _\nsin 5 ~ [(sin y) -> y, _ -> 0]", "5"],
         ["pos x = x + 1\nxs = [10,20,30]\nxs (pos 0) = 99\nshape (t1 1 t2) = [t1,t2]\n[xs, shape (Vect 1 Int)]", "[[10,99,30],[Vect,Int]]"],
-        // A definition names the type it gives, whatever its case.
-        ["meters = Int\npos = (n : Int) | n > 0\n[typeOf (3 : meters), typeOf (3 : pos), (3 : meters) + 1]", "[meters,pos,4]"],
+        // A capitalized definition names the type it gives; a lowercase one
+        // holds the type as it is.
+        ["meters = Int\npos = (n : Int) | n > 0\n[typeOf (3 : meters), typeOf (3 : pos), (3 : meters) + 1]", "[Int,Int,4]"],
+        ["Meters = Int\nPos = (n : Int) | n > 0\n[typeOf (3 : Meters), typeOf (3 : Pos), (3 : Meters) + 1]", "[Meters,Pos,4]"],
         // A name for a constructor is it; a block's patterns read its names.
         ["Box x = _\nNewBox = Box\nfunc (NewBox x) = x\n[func (NewBox 123), NewBox 1 == Box 1, func (Box 5)]", "[123, True, 5]"],
         ["g = {\n    sin x = _\n    Pair a b = _\n    d (sin x) = x\n    f (p : Pair Int _) = 1\n    [d (sin 3), f (Pair 1 2)]\n}\ng", "[3,1]"],

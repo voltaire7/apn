@@ -845,8 +845,10 @@ for (const path of ["../examples/features.apn", "fixtures/showcase.apn"]) Deno.t
 example("a record field holding a name's value shows the value",
     'm0 : HashMap _ _ = [[0,0]]\ninc n = n + 1\nx = inc 3\nprint [d = m0, e = x]',
     ["[d = [[0,0]], e = 4]"]);
-example("a record field holding a block function shows as one",
-    'bye = { print "bye" }\nprint [d = bye]', ['[d = () -> { print "bye" }]']);
+// A block bound to a name is its value, here an action, which shows nothing
+// until it runs.
+failure("a record field holding an action has nothing to show",
+    'bye = { print "bye" }\nprint [d = bye]', "an action has no value to show until it runs");
 
 // A record is the list of its [key, value] pairs, in order.
 for (const [source, expected] of [

@@ -98,6 +98,12 @@ function unify(a: Shape, b: Shape): Shape {
 
 // A list's element type, as (List a) xs binds a: one every item has.
 export function describeElementType(value: Value): string { return describeType(value, true); }
+// The name of the type a binding holds, as far as known without running it:
+// its value, or the type its definition names (t = Int is Int).
+function heldType(v: Value | undefined): string | undefined {
+    if (v?.kind === "thunk") return v.value ? heldType(v.value) : v.body.t === "var" && /^[A-Z]/.test(v.body.name) ? v.body.name : undefined;
+    return v?.kind === "type" && !v.variable ? v.name : undefined;
+}
 export function describeType(value: Value, element = false): string {
     let budget = 1024;
     const active = new Map<Value, Shape>();
@@ -199,8 +205,9 @@ export function describeType(value: Value, element = false): string {
                     result = c.result;
                     p.args.forEach((a, i) => pattern(a, env, locals, c.fields[i] ?? fresh()));
                 } else {
-                    // A typed pattern binds a value of its type ((x : UInt8) a UInt8).
-                    result = named(p.tag);
+                    // A typed pattern binds a value of its type ((x : UInt8) a
+                    // UInt8); a lowercase name holds a type as it is (t = Int).
+                    result = named(heldType(env.get(p.tag)) ?? p.tag);
                     p.args.forEach(a => pattern(a, env, locals, result));
                 }
                 break;

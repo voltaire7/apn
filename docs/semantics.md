@@ -931,6 +931,8 @@ there: `List _` is every list, so `typeOf x <= List _`, `isType (List _) x` and
 | `a = { print 3; 4 }` | An IO action yielding 4 (a do-block) |
 | `b = { x = 2; x + 1 }` | A lazy value (a block of bindings) |
 | `xs = 1::xs` | A memoized cons cell with deferred head and tail |
+| `x : Float = 1` | A declared value, computed and checked here (`1.0`), as a literal is held at once |
+| `t = Int` | `Int` itself; only a capitalized name names a subtype (`T = Int`) |
 
 More clauses for a function in the same scope extend it, as a rebinding: code
 written before them keeps the clauses it saw (after `describe 0 = "hi"`,
@@ -1429,12 +1431,12 @@ variables remain deferred. Blocks create child scopes. Environments are
 lexical, and a rebinding never changes what was written before it (see
 [bindings](#bindings-and-output)). Only the selected ternary branch runs.
 
-Record literals retain their existing field-expression evaluation behavior;
-records do not become uniformly lazy. Rendering resolves ordinary data fields,
-and a field holding a zero-argument function shows its value too (`m0 = ([[0,0]]
-: HashMap _ _)` then `[d = m0]` shows the map), except one whose call runs
-statements (a block, `bye = { print "bye" }`), which shows as a function, so
-inspecting a record runs nothing.
+A record's fields are defined as a block's statements are (see the table
+above): lazy values, a declared field or a literal held at once. Rendering
+resolves ordinary data fields (`m0 = ([[0,0]] : HashMap _ _)` then `[d = m0]`
+shows the map); a field holding an action (`bye = { print "bye" }`) has
+nothing to show until it runs, which showing it says, so inspecting a record
+runs nothing.
 
 ## Inspection and numbers
 
@@ -2295,8 +2297,8 @@ typeOf ((3 : Positive) + 1)           # Positive
 type and its condition, a name for one as its base (`Positive ~ [Refine t p
 -> t]` is `Int`, and `p 5` is `True`).
 
-A name for a refinement, defined without parameters, whatever its case,
-names a subtype, as `Count = Int` does
+A capitalized name for a refinement, defined without parameters, names a
+subtype, as `Count = Int` does
 ([named types](type-and-resource-rules.md#distinct-types)): its values carry
 the name, so the condition holds wherever they go. The sized integers are
 exactly this (`Int32`, see [intrinsics](intrinsics.md)), and a list's is the

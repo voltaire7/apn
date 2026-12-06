@@ -4,8 +4,9 @@ These features use ordinary definitions. There are no new keywords.
 
 ## Distinct types
 
-A name defined as a type (`X = T`, `x = T`, whatever its case; there are no
-aliases) names a subtype of it. A list or record of types is named where it is
+A capitalized name defined as a type (`X = T`) names a subtype of it; a
+lowercase one (`x = T`) holds the type itself, as any lowercase definition
+holds its value. A list or record of types is named where it is
 written as one (`Point = [x : Float, y : Float]`), not where computed
 (`t = typeOf v`), whose values are data first. A scalar
 type's (a numeric type's, `String`'s, `Bool`'s or `Char`'s) values keep the

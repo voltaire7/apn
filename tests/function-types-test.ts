@@ -41,9 +41,10 @@ for (const [name, source, expected] of [
         ['[Ok 6, Err "no"]', "((a -> b) -> f a c -> f b c) -> f a c -> f b c", "[Ok 1]", "True", "True", "True"]],
     ["a list's type is exact: [Int] is one Int; any number of them is List Int", "print (List Int == typeOf [1,2,3])\nprint ([Int] == typeOf [1])\nprint (typeOf [1, \"a\"])\nprint (typeOf [1] == List)\nprint (isType (List Int) [1,2,3])\nprint [Vect 3 Int == [Int,Int,Int], [Int,Int] == Vect 2 Int, Vect 2 Int == [Int]]",
         ["False", "True", "[Int,String]", "False", "True", "[True,True,False]"]],
-    // A name bound to a type names it (no aliases): t = Int is a subtype named t.
-    ["a name bound to a type is that type; any other is a variable", "a = 100\nprint ((a -> a) == typeOf (x -> x))\nt = Int\nprint ((t -> t) == typeOf ((x : t) -> x))\nprint ((t -> t) == typeOf ((x : Int) -> x))",
-        ["True", "True", "False"]],
+    // A lowercase name bound to a type is that type (t = Int is Int); only a
+    // capitalized one names a subtype.
+    ["a name bound to a type is that type; any other is a variable", "a = 100\nprint ((a -> a) == typeOf (x -> x))\nt = Int\nprint ((t -> t) == typeOf ((x : t) -> x))\nprint ((t -> t) == typeOf ((x : Int) -> x))\nT = Int\nprint ((T -> T) == typeOf ((x : Int) -> x))",
+        ["True", "True", "True", "False"]],
     ["ascription converts through the type", "print (((+ 1) : a -> a) 41)\nprint (((* 2) : Int -> Int) 21)", ["42", "42"]],
     ["a contract with type variables", "applyTwice (f : a -> a) x = f (f x)\nprint (applyTwice (* 3) 2)\nfirst (f : a -> b -> a) = f 1 \"x\"\nprint (first (x, y -> x))",
         ["18", "1"]],

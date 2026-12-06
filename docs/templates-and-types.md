@@ -398,9 +398,10 @@ an `Int`.
 
 A capitalized definition computes: applied, it gives what its body gives, a
 type (`Sized n = Vect n Int`: `Sized 2` is `Vect 2 Int`) or any value. A scalar
-type any definition names, whatever its case (`count = Int` too), is kept as a
+type a capitalized definition names is kept as a
 [named subtype](type-and-resource-rules.md#distinct-types) (`Count = Int`:
-`5 : Count` is a `Count`). A body of `_` makes a constructor instead (see
+`5 : Count` is a `Count`); a lowercase one holds the type as it is
+(`count = Int` is `Int`). A body of `_` makes a constructor instead (see
 [variants](#variants-parameters-and-distinct-wrappers)).
 
 One that gives any other type (a type or a schema, not a constructor) gives,

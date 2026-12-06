@@ -128,8 +128,7 @@ type Origin = { exprs: Expr[]; env?: Map<string, Known>; values?: Known[] };
 // A Mutable cell's contents, the root evaluation that created it, and the lazy
 // region its accesses happened in (see readMutable).
 // A top-level value whose body touches top-level cells, kept as its body: an
-// action (block, application or pipe body) runs at each use, a thunk is
-// remembered from its first use.
+// action runs at each use, any other value is remembered from its first use.
 type LazyTop = { body: Expr; scope: Map<string, Entry>; action: boolean; forced: boolean; memo?: Known; busy?: boolean; invalid?: boolean };
 // A top-level cell (program) persists across statements (see executeTopLevel).
 type KnownCell = { value: Known; root: number; program?: boolean; invalid?: boolean; regionRoot?: number; region?: number; written?: boolean; mixed?: boolean };
@@ -2270,10 +2269,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             throw error;
         } finally { choosing--; requirements.length = saved; }
     }
-    // A name for a scalar type names a subtype (Money = Float), as
-    // at runtime; undefined for anything else.
+    // A capitalized name for a scalar type names a subtype (Money = Float), as
+    // at runtime; undefined for anything else (a lowercase one holds the type).
     // So does a refinement of one (Int32 = (n : Int) | ...), its condition kept.
     function namedSubtype(name: string, t: Ty): Ty | undefined {
+        if (!/^[A-Z]/.test(name)) return undefined;
         const type = resolve(t);
         const base = type.k === "type" ? resolve(type.value) : undefined;
         // A refinement of a named one (Small = (n : Positive) | n < 10) is a
@@ -8879,13 +8879,14 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // to be used where the program uses it (see forceLazyTop).
             // (Also one that can write a cell: its effects run where it is used.)
             const writer = topLevelDefinition && programCells.size > 0 && !!(programMutates ?? options.mutation!()) && mayWrite(body, scope).write;
-            // A block is an action, run at each use; so is an application or
-            // pipe whose value is one (an action's type), while another is a
-            // value, kept. One whose type is not known yet cannot be followed.
+            // A definition whose value is an action (an action's type) runs it
+            // at each use; any other is a value, computed once and kept, a
+            // block's as an application's. One whose type is not known yet
+            // cannot be followed.
             const result = resolve(t), applied = ["app", "pipe"].includes(body.t);
             const lazyTop: LazyTop | undefined = topLevelDefinition && (touchedTopLevel || writer) && (writes.get(name) ?? 0) <= 1 ? {
                 body, scope, forced: false,
-                action: body.t === "block" || applied && (isIO(result) || isPending(result)),
+                action: (body.t === "block" || applied) && (isIO(result) || isPending(result)),
                 invalid: applied && ["var", "operation", "dynamic"].includes(result.k),
             } : undefined;
             if (lazyTop) lazyTops.add(lazyTop);

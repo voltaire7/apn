@@ -91,7 +91,8 @@ Deno.test("failed typed-value conversion preserves the record", () => {
 Deno.test("omitted concrete actions stay callable without running during inspection", () => {
     const i = new Interpreter();
     i.run(parseDocument('count = Mutable 0; action = { set count $ count + 1 }; v <- return ([action = action] [])'));
-    i.renderString(i.env.get('v')!);
+    // (An action has nothing to show until it runs: looking runs nothing.)
+    try { i.renderString(i.env.get('v')!); } catch { /* an action field */ }
     if (i.renderString(i.run(parseDocument('count'))) !== '0') throw new Error('inspection executed action');
     i.run(parseDocument('v.action'));
     if (i.renderString(i.run(parseDocument('count'))) !== '1') throw new Error('action lost');

@@ -1137,7 +1137,8 @@ for (const [source, expected] of [
     ['counter = Mutable 0\na = counter + 0\nb = a + 1\nset counter 3\nprint a\nset counter 8\ng (f (r (b + 0 == 4)))','0'],
     ['counter = Mutable 0\ninit = set counter 5\ninit\nset counter 1\ninit\ng (f (r (counter + 0 == 5)))','0'],
     ['counter = Mutable 0; init = set counter 5; set counter 1; g (f (r (counter + 0 == 1)))','0'],
-    ['counter = Mutable 0\nsnap = { counter + 0 }\nset counter 2\nprint snap\nset counter 7\ng (f (r (snap + 0 == 7)))','0'],
+    // A definition is a value computed once, where first read (snap is 2).
+    ['counter = Mutable 0\nsnap = { counter + 0 }\nset counter 2\nprint snap\nset counter 7\ng (f (r (snap + 0 == 2)))','0'],
     // A writer passed by value runs where it is called.
     ['counter = Mutable 0\ntwice h = { h []; h [] }\ntwice (_ -> set counter (counter + 3))\ng (f (r (counter + 0 == 6)))','0'],
 ] as const) Deno.test(`cells written after reads: ${source}`, () => {

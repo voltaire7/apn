@@ -586,9 +586,8 @@ Array helpers belong in `lib/std/array.apn`. Tests: `tests/array-test.ts`.
 
 ## Nominal types and resources
 
-- A name defined as a type, whatever its case (`namedValue`: on a capitalized
-  definition's value, a lowercase one's thunk or zero-argument closure as it is
-  forced, once), names it. One for a scalar type (`NAMED_BASES`, runtime and checker)
+- A capitalized name defined as a type (`namedValue`, on its value as it is
+  forced, once) names it; a lowercase one holds the type as it is. One for a scalar type (`NAMED_BASES`, runtime and checker)
   creates a generative `VariantFamily` with base metadata. It is its base to
   operators (`conform` keeps the name), builtins and base patterns
   (`baseValue`), and the checker unifies it with its base only where the base
