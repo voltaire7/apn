@@ -358,9 +358,28 @@ built as one engine, the checker's own evaluator (see one-core.md, Obstacles).
   and stops where the unknowns are, replacing its own evaluator over `Known`.
   Natives are rules computed in the host, giving what their APN rule gives.
   Actions stay terms that the top-level runner carries out.
-- **Kept outside the model, by earlier decisions**: typed patterns convert
-  (`(x : Float)` takes `1`), clauses are ranked by the value given, and the
-  gradual type system is a layer over the rules.
+- **Types are rules too** (decided): a type is a predicate (APN's sets and
+  refinements already say so), and checking `x : T` is running it through
+  the one engine with unknowns as free symbols. Decided there is a static
+  result (`f "a"` against `(x : Int)` is a static error); stuck on an unknown
+  is a runtime check, APN's existing rule for what the checker cannot decide.
+  `Dynamic` is an unknown with no information. Only inference (type
+  variables, polymorphism such as `a -> a`) stays an algorithm of its own.
+- **Actions are inert data** (decided, from the free-symbol choice): `print`,
+  `readFile` and the other effects have no rules, so `print 1` is a finished
+  term; `>>=` has ordinary prelude rules; the runner is a small loop that
+  reads an action term's constructor, performs the effect, and continues with
+  the term that follows (Haskell's free-monad design).
+- **Open, to re-measure before deciding**: should typed patterns only test?
+  Today they convert (`(x : Float)` takes `1`), and clauses are ranked by the
+  value given mostly because of that (`(x : Int)` before `(x : Int8)` for a
+  plain `5`); the two stand or fall together. If patterns only test, clause
+  order comes from the patterns alone (written order, or most specific first
+  as in Mathematica). The user rejected this twice (89 tests broke), but much
+  may have changed: a constructor's field is construction, which can keep
+  converting as `:` does (`Percent (p : Float)`), and `UInt` is a refinement
+  of `Int`, so `take 2` only tests membership. Re-run the measurement under
+  the new model and bring the user the result.
 
 Order: build it as the core of the Rust interpreter (step 6), a small
 rewriting engine (match, replace, strategy, native rules, action runner),
