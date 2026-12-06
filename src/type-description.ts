@@ -134,12 +134,14 @@ export function describeType(value: Value, element = false): string {
                 : p.p === "constr" ? named(p.tag, p.args.map(written))
                 : p.p === "list" ? sequence(p.v.map(written))
                 : p.p === "schema" ? schema(p)
-                // f a: a type variable applied to a type.
-                : p.p === "typeBind" ? { tag: "apply", head: declared({ t: "var", name: p.name }, parameters), args: [written(p.value)] } : fresh();
-            // ((f a) e), or (f a e): f a's type applied to e as well.
+                // (x : t): a parameter x of the type t.
+                : p.p === "typeBind" ? declared({ t: "var", name: p.name }, parameters) : fresh();
+            // ((f a) e), or (f a e): f a's type applied to e as well, as f e
+            // is f's applied to e.
             const schema = (p: Extract<Pattern, { p: "schema" }>): Shape => {
                 const type = declared(p.type, parameters);
-                return type.tag === "apply" && p.value.p === "var" ? { tag: "apply", head: type.head, args: [...type.args, written(p.value)] } : type;
+                if (type.tag === "apply" && p.value.p === "var") return { tag: "apply", head: type.head, args: [...type.args, written(p.value)] };
+                return p.type.t === "var" && /^[a-z]/.test(p.type.name) ? { tag: "apply", head: type, args: [written(p.value)] } : type;
             };
             const inputs = e.t === "lambda" ? e.params.map(name => declared({ t: "var", name }, parameters)) : e.params.map(written);
             return inputs.reduceRight((to: Shape, from) => arrow(from, to), declared(e.body, parameters));

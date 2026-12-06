@@ -388,8 +388,8 @@ it. What the proof cannot decide (a difference that depends on the indices, a
 recursion that does not shrink, a body it cannot follow) is checked when the
 claim runs, as before.
 
-`(Vec n a xs)` is the typed pattern `((Vec n a) xs)`, as for any type with
-parameters (see [patterns](semantics.md#patterns-variants-and-scope)).
+A vector's pattern is `(xs : Vec n a)`, which binds `n` and `a` (see
+[patterns](semantics.md#patterns-variants-and-scope)).
 
 ## Inferring arguments from a vector pattern
 
@@ -431,8 +431,8 @@ length is `c * n + d`), and the runtime and the checker follow any type
 function of lists by that length, even where it is unknown
 (`Vect (n + m) a`). With `Pairs Zero a = []` and
 `Pairs (Succ k) a = a :: a :: Pairs k a` it is `2 * n`: `Pairs 2 Int` is four
-`Int`s, `(Pairs n a xs)` given `[1,2,3,4]` binds `n` to 2, an odd-length list
-is a static error where it is known, and `Pairs (n + 1) Int (0 :: 0 :: xs)`
+`Int`s, `(xs : Pairs n a)` given `[1,2,3,4]` binds `n` to 2, an odd-length list
+is a static error where it is known, and `(0 :: 0 :: xs : Pairs (n + 1) Int)`
 checks. Functions of the same length are the same type (one counting `n` is
 `Vect`). A function of lists of another shape (elements of other types, a
 length no `c * n + d` gives) is run backwards in a pattern instead: each

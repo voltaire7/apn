@@ -368,20 +368,20 @@ isType Type [(* 2)]        # False
 ```
 
 Aliases are shared type-level bindings, not repeatable zero-argument actions.
-They introduce no new nominal identity. `Type` accepts descriptions while their
+Each names a subtype of what it describes (see
+[distinct types](type-and-resource-rules.md#distinct-types)). `Type` accepts descriptions while their
 ordinary container representation remains inspectable.
 Mixed defaults such as `[x : Int, y = 0]` are templates, not type descriptions.
 
 Patterns accept aliases and inline descriptions:
 
 ```apn
-firstNumber (Numbers xs) = head xs
+firstNumber (xs : Numbers) = head xs
 firstNumber [123]             # 123
 firstInline (xs : [Int]) = head xs
 getX (p : [x : Int]) = p.x
 ```
 
-These are lazy runtime conversion contracts, not a static type checker.
 Record construction initializes omitted type fields from their defaults and
 retains concrete defaults. `isType description value` checks membership
 without conversion and requires described record fields to be present with

@@ -593,13 +593,13 @@ class Parser {
                 return { p: "schema", type, value: { p: "wildcard" } };
             }
             const typeName = this.peek(), valueName = this.peek(1), closing = this.peek(2);
-            // (t x) binds the value's type and payload; (_ x) only the payload.
+            // (t x) takes a type of one parameter apart, as (t x y) one of two.
             if (typeName.k === "ident" && (/^[a-z]/.test(typeName.v) || typeName.v === "_") &&
                 valueName.k === "ident" && closing.k === "sym" && closing.v === close) {
                 this.next();
                 const value = this.parsePattern();
                 this.expectSym(close);
-                return writtenTypeFirst({ p: "typeBind", name: typeName.v, value }, t.pos);
+                return { p: "schema", type: typeName.v === "_" ? { t: "placeholder" } : { t: "var", name: typeName.v }, value };
             }
             const p = this.parseConsPattern();
             if (this.eatSym(",")) {
@@ -1474,7 +1474,7 @@ class Parser {
         if (run) return run;
         if ((t.k === "ident" && /^[a-z]/.test(t.v) || t.k === "sym" && t.v === "_") && this.startsParam(next)) {
             this.next();
-            return { p: "typeBind", name: t.k === "ident" ? t.v : "_", value: this.parseConsPattern() };
+            return { p: "schema", type: t.k === "ident" ? { t: "var", name: t.v } : { t: "placeholder" }, value: this.parseConsPattern() };
         }
         // A lambda's parameter is a whole pattern (Some x -> x, x :: xs -> x).
         const p = this.parseConsPattern();

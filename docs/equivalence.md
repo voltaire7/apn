@@ -18,7 +18,6 @@ expansions in every way, and `tests/sugar-test.ts` holds each beside it.
 | `f : Int -> Int -> Int = x -> y -> x + y` | `f = x -> y -> x + y : Int -> Int -> Int` | [declarations](semantics.md#declarations-and-ascription) |
 | `Int -> Int -> Int` | `Int -> (Int -> Int)` | [operators](semantics.md#operator-precedence-and-associativity) |
 | `return x = Some x` | `return = Some` | [conventions](../AGENTS.md#conventions) |
-| `(Vec n a xs)`, a pattern | `((Vec n a) xs)` | [functions](semantics.md#functions-and-conditionals) |
 
 ## Operators
 

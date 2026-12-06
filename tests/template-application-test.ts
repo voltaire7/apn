@@ -65,7 +65,6 @@ for (const [source, expected] of [
 
     ['Point = [x : Float, y : Float]\n[Point [x = 1], ([x = 1] : Point)]', '[[x = 1.0, y : Float], [x = 1.0, y = 0.0]]'],
     ['Numbers = [Int]\n([1] : Numbers)', '[1]'],
-    ['Numbers = [Int]\nf (Numbers xs) = head xs\nf [123]', '123'],
     ['f (xs : [Int]) = head xs\nf [123]', '123'],
     ['f (p : [x : Int]) = p.x\nf [x = 123]', '123'],
     ['to [Int,Int] [1,2]', '[1,2]'],

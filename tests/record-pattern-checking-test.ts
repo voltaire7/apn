@@ -30,9 +30,9 @@ for (const argument of ["[]", "[1,2]", "[1,2,3,4]", '[1, "bad", 3]', "[x = 1, y 
 }
 
 for (const [source, expected] of [
-    [`${schema}; Alias = Vector3; f (Alias v) = v.z; f [1,2,3]`, "3.0"],
+    [`${schema}; Alias = Vector3; f (v : Alias) = v.z; f [1,2,3]`, "3.0"],
     ['Shape = [point : [x : Float], label : String]\nf (v : Shape) = v.point.x\nf [point = [x = 1], label = "a"]', "1.0"],
-    ['Pair = [String,Int]; f (Pair xs) = xs 1; f ["x", 2]', "2"],
+    ['Pair = [String,Int]; f (xs : Pair) = xs 1; f ["x", 2]', "2"],
 ] as const) Deno.test(`checked structural schema preserves payload types: ${source}`, () => {
     const interpreter = new Interpreter();
     interpreter.enableChecking();

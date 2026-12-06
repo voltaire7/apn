@@ -36,7 +36,7 @@ for (const [name, source, expected] of [
         ["True", "False", "False"]],
     ["f a in a contract takes any type holding an a", 'std <- import "std"; [..] = std.option\napply2 (m : (a -> b) -> f a -> f b) xs = m (* 2) xs\nprint [apply2 map [1,2], apply2 map (Some 3)]\nprint (typeOf apply2)\ntwice (h : f a -> f a) x = h (h x)\nprint (twice tail [1,2,3])',
         ["[[2,4], Some 6]", "((a -> b) -> f a -> f b) -> f a -> f b", "[3]"]],
-    // f a e: the type's first two parameters (as a parameter ((f a) e), as (Vec n a xs)).
+    // f a e: the type's first two parameters.
     ["a type variable applied to several types", 'std <- import "std"; [..] = std.option\nboth (m : (a -> b) -> f a e -> f b e) r = m (* 2) r\nprint [both map (Ok 3), both map (Err "no")]\nprint (typeOf both)\nk (h : a -> List (f a e)) = h\nprint (k (x -> [Ok x]) 1)\nprint (isType ((f a e) -> f a e) (x -> x))\nprint (isType ((e : f a) -> f a e) (x -> x))\nprint (isType (f a e -> f a e) (x -> x))',
         ['[Ok 6, Err "no"]', "((a -> b) -> f a c -> f b c) -> f a c -> f b c", "[Ok 1]", "True", "True", "True"]],
     ["a list's type is exact: [Int] is one Int; any number of them is List Int", "print (List Int == typeOf [1,2,3])\nprint ([Int] == typeOf [1])\nprint (typeOf [1, \"a\"])\nprint (typeOf [1] == List)\nprint (isType (List Int) [1,2,3])\nprint [Vect 3 Int == [Int,Int,Int], [Int,Int] == Vect 2 Int, Vect 2 Int == [Int]]",

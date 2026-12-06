@@ -82,14 +82,21 @@ The user rejected these explicitly; each was built and discarded:
   not tell its clause (21 tests); deciding it now would force every list a
   pattern meets. Kept: the checker's type decides, as Haskell's types do.
 
+- **Literals typed by context** (Haskell's `fromInteger`), so typed patterns
+  only test: the run would depend on the checker's types, Dynamic code would
+  lose `(x : Float)` taking a computed `Int`, and `to` instances convert at
+  typed parameters anyway. Kept: lossless conversion at `:` and typed patterns.
+
 - **Types as conversion functions**: `Int 5` meaning `5 : Int`, `map Int32 xs`
   converting each item, `(Int | String) "a"`. Wrong because a type takes no
   value: `Int32` has arity 0 and `Int32 5` would give it two arities (see
   "One arity per name" in AGENTS.md). Types are functions that do not
   evaluate, like constructors, not functions that check.
-- **Type-first typed patterns**: `(Vec n a xs)`, `(Int y) = 7`, `(t x)`,
-  `((Int) x)`. The one spelling is `(xs : Vec n a)`; the others stay the
-  errors "a typed pattern writes its type after the value". (`--loose` was
+- **Type-first typed patterns**: `(Vec n a xs)`, `(Int y) = 7`, `((Int) x)`,
+  `(Numbers xs)` with `Numbers = [Int]`. The one spelling is `(xs : Vec n a)`;
+  the others stay the errors "a typed pattern writes its type after the value"
+  (a type given more arguments than it takes). `(t x)`, a name bound to
+  nothing, takes a type value apart, as `(t x y)` does, in every place. (`--loose` was
   suggested as a way to allow them; not wanted unless the user asks again.)
 - **`Takes` and `Gives`**: `Takes Int (x -> Gives (x + 1))` needs `->` to be
   equivalent to `->`, and both views gave back the whole value. Replaced by

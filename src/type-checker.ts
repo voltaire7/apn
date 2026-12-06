@@ -2183,9 +2183,11 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 case "var": return typeVariable(p.name);
                 case "wildcard": return variable();
                 case "schema": {
-                    // ((f a) e), or (f a e): f a's type applied to e as well.
+                    // ((f a) e), or (f a e): f a's type applied to e as well,
+                    // as f e is f's applied to e.
                     const type = read(p.type), applied = resolve(type);
-                    return applied.k === "apply" && p.value.p === "var" ? { k: "apply", head: applied.head, args: [...applied.args, typeVariable(p.value.name)] } : type;
+                    if (applied.k === "apply" && p.value.p === "var") return { k: "apply", head: applied.head, args: [...applied.args, typeVariable(p.value.name)] };
+                    return p.type.t === "var" && variables.has(p.type.name) ? { k: "apply", head: type, args: [pattern(p.value)] } : type;
                 }
                 case "list": return { k: "list", items: p.v.map(pattern), element: union(p.v.map(() => variable())), length: constant(BigInt(p.v.length)) };
                 case "constr": {
@@ -2205,8 +2207,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     });
                     return typeExpr(args.reduce((f: Expr, a): Expr => ({ t: "app", f, a }), { t: "var", name: p.tag }), local);
                 }
-                // f a: a type variable applied to a type.
-                case "typeBind": return { k: "apply", head: typeVariable(p.name), args: [pattern(p.value)] };
+                // (x : t): a parameter x of the type t.
+                case "typeBind": {
+                    const type = typeVariable(p.name);
+                    if (p.value.p === "var") local.set(p.value.name, { type, mono: true });
+                    return type;
+                }
                 default: return problem("expected a type description", e);
             }
         };
@@ -2849,7 +2855,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 const entry = scope.get(p.tag), t = entry ? copy(entry.type) : dynamic;
                 // A type's pattern around a value is written (x : Int); (Int x),
                 // the type first, is the old spelling.
-                const takes = t.k === "factory" ? 2 : t.k === "type" ? typeParameters(t) : t.k === "alias" ? t.params.length : undefined;
+                // (A list or record of types is a type of no parameters, as Int is.)
+                const takes = t.k === "factory" ? 2 : t.k === "type" ? typeParameters(t) : t.k === "alias" ? t.params.length
+                    : t.k === "list" || t.k === "record" ? 0 : undefined;
                 if (takes !== undefined && !p.typed && p.args.length > takes) {
                     problem("a typed pattern writes its type after the value", e, `write ${patternSource({ ...p, typed: true })}`);
                 }

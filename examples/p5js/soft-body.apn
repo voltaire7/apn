@@ -49,7 +49,7 @@ drawShape (p : Sketch) = {
 
 # The body springs toward the mouse; its nodes wobble around their places
 # about the center, the more the faster it goes.
-move mouse (Body body) = {
+move mouse (body : Body) = {
     acceleration = body.acceleration + (mouse - body.center) * springing
     damped = acceleration * damping
     [ax,ay] = damped

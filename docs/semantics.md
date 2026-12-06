@@ -147,8 +147,8 @@ stay where they group differently, as in `(a + b) * c`, `f (g x)`, `(-2) ^ 2`,
 something else:
 
 - a lambda passed as an argument, as in `withFile "notes" (file -> file.read)`:
-  bare, `withFile "notes" file -> file.read` is a lambda with one typed
-  parameter (as `f a e -> ...` is), which takes a type apart;
+  bare, `withFile "notes" file -> file.read` is a lambda whose one
+  parameter takes a type apart (as `t x -> ...` does);
 - `f = (x -> e)` binds a value, while `f = x -> e` is a clause of `f`;
 - `[(x, y -> e)]`: in a list, the `,` would separate two items;
 - `xs (i) = v` sets an item, while `xs i = v` defines `xs`.
@@ -188,9 +188,11 @@ indented line (`func =` then `    {`, with the `}` aligned under the `{`).
 `f x y = body` and `f = x, y -> body` both define curried functions, so
 `add 2` is a partial application. A lambda's parameters are patterns
 separated by `, ` (as in Idris); juxtaposition is one pattern, as inside a
-definition's parentheses: `t x -> t` takes one argument and binds its type,
-like `f (x : t) = t`, and `f a e -> …` is the flat typed pattern `((f a) e)`, as
-`(Vec n a xs)` is `((Vec n a) xs)`. This holds everywhere, `match` alternatives included.
+definition's parentheses: `Some x -> x` takes a `Some` apart, as
+`f (Some x) = x` does, and `t x -> t`, a name bound to nothing applied, takes a
+type value apart (given `List Int`, `t` is `List`), as `f (t x) = t` does;
+`(x : t) -> t` binds the argument's type. This holds everywhere, `match`
+alternatives included.
 Directly inside `[ ]`, a `,` separates the list's items, so a lambda with
 several parameters there is parenthesized: `[(x, y -> x), f]`. A function may be written as several
 equations, tried most specific first ([ranking](#clause-ranking)):
@@ -341,7 +343,8 @@ body `_` a constructor; see
 for those and variant declarations. One giving a type or a schema gives, applied
 to all its parameters, a type that remembers how it was written (`Point`,
 `Pairs 2 Int`), as do the values made with it (`typeOf p` is `Point`), which
-patterns read back (`(Pairs n a xs)`). A scalar
+patterns read back (`(Pairs n a)` given the type, `(xs : Pairs n a)` given such a
+value). A scalar
 type (`Count = Int`) makes a named subtype: a `Count` is an `Int` wherever one
 is accepted, and one of a list is that list where a list is taken (`n : Name =
 "ab"` for `Name = String`: `head n`, `n 1`, `c :: cs`). `String` is one too, of
@@ -2357,8 +2360,8 @@ f a -> f b` is `map`'s type, and a contract `(((a -> b) -> f a -> f b) m)`
 accepts `map` and checks each use: the checker rejects `m (* 2) 5` (cannot use
 Int where f a is required). Applied to more types, it fills the first
 parameters in order: `f a e` is `Result a e` (but not `List a` or `Option a`),
-so `(a -> b) -> f a e -> f b e` maps a Result (`f a e` as a parameter is the
-flat typed pattern `((f a) e)`; parenthesized, `(f a e)`, it reads the same).
+so `(a -> b) -> f a e -> f b e` maps a Result (a function type's parameter
+reads as the type it spells, `f a e`).
 Headed by a name bound to nothing, such a pattern takes a type apart, as
 `(Option t)` matches a type value: each name binds the type's part in its
 place, and a literal must equal it, so `(t1 1 t2 -> print [t1,t2]) (Vect 1 Int)`

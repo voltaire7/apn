@@ -583,10 +583,18 @@ for (const source of ["print (Int 5)", "print (Dynamic 1)", "print (Int $ 1.0)",
         "f t = t 1\nprint (f Int)", "std <- import \"std\"; [..] = std.option\nprint (Option Int None)"]) {
     failure(`a type is not a function: ${source}`, source, "is a type, not a function");
 }
-for (const source of ["f (Int x) = x\nprint (f 1)", "f ((Int) x) = x\nprint 1", "f (t x) = t\nprint 1",
-        "g = (Int x) -> x\nprint (g 1)", "f (Vect n a xs) = n\nprint (f [1])"]) {
+for (const source of ["f (Int x) = x\nprint (f 1)", "f ((Int) x) = x\nprint 1",
+        "g = (Int x) -> x\nprint (g 1)", "f (Vect n a xs) = n\nprint (f [1])",
+        "Numbers = [Int]\nf (Numbers xs) = xs\nprint (f [1])"]) {
     failure(`a typed pattern writes its type after the value: ${source}`, source, "writes its type after the value");
 }
+// A name bound to nothing, applied in a pattern, takes a type apart, at any
+// number of arguments and in any place; another value does not match.
+example("a name bound to nothing takes a type apart", `
+f (t x) = [t,x]
+f _ = []
+g = t x y -> [t,x,y]
+print [f (List Int), f 5, g (Vect 2 Int)]`, ["[[List,Int],[],[Vect,2,Int]]"]);
 example("types that construct, and typed patterns of any parameters", `
 m : HashMap _ _ = [["a", 1]]
 c = Mutable 0

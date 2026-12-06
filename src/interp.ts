@@ -4781,6 +4781,12 @@ export class Interpreter {
                         return type;
                     }
                     case "schema": {
+                        // f e: the type variable f applied to e's type.
+                        if (p.type.t === "var" && /^[a-z]/.test(p.type.name) && scope.get(p.type.name) === undefined) {
+                            const head = variable(p.type.name), argument = pattern(p.value);
+                            scope.setLocal(p.type.name, head);
+                            return argument && this.reference(this.apply(head, argument));
+                        }
                         // ((f a) e), or (f a e): f a's type applied to e as well.
                         const type = this.typeIn(p.type, scope, variables);
                         if (type?.kind !== "type" || !type.variable || !type.arguments?.length || p.value.p !== "var") return type;
@@ -4788,11 +4794,11 @@ export class Interpreter {
                         scope.setLocal(p.value.name, argument);
                         return this.reference(this.apply(type, argument));
                     }
-                    // f a: a type variable applied to a type.
+                    // (x : t): a parameter x of the type t.
                     case "typeBind": {
-                        const head = variable(p.name), argument = pattern(p.value);
-                        scope.setLocal(p.name, head);
-                        return argument && this.reference(this.apply(head, argument));
+                        const type = scope.get(p.name) === undefined ? variable(p.name) : this.reference(scope.get(p.name)!);
+                        scope.setLocal(p.name, type);
+                        return type;
                     }
                     default: return undefined;
                 }
@@ -6463,12 +6469,11 @@ export class Interpreter {
         const pieces: Expr[] = [];
         let head = p.type;
         for (; head.t === "app"; head = head.f) pieces.unshift(head.a);
-        if (head.t !== "var" || !/^[a-z]/.test(head.name) || binds.has(head.name) || this.env.get(head.name) !== undefined) return undefined;
-        const given = this.reference(v);
-        if (given.kind !== "type" || !given.arguments?.length) return undefined;
-        if (pieces.length + 1 !== given.arguments.length) return false;
+        if (head.t !== "placeholder" && (head.t !== "var" || !/^[a-z]/.test(head.name) || binds.has(head.name) || this.env.get(head.name) !== undefined)) return undefined;
+        const given = this.reference(this.demand(v));
+        if (given.kind !== "type" || pieces.length + 1 !== given.arguments?.length) return false;
         const base = this.env.get(given.name);
-        binds.set(head.name, base ? this.reference(base) : { kind: "type", name: given.name, family: given.family });
+        if (head.t === "var") binds.set(head.name, base ? this.reference(base) : { kind: "type", name: given.name, family: given.family });
         const part = (e: Expr): Pattern | undefined => e.t === "var" ? { p: "var", name: e.name } : e.t === "placeholder" ? { p: "wildcard" }
             : e.t === "int" ? { p: "int", v: e.v } : e.t === "float" ? { p: "float", v: e.v } : e.t === "string" ? { p: "string", v: e.v }
             : e.t === "char" ? { p: "char", v: e.v } : undefined;
@@ -7109,7 +7114,10 @@ export class Interpreter {
             if (p.p === "constr" && p.args.length && !p.typed) {
                 const bound = this.builtinType(p.tag, scope) && !PRELUDE_TYPES.has(p.tag) ? { kind: "type", name: p.tag } as Value : scope.get(p.tag);
                 const type = bound && this.reference(bound);
-                const count = type?.kind === "type" ? type.alias?.parameters.length ?? this.typeParameters(p.tag, scope) : undefined;
+                // (Any other type, a function type or a list or record of
+                // types, takes no parameters, as Int does.)
+                const count = type?.kind === "type" ? type.alias?.parameters.length ?? this.typeParameters(p.tag, scope)
+                    : type && this.isTypeValue(type) ? 0 : undefined;
                 if (count !== undefined && p.args.length > count) {
                     throw new APNError("runtime", "a typed pattern writes its type after the value", { hint: `write ${patternSource({ ...p, typed: true })}` });
                 }

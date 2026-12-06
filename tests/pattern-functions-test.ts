@@ -33,14 +33,17 @@ for (const [code, expected] of [
     ['[3] ~ [head]', '3'],
     ['f 0 = 9; f 1 = 8; 1 ~ [f, _ -> 0]', '8'],
     ['func (f : Int -> Int) = { f 123 } : Int; func (*2)', '246'],
-    ['(identity : Int -> Int) <- return (x -> x)\nTransform = typeOf identity\nfunc (Transform f) = { f 123 } : Int\nfunc (*2)', '246'],
+    ['(identity : Int -> Int) <- return (x -> x)\nTransform = typeOf identity\nfunc (f : Transform) = { f 123 } : Int\nfunc (*2)', '246'],
     ['func (f : Int -> Int) = 42; func (x -> missing)', '42'],
     ['func (f : Int -> Int) = f 2.0; func (*2)', '4'],
     ['func (f : Int -> Int -> Int) = f 2 3; func (x, y -> x + y)', '5'],
     ['1 ~ [(f : Int -> Int) -> f 0, x -> x]', '1'],
-    // An alternative's parameter is one pattern, as everywhere: t x binds the type.
-    ['1 ~ [t x -> [t,x]]', '[Int,1]'],
-    ['(t x -> t) "a"', 'String'],
+    // An alternative's parameter is one pattern, as everywhere: (x : t) binds
+    // the type, and t x takes a type value apart.
+    ['1 ~ [(x : t) -> [t,x]]', '[Int,1]'],
+    ['((_ : t) -> t) "a"', 'String'],
+    ['List Int ~ [t x -> [t,x]]', '[List,Int]'],
+    ['5 ~ [t x -> 1, _ -> 2]', '2'],
 ]) Deno.test(`pattern functions: ${code}`, () => {
     const actual = result(code);
     if (actual !== expected) throw new Error(`Expected ${expected}, got ${actual}`);

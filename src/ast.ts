@@ -477,10 +477,10 @@ export function headError(name: string): APNError {
 // data: the constructor's own tag (NewBox = Box matches Box terms); type: a
 // type value (a list or record of types too), which (x : t) then takes.
 export type HeadKind = { data: string } | "free" | "type" | "other";
-// Data (sin x = _) matches its terms; a name bound to nothing is the typed run
-// it was written as ((t1 1 t2): a type taken apart; (t x) the old spelling of
-// (x : t), an error); bound to anything else it stays a head, which no value
-// matches (an index where the definition assigns an item: xs (pos 0) = 9).
+// Data (sin x = _) matches its terms; a name bound to nothing takes a type
+// apart ((t x) given List Int, (t1 1 t2) given Vect 1 Int); bound to anything
+// else it stays a head, which no value matches (an index where the definition
+// assigns an item: xs (pos 0) = 9).
 export function resolveHeads(node: unknown, kind: (name: string) => HeadKind): void {
     walkObjects(node, undefined, n => resolveHead(n, kind));
 }
@@ -508,7 +508,6 @@ function resolveHead(n: Record<string, unknown>, kind: (name: string) => HeadKin
     const piece = (q: Pattern): Expr | undefined => q.p === "var" ? { t: "var", name: q.name } : q.p === "int" ? { t: "int", v: q.v }
         : q.p === "float" ? { t: "float", v: q.v } : q.p === "string" ? { t: "string", v: q.v } : q.p === "char" ? { t: "char", v: q.v } : undefined;
     const value = args[args.length - 1], pieces = args.slice(0, -1).map(piece);
-    if (args.length === 1 && value.p === "var") throw new APNError("parse", "a typed pattern writes its type after the value", { hint: `write (${value.name} : ${tag})` });
     if (value?.p !== "var" || !pieces.every(Boolean)) throw new APNError("parse", `${tag} in a pattern is not data`, { hint: `declare it: ${tag} x = _` });
     const type = (pieces as Expr[]).reduce<Expr>((f, a) => ({ t: "app", f, a }), { t: "var", name: tag });
     for (const key of Object.keys(n)) delete n[key];
