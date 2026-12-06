@@ -97,7 +97,6 @@ export const SHOWS = new Set(["print", "emit", "toString"]);
 export const TAKES_UNDECIDED = new Set([...SHOWS, "debug", "format", "typeOf", "isType", "intrinsics.seq", "Dynamic"]);
 // Natives that read their argument as code (debug [print "hi"]); a function
 // handing a parameter to one reads it too (toAST, Lambda: see readsCode).
-export const READS_CODE = new Set(["debug", "intrinsics.written", "intrinsics.syntax", "intrinsics.lambda"]);
 // Natives the checker evaluates on values it knows that demand their
 // arguments first.
 const EVALUATED_STRICT = [

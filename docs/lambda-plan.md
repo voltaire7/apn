@@ -60,8 +60,8 @@ rules left to merge (each needs the user's yes) and step 5.
   gone (each gave back the whole value, so took nothing apart). Along the way:
   functions compare by clauses whatever their storage (a definition against a
   lambda), a clause of several parameters compares as the curried one, and a
-  call that reads code (`READS_CODE`, now with `Lambda`) reads all its
-  arguments as code. A function ascribed a type it already has is itself when
+  call that reads code reads all its arguments as code (see `readsCode`
+  below). A function ascribed a type it already has is itself when
   its result type is not tied to its input (`conform`).
 - `docs/lambda.md` translates the syntax to lambdas, combinators included, and
   names what the host supplies; `tests/lambda-test.ts` runs each translation
@@ -203,11 +203,13 @@ Decided on the user's "just do the rest" (say so if any is wrong):
   takes `a -> a` and not `a -> b`.
 - **The checker quirk** `[Lambda [x] [x] == x -> x]` was already gone; it is
   tested.
-- **`READS_CODE`** now lists natives only (`debug`, `intrinsics.written`,
-  `intrinsics.syntax`, `intrinsics.lambda`); a function reads an argument as
-  code when it hands that parameter to a call that does, or is a name for
-  one (the checker's `readsCode`), so `toAST`, `toLambda`,
-  `Lambda` and a program's own wrappers follow from their definitions.
+- **Code is a parameter's type**: the readers' parameters (`debug`,
+  `intrinsics.written`, `intrinsics.syntax`, `intrinsics.lambda`) take code,
+  a `Dynamic` marked as read as written, and a call whose function takes it
+  reads its arguments as code (the checker's `readsCode`). A name for a
+  reader (`toAST = intrinsics.syntax`, `Lambda`) has its type, and a
+  definition handing a parameter to one (`toLambda`, a program's own wrapper)
+  reads code too; no list of callees remains.
 - **Builtins** (built): a native the prelude defines (`MODELED`) is that
   definition for `==`, `<=`, `&`, `|` and `Lambda` (`definitionOf`); one with
   no APN definition still matches no `Lambda`.
