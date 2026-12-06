@@ -311,6 +311,64 @@ each handle every surface form. The checker then is "the program over the
 program", and could in time be written in APN over code as data. The written
 design is [one core](one-core.md); nothing is built until the user agrees.
 
+### 5b. Decided: rules all the way down (uniform laziness, free symbols)
+
+Decided with the user; not built. It replaces the bracket rule for code, the
+code type (item 5, `codeType`/`readsCode`/`takesCode` in the checker) and,
+built as one engine, the checker's own evaluator (see one-core.md, Obstacles).
+
+- **One foundation: rules.** A program is a term; every definition is a rule
+  (left side a pattern, right side a term); running is rewriting the
+  outermost part, only when something needs its value (laziness). A lambda is
+  an anonymous rule. `K x y = x` and `S f g x = f x (g x)` are two rules in the
+  prelude: they show functions need nothing more, they are not a separate
+  layer. Compiling lambdas to S/K stays an implementation (the tree runner).
+- **Two kinds of names.** A rule's pattern variables are filled in when it
+  applies (a parameter is gone after the call). Every other name is a symbol:
+  it has rules (a definition) or none.
+- **A symbol with no rules is inert data**, as in Mathematica (the user's
+  choice): `x + 1` with no rule for `x` is a finished term, `print [x + 1]`
+  prints `[x + 1]`. Constructors are the same thing (`Box 1`). A misspelled
+  name is the checker's and the linter's to report, not a run error.
+- **Sequences of items** (lists, blocks, records, the top level) are one
+  notion: a binding item adds a rule for the items after it, replacing that
+  symbol in their own terms (not inside other rules' right sides):
+  `y = 5` then `do ([y = 1] ++ [y + 1])` is 2; `code = [x = 1] ++ [x + 1]`,
+  `code 0 = (x = 10)`, `do code` is 11; `f z = y + z`, `do [y = 1, f 0]` is 5.
+  Changed from today: `f n = [n + 1]`, `do ([n = 7] ++ f 2)` is 3 (today 8:
+  the joined binding reached the parameter).
+- **`[]` is exactly `Cons`/`Nil`**: `x + 1 :: []` is `[x + 1]` in every way
+  (today only bracket items keep their terms). No quote, no splice, no code
+  type: `debug`, `do` and `toAST` take any value.
+- **`debug` shows terms, `print` values** (`print` is `debug` after `reduce`).
+  `debug` evaluates a value's shape (constructors, and fields not declared as
+  a bare type parameter) and shows its contents (fields declared as a type
+  parameter or untyped) as the terms that make them: `debug [1 + 1]` and
+  `debug (1 + 1 :: [])` are `[1 + 1]`, `debug (Box (1 + 1))` is
+  `Box (1 + 1)`, `debug (1 + 1)` is `2`, `debug (f 2)` with `f n = [n + 1]` is
+  `[2 + 1]`. Showing how library functions built a term
+  (`debug (take 3 [1..])` as `[1, 1 + 1, 1 + 1 + 1]`) is correct: that is
+  what `debug` is for; `print` shows it clean. Sharing must not show: `debug`
+  shows the original term, whatever has been evaluated.
+- **Accepted**: symbols are part of code, so `[y + 1]` and `[5 + 1]` are equal
+  values (`==`, `print`) but different code (joined after `[y = 1]`: 2 and
+  6), as in Lisp and Mathematica. `toAST`, like `debug`, reads terms.
+- **One engine for the run and the checker**: an unknown (a parameter while
+  checking) is a free symbol, so the checker rewrites as far as the rules go
+  and stops where the unknowns are, replacing its own evaluator over `Known`.
+  Natives are rules computed in the host, giving what their APN rule gives.
+  Actions stay terms that the top-level runner carries out.
+- **Kept outside the model, by earlier decisions**: typed patterns convert
+  (`(x : Float)` takes `1`), clauses are ranked by the value given, and the
+  gradual type system is a layer over the rules.
+
+Order: build it as the core of the Rust interpreter (step 6), a small
+rewriting engine (match, replace, strategy, native rules, action runner),
+with the TypeScript interpreter as the reference until the Rust one passes a
+language-neutral corpus extracted from the tests (`.apn` programs and their
+expected output). Settle memory first (cycles such as `x = 1 :: x` need an
+arena or a tracing collector).
+
 ### 6. Last: convert the interpreter to Rust
 
 Asked for by the user, once everything above is done. Port the run (and the
