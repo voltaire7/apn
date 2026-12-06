@@ -381,12 +381,28 @@ built as one engine, the checker's own evaluator (see one-core.md, Obstacles).
   of `Int`, so `take 2` only tests membership. Re-run the measurement under
   the new model and bring the user the result.
 
-Order: build it as the core of the Rust interpreter (step 6), a small
-rewriting engine (match, replace, strategy, native rules, action runner),
-with the TypeScript interpreter as the reference until the Rust one passes a
-language-neutral corpus extracted from the tests (`.apn` programs and their
-expected output). Settle memory first (cycles such as `x = 1 :: x` need an
-arena or a tracing collector).
+Order (decided): what programs mean changes first, in the TypeScript
+interpreter, so the corpus the Rust one must pass already specifies the final
+language; how the interpreter is built changes during the Rust rewrite.
+
+1. Before, in TypeScript, each a commit with the whole workflow green:
+   1. Re-measure typed patterns that only test (the open point above) and
+      bring the user the result; it decides whether the Rust engine's
+      matching is pure or converts.
+   2. The changes in meaning: inert free symbols (the largest: the checker
+      reports undeclared names statically instead of the run rejecting
+      them); `x + 1 :: []` is `[x + 1]` (every lazy field keeps its term);
+      parameters are not reached by joined bindings (`do ([n = 7] ++ f 2)` is
+      3); `debug` by shape and contents; the code type removed.
+   3. Extract the language-neutral corpus (`.apn` programs and their expected
+      output) from the tests.
+2. During the Rust rewrite (step 6), building only, no change in meaning: the
+   rewriting engine (match, replace, outermost strategy, native rules); one
+   engine for the run and the checker (unknowns as free symbols); types as
+   predicates run through it, with inference on top; actions as inert data
+   and the runner loop; memory first (cycles such as `x = 1 :: x` need an
+   arena or a tracing collector). The TypeScript interpreter stays the
+   reference until the Rust one passes the corpus.
 
 ### 6. Last: convert the interpreter to Rust
 
