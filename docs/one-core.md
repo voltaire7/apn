@@ -210,6 +210,16 @@ adds more than it deletes is wrong and is reconsidered.
   the core (step 6).
 - **Error messages** name surface forms; the side table must reach every
   error site, or messages regress.
+- **The checker's evaluator** (about 1,600 lines of `src/type-checker.ts`,
+  over its own `Known` values) is a second evaluator beside the run: it
+  computes what a type needs from partly known values (a list of known
+  length and unknown items, a cell read in statement order, a range, a cut
+  budget), which the run's values cannot hold. Its natives encode that
+  knowledge: evaluating the modeled ones (`head`, `take`, `filter`, ...)
+  through their prelude definitions instead failed 39 tests (strings,
+  ranges, cells, million-element lists past the budget) and made the suite
+  half again as slow. Merging the two means a run that evaluates partly known
+  values within a budget and without effects; not started.
 - **Speed**: the run's per-form shortcuts (written lists kept native,
   strings, ranges) must survive as representations; each step is timed on
   the test suite.
