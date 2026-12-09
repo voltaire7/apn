@@ -607,7 +607,7 @@ print [do ([y = 1] ++ [y + 1]), do ([n = 7] ++ f 2), do (g 2), do code]`, ["[2,3
 // Code is passed on as any value is: a name it leaves open is an error only
 // where its value is needed.
 example("open code needs a value only where one is used", `
-print [length [x + 1], length (toAST [_])]`, ["[1,2]"]);
+print [length [x + 1], length (toAST [_])]`, ["[1,1]"]);
 // [] is Cons and Nil: an item made with :: is code as a literal's is.
 example("an item made with :: is code, as a literal's", `
 code = x + 1 :: []

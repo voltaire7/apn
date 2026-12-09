@@ -1,9 +1,9 @@
 import { Interpreter } from "../src/interp.ts";
 import { parse } from "../src/parser.ts";
 
-// toAST gives code, a list's items as written, as lists; lib/std/syntax.apn's
-// fromAST gives its source back, and eval evaluates it at the program's top
-// level.
+// toAST gives code, a list's items as written, as terms (literals, lists, Sym
+// names and App applications); lib/std/syntax.apn's fromAST gives a term's
+// source back, and eval evaluates it at the program's top level.
 function session(): Interpreter {
     const i = new Interpreter();
     i.enableChecking();
@@ -19,26 +19,26 @@ function applied(f: string, source: string): string {
 }
 
 for (const [source, expected] of [
-    ["[f x + 1]", '["[]", ["+", ["f","x"], 1]]'],
-    ['[f "x"]', '["[]", ["f","\\"x\\""]]'],
-    ["[f x y]", '["[]", ["f","x","y"]]'],
-    ["[_]", '["[]","_"]'],
-    ["[-x]", '["[]", ["negate","x"]]'],
-    ["[x = 1, x + 1]", '["[]", ["=", "x", 1], ["+", "x", 1]]'],
-    ["[f n = n * 2]", '["[]", ["=", ["f","n"], ["*", "n", 2]]]'],
-    ["[Some v = Some 1]", '["[]", ["=", ["Some","v"], ["Some", 1]]]'],
-    ["[(x, y -> x)]", '["[]", ["->", ["x","y"], "x"]]'],
-    ["[[1..]]", '["[]", ["..", 1, []]]'],
-    ["[r.x]", '["[]", [".","r","x"]]'],
-    ["[[x = 1]]", '["[]", ["[:]", ["x", 1]]]'],
-    ["[(+)]", '["[]","+"]'],
-    ["[(+ 1)]", '["[]", ["()", "+", 1]]'],
-    ["[(2 +)]", '["[]", ["+", 2]]'],
-    ["[1 + missing]", '["[]", ["+", 1, "missing"]]'],
-    // An ascription, and a typed pattern, is [":", value, type]: no application.
-    ["[(x : Int)]", '["[]", [":","x","Int"]]'],
-    ["[f (Some (n : Int)) = n]", '["[]", ["=", ["f", ["Some", [":","n","Int"]]], "n"]]'],
-    ["[((x -> x) : Int -> Int) 1]", '["[]", [[":", ["->", ["x"], "x"], ["->", ["Int"], "Int"]], 1]]'],
+    ["[f x + 1]", '[App (App (Sym "+") (App (Sym "f") (Sym "x"))) 1]'],
+    ['[f "x"]', '[App (Sym "f") "x"]'],
+    ["[f x y]", '[App (App (Sym "f") (Sym "x")) (Sym "y")]'],
+    ["[_]", '[Sym "_"]'],
+    ["[-x]", '[App (Sym "negate") (Sym "x")]'],
+    ["[x = 1, x + 1]", '[App (App (Sym "=") (Sym "x")) 1, App (App (Sym "+") (Sym "x")) 1]'],
+    ["[f n = n * 2]", '[App (App (Sym "=") (App (Sym "f") (Sym "n"))) (App (App (Sym "*") (Sym "n")) 2)]'],
+    ["[Some v = Some 1]", '[App (App (Sym "=") (App (Sym "Some") (Sym "v"))) (App (Sym "Some") 1)]'],
+    ["[(x, y -> x)]", '[App (App (Sym "->") [Sym "x", Sym "y"]) (Sym "x")]'],
+    ["[[1..]]", '[App (App (Sym "..") 1) []]'],
+    ["[r.x]", '[App (App (Sym ".") (Sym "r")) (Sym "x")]'],
+    ["[[x = 1]]", '[[App (App (Sym "=") (Sym "x")) 1]]'],
+    ["[(+)]", '[Sym "+"]'],
+    ["[(+ 1)]", '[App (App (Sym "()") (Sym "+")) 1]'],
+    ["[(2 +)]", '[App (Sym "+") 2]'],
+    ["[1 + missing]", '[App (App (Sym "+") 1) (Sym "missing")]'],
+    // An ascription, and a typed pattern, is : given the value and the type.
+    ["[(x : Int)]", '[App (App (Sym ":") (Sym "x")) (Sym "Int")]'],
+    ["[f (Some (n : Int)) = n]", '[App (App (Sym "=") (App (Sym "f") (App (Sym "Some") (App (App (Sym ":") (Sym "n")) (Sym "Int"))))) (Sym "n")]'],
+    ["[((x -> x) : Int -> Int) 1]", '[App (App (App (Sym ":") (App (App (Sym "->") [Sym "x"]) (Sym "x"))) (App (App (Sym "->") [Sym "Int"]) (Sym "Int"))) 1]'],
 ] as const) Deno.test(`toAST: ${source}`, () => {
     const actual = shown(session(), `std <- import "std"; [..] = std.option\ntoAST ${source}`);
     if (actual !== expected) throw new Error(`${actual} != ${expected}`);
@@ -57,27 +57,27 @@ for (const source of [
     "(- 2)", "(10 -)", "xs >>= x -> f x", "xs >>= (x -> f x) >>= g", "(x -> x) 1", "f (x -> x) y",
     "run (x -> x)", "withFile path (file -> file.read)", 'withFile "notes" $ file -> file.read',
     "bracket 1 (_ -> []) (x -> y -> x)", "[(x, y -> x)]", "[x -> x]", "foo Bar (x -> x)",
-    "a && (b || c)", "a == (b == c)", "-(a + b)", "f \\ g \\ h", "(f \\ g) \\ h", "1 + (x -> x)",
+    "a && (b || c)", "a == (b == c)", "-(a + b)", "f \\ g \\ h", "(f \\ g) \\ h", "(x -> x) + 1",
     "(x : Int)", "f (Some (n : Int)) = n", "(m : HashMap _ _)", "((x -> x) : Int -> Int) 1",
     '["a", 1]', "[[1], 2]", '[["a", [1,2]]]', '["a","b"]', "[x,1]",
 ]) Deno.test(`fromAST round trip: ${source}`, () => {
     const i = session(), text = JSON.stringify(source);
-    const written = shown(i, `fromAST (intrinsics.syntax ${text})`, true);
+    const written = shown(i, `std.text.joinWith "\\n" (map fromAST (toAST (parse ${text})))`, true);
     parse(written);
-    const again = shown(i, `intrinsics.syntax ${JSON.stringify(written)}`), original = shown(i, `intrinsics.syntax ${text}`);
+    const again = shown(i, `toAST (parse ${JSON.stringify(written)})`), original = shown(i, `toAST (parse ${text})`);
     if (again !== original) throw new Error(`${written}: ${again} != ${original}`);
 });
 
 for (const [source, expected] of [
     ["eval (toAST [1 + 2 * 3])", "[7]"],
     ["eval (toAST [(1.0 : Int), ((x -> x + 1) : Int -> Int) 41])", "[1,42]"],
-    ['eval ["+", 1, 2]', "3"],
-    ['double e = ["*", e, 2]\neval (double (toAST [3 + 1]))', "[8]"],
+    ['eval (App (App (Sym "+") 1) 2)', "3"],
+    ['double e = App (App (Sym "*") e) 2\neval (double (head (toAST [3 + 1])))', "8"],
     ["square n = n * n\neval (toAST [square 7])", "[49]"],
     ["eval (toAST [x = 1, x + 1])", '[["x", 1], 2]'],
     ["y = eval (toAST [x = 1])\nx = 5\n[y,x]", "[[x = 1], 5]"],
     ["action = eval (toAST [print 1])\n2", "2"],
-    ['eval "head" [4,5]', "4"],
+    ['eval (Sym "head") [4,5]', "4"],
 ] as const) Deno.test(`eval: ${JSON.stringify(source)}`, () => {
     const actual = shown(session(), source);
     if (actual !== expected) throw new Error(`${actual} != ${expected}`);
@@ -90,7 +90,7 @@ Deno.test("eval runs at the top level, not in the caller's scope", () => {
 });
 
 Deno.test("toAST does not evaluate its code", () => {
-    if (shown(session(), "toAST [undefinedName 1]") !== '["[]", ["undefinedName", 1]]') throw new Error("evaluated");
+    if (shown(session(), "toAST [undefinedName 1]") !== '[App (Sym "undefinedName") 1]') throw new Error("evaluated");
 });
 
 // toLambda desugars code to lambdas and application, as code: debug shows

@@ -1,5 +1,6 @@
 std <- import "std"
 [..] = std.[text,sequence,function,option]
+forms = std.syntax
 [..] <- (load "meta/parser" : Dynamic)
 [..] <- (load "meta/primitives" : Dynamic)
 # The evaluator's source is read as code (the evaluator reads it too: see
@@ -8,16 +9,17 @@ std <- import "std"
 [
     metaPrimitives = metaPrimitives
 
-    # The reader's output is toAST's lists; their shape is not statically typed.
-    metaParse source = mpParse source : Dynamic
+    # The reader reads source into its working form (as the syntax tools'), and
+    # gives it as toAST's terms; their shape is not statically typed.
+    metaParse source = forms.termForm (mpParse source) : Dynamic
 
     # Parse once, then evaluate syntax in our own environment and closure machinery.
     metaEval source = {
         [program] = [mpParse source]
-        seq (mpForce program) (metaEvalSyntax program)
+        seq (mpForce program) (meEval metaPrimitives program)
     } : Dynamic
-    # Syntax data, from the reader or from toAST, as the evaluator runs it.
-    metaEvalSyntax syntax = meEval metaPrimitives syntax : Dynamic
+    # A term, from the reader or from toAST, as the evaluator runs it.
+    metaEvalSyntax term = meEval metaPrimitives (forms.listForm term) : Dynamic
 
     # Evaluate the evaluator's source, then ask that interpreted evaluator to run
     # the user's parsed program. Neither layer calls the host parser/evaluator.

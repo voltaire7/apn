@@ -586,7 +586,8 @@ Using an open list's values (`print [x + 1]`) is an error naming the unbound
 name where it is written, also after code the check cannot follow (a list a
 function made, as `take` does): what such code binds is known only when it
 runs, so it is marked `Dynamic` there.
-`toAST` gives code as lists and `toLambda` desugars it, as code (see
+`toAST` gives code as terms (`Sym` names and `App` applications) and
+`toLambda` desugars it, as code (see
 [code as data](standard-library.md#code-as-data--syntax)).
 
 ### Sugar

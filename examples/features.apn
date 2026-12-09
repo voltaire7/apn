@@ -348,7 +348,7 @@ print code                               # => [["x", 1], 2]
 code 0 = (x = 10)
 debug code                               # => [x = 10, x + 1]
 print code                               # => [["x", 10], 11]
-print (toAST [f x + 1])                  # => ["[]", ["+", ["f","x"], 1]]
+print (toAST [f x + 1])                  # => [App (App (Sym "+") (App (Sym "f") (Sym "x"))) 1]
 debug (toLambda [x = 1, x + 1])          # => [(x -> x + 1) 1]
 
 # ---------------------------------------------------------

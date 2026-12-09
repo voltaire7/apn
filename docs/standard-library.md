@@ -240,39 +240,46 @@ Run `apn examples/standard-library.apn` for a complete example.
 ## Code as data — `syntax`
 
 ```apn
-toAST [f x + 1]                        # ["[]", ["+", ["f","x"], 1]]   (prelude)
+toAST [f x + 1]       # [App (App (Sym "+") (App (Sym "f") (Sym "x"))) 1]   (prelude)
 std <- import "std"
 [..] = std.syntax
 fromAST (toAST [n -> n * 2 + 1])       # "[n -> n * 2 + 1]"
-doubled e = ["*", e, 2]
-eval (doubled ["sqrt", 16])             # 8
+doubled e = App (App (Sym "*") e) 2
+eval (doubled (App (Sym "sqrt") 16))    # 8
 ```
 
-`toAST code` gives [code](semantics.md#code), a list's items as written,
-unevaluated, as lists (a `Dynamic` value), the list itself a `["[]",...]`
-node, so `toAST [e] 1` is `e`'s:
+`toAST code` gives [code](semantics.md#code) as data: the list of its items'
+terms, each as written, unevaluated (`Dynamic` values), so `toAST [e] 0` is
+`e`'s and list functions edit code (`toAST [x = 1] ++ toAST [x + 1]`). A term
+is a leaf or an application, built from two constructors the prelude
+declares, as every value of S and K is:
 
-- a leaf is a number, a Bool, a name (`"x"`, `"+"`, `"Some"`) or a literal's
-  source text, quotes included (`"\"hi\""`, `"'c'"`), so `f x` is
-  `["f","x"]` and `f "x"` is `["f","\"x\""]`;
-- an application is a list, function first: `f x y` is `["f","x","y"]` and
-  `a + b` is `["+","a","b"]`; `(2 +)` is `["+",2]`, `(+)` is `"+"`, and
-  negation is a call (`-x` is `["negate","x"]`, `!b` is `["not","b"]`);
-- other syntax is a list headed by a token no name can be: `["[]",...]` a
-  list, `["[:]",[key,value]...]` a record, `["->",[params],body]` a lambda
-  (a guard makes the body `["|",guard,body]`), `["?:",c,a,b]`, `[".",r,key]`
-  (or a selection: `[".",r,["[]","x","y"]]`), `["{}",...]` a block,
-  `["..",low,high]` (`[]` for no end; a step adds the second element),
-  `["=",left,right]`, `["<-",left,right]`, `["()","+",x]` the section
-  `(+ x)`, `[":",x,type]` the ascription `(x : type)`, and `["import",...]`;
-- a pattern is written as the expression it is (`Some x` is `["Some","x"]`,
-  the typed pattern `(n : Int)` is `[":","n","Int"]`), and every binding is an
-  `"="` node: `f n = ...` is `["=",["f","n"],...]`.
+- a literal is itself (`1`, `"hi"`, `'c'`, `True`), and a list literal is the
+  list of its items' terms (`[1, x]` is `[1, Sym "x"]`);
+- a name is `Sym "x"` (`Sym "+"`, `Sym "Some"`), so a name and a string differ;
+- an application is `App f a`, one argument at a time: `f x y` is
+  `App (App (Sym "f") (Sym "x")) (Sym "y")`, `a + b` is
+  `App (App (Sym "+") (Sym "a")) (Sym "b")`, `(2 +)` is `App (Sym "+") 2`,
+  `(+)` is `Sym "+"`, and negation is a call (`-x` is
+  `App (Sym "negate") (Sym "x")`);
+- other syntax is its name applied to its parts, as an operator is: `x -> e`
+  is `->` given the list of parameters and `e` (a guard makes the body `|`
+  given the guard and the body), `c ? a : b` is `?:` given three parts,
+  `r.x` is `.` given `r` and `x` (a selection's names as a list), a block is
+  `{}` given the list of its statements, `[a..b]` is `..` given `a` and `b`
+  (`[]` for no end; a step adds a part), `x = e` and `x <- e` are `=` and `<-`
+  given both sides, the section `(+ x)` is `()` given `+` and `x`, and
+  `(x : T)` is `:` given `x` and `T`; a record is the list of its `=` items;
+- a pattern is written as the expression it is (`Some x` is
+  `App (Sym "Some") (Sym "x")`), and every binding is an `=`: `f n = ...` is
+  `=` given `App (Sym "f") (Sym "n")` and the body.
 
-Building code is building a list. `fromAST` writes such data as source,
-with parentheses only where the parser needs them (so it passes the
-[parentheses rule](semantics.md)), which reads back as the same data:
-`fromAST ["->",["a"],["+","a",1]]` is `a -> a + 1`. `eval` runs it as written
+`toAST (parse source)` gives source text's statements as terms. Building code
+is building terms. `fromAST` writes a term as source, with parentheses only
+where the parser needs them (so it passes the
+[parentheses rule](semantics.md)), which reads back as the same term:
+`fromAST (App (App (Sym "->") [Sym "a"]) (App (App (Sym "+") (Sym "a")) 1))`
+is `a -> a + 1`. `eval` runs it as written
 source runs, at the program's top level (as
 Lisp's `eval` uses the global environment): its bindings stay inside it, an
 action it makes is returned, not run, and its result is `Dynamic`.
@@ -342,8 +349,8 @@ and reads the other qualified (`std.parser.string`).
 ## Metacircular evaluator — `meta`
 
 `metaEval source` runs the supported APN core through an APN-written reader and
-evaluator. `metaParse source` returns the reader's output, in `toAST`'s lists,
-as `Dynamic` data, and `metaEvalSyntax` runs such data, `toAST`'s included. `metaSelfEval evaluatorSource source` adds another evaluation layer:
+evaluator. `metaParse source` returns the reader's output as `toAST`'s terms
+(`Dynamic` data), and `metaEvalSyntax` runs a term, `toAST`'s included. `metaSelfEval evaluatorSource source` adds another evaluation layer:
 it evaluates the evaluator's source, then runs the program with that evaluator.
 See [the proof, supported subset and primitive boundary](metacircular-evaluator.md).
 

@@ -38,7 +38,7 @@ Deno.test("placeholder expressions are silent until demanded", () => {
 for (const [source, expected] of [
     ["foo = []\nfoo", "[]"],
     ["foo =\n    42\nfoo", "42"],
-    ["toAST [_]", '["[]","_"]'],
+    ["toAST [_]", '[Sym "_"]'],
     ["head [1,_]", "1"],
     ["1 ~ [_ -> 7]", "7"],
     ["f _ = 7\nf missing", "7"],

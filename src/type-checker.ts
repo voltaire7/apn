@@ -9147,7 +9147,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     native("intrinsics.runs", [variable()], bool);
     native("intrinsics.yields", [variable()], list(variable()));
     native("intrinsics.bound", [variable(), variable()], list(variable()));
-    native("intrinsics.syntax", [variable()], explicitDynamic);
+    native("intrinsics.syntax", [variable()], list(explicitDynamic));
     // A range's bounds ([] none); [1..] and the like are typed where written.
     { const n = variable(); native("intrinsics.range", [n, variable(), variable()], list(n)); }
     native("exit", [int], io(empty));

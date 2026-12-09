@@ -124,7 +124,7 @@ for (const [source, expected] of [
     ["[Lambda [x] [x] == x -> x]", "[True]"],
     ["($) ~ [Lambda [f,x] _ -> 2, _ -> 0]", "2"],
     ["[($) == (f, x -> f x), ($) == (\\)]", "[True,False]"],
-    ["mine code = toAST code\nmine [q + 1]", '["[]", ["+", "q", 1]]'],
+    ["mine code = toAST code\nmine [q + 1]", '[App (App (Sym "+") (Sym "q")) 1]'],
     ["f n = [n | (n > 0)]\nlength (f 1)", "1"],
 ] as const) {
     Deno.test(`code as code: ${source.replaceAll("\n", "; ")}`, () => {

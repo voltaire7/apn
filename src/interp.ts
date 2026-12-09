@@ -1218,124 +1218,129 @@ export class Interpreter {
     }
 
 
-    // An expression as data, as written: a leaf is a number, a Bool, a name or
-    // a literal's source text ("x", "\"x\"", "'c'"); anything else is a list,
-    // an application function first (["f","x"], ["+",1,2]), or headed by a
-    // token no name can be: ["[]",...] a list, ["[:]",[key,value]...] a record,
-    // ["->",[params],body], ["?:",c,a,b], [".",r,key], ["{}",...] a block,
-    // ["..",low,high,next], ["=",left,right], ["<-",left,right], ["()","+",x]
-    // the section (+ x). A pattern is written as an expression.
-    sexprOf(e: Expr): Value {
-        const of = (x: Expr) => this.sexprOf(x);
-        const node = (...items: Value[]) => mkList(items);
-        const text = (t: string) => mkStr(t);
-        const pattern = (p: Pattern) => this.patternNode(p);
+    // An expression as data, as written (toAST): a term is a literal (itself:
+    // 1, "x", 'c', True), a list literal's list of its items' terms, a name
+    // (Sym "x"), or an application (App f a, curried). Syntax is applied as
+    // its name is: x + 1 is App (App (Sym "+") (Sym "x")) 1, x -> e is
+    // ->, [params] and e, c ? a : b is ?:, c, a and b, (x : T) is :, x and T,
+    // v.x is ., v and x, a block {} given its statements, x = e is =, x and e,
+    // the section (+ x) is () given + and x. A pattern is written as an
+    // expression.
+    termOf(e: Expr): Value {
+        const of = (x: Expr) => this.termOf(x);
+        const pattern = (p: Pattern) => this.patternTerm(p);
+        const name = (t: string) => this.sym(t), node = (head: string, ...args: Value[]) => this.appliedTerm(name(head), args);
         const range = (low: Value, high: Value | undefined, next: Value | undefined) =>
-            node(text(".."), low, high ?? mkList([]), ...next ? [next] : []);
+            node("..", low, high ?? mkList([]), ...next ? [next] : []);
         switch (e.t) {
             case "numeric": return e.v;
             case "int": return mkInt(e.v);
             case "float": return { kind: "float", v: e.v };
             case "bool": return mkBool(e.v);
-            case "string": return text(stringLiteral(e.v));
-            case "char": return text(charLiteral(e.v));
-            case "placeholder": return text("_");
-            case "var": return text(e.name);
+            case "string": return mkStr(e.v);
+            case "char": return { kind: "char", v: e.v };
+            case "placeholder": return name("_");
+            case "var": return name(e.name);
             case "binop": {
                 if (e.reassociate) return of(this.regrouped(e));
-                return node(text(e.op), of(e.l), of(e.r));
+                return node(e.op, of(e.l), of(e.r));
             }
-            case "pipe": return node(text("$"), of(e.f), of(e.x));
-            case "unop": return node(text(e.op === "neg" ? "negate" : "not"), of(e.e));
+            case "pipe": return node("$", of(e.f), of(e.x));
+            case "unop": return node(e.op === "neg" ? "negate" : "not", of(e.e));
             case "app": {
-                // (x : T) is [":", x, T]: no application, as a type takes no value.
-                if (e.ascribed) return node(text(":"), of(e.a), of(ascribedType(e.f)));
-                // f x y is ["f","x","y"]: one list for the whole spine.
-                const args: Expr[] = [];
-                let head: Expr = e;
-                while (head.t === "app" && !head.ascribed) { args.unshift(head.a); head = head.f; }
-                return node(of(head), ...args.map(of));
+                // (x : T) is : given x and T: no application, as a type takes no value.
+                if (e.ascribed) return node(":", of(e.a), of(ascribedType(e.f)));
+                return this.appliedTerm(of(e.f), [of(e.a)]);
             }
             case "lambda": {
                 // An operator section, as written: (2 +) the operator given its
-                // left operand, (+ 2) a "()" node.
+                // left operand, (+ 2) () given the operator and 2.
                 const op = e.body.t === "binop" ? e.body.op : e.body.t === "pipe" ? "$" : undefined;
                 const [l, r] = e.body.t === "binop" ? [e.body.l, e.body.r] : e.body.t === "pipe" ? [e.body.f, e.body.x] : [];
                 const own = (x: Expr | undefined, param: string) => x?.t === "var" && x.name === param;
-                if (op && e.params.join() === "$S" && own(l, "$S")) return node(text("()"), text(op), of(r!));
-                if (op && e.params.join() === "$S" && own(r, "$S")) return node(text(op), of(l!));
-                return node(text("->"), mkList(e.params.map(text)), of(e.body));
+                if (op && e.params.join() === "$S" && own(l, "$S")) return node("()", name(op), of(r!));
+                if (op && e.params.join() === "$S" && own(r, "$S")) return node(op, of(l!));
+                return node("->", mkList(e.params.map(name)), of(e.body));
             }
             case "patternLambda": {
-                const body = e.guard ? node(text("|"), of(e.guard), of(e.body)) : of(e.body);
-                return node(text("->"), mkList(e.params.map(pattern)), body);
+                const body = e.guard ? node("|", of(e.guard), of(e.body)) : of(e.body);
+                return node("->", mkList(e.params.map(pattern)), body);
             }
-            case "ternary": return node(text("?:"), of(e.cond), of(e.then), of(e.els));
-            case "list": return node(text("[]"), ...e.v.map(of));
-            case "record": return node(text("[:]"), ...e.v.map(([k, x]) => node(text(keySource(k)), of(x))));
-            case "recordAccess": return node(text("."), of(e.rec), e.scoped && e.argument ? this.scoped(e.argument) : text(keySource(e.field)));
+            case "ternary": return node("?:", of(e.cond), of(e.then), of(e.els));
+            case "list": return mkList(e.v.map(of));
+            case "record": return mkList(e.v.map(([k, x]) => node("=", name(keySource(k)), of(x))));
+            case "recordAccess": return node(".", of(e.rec), e.scoped && e.argument ? this.scoped(e.argument) : name(keySource(e.field)));
             case "pluck":
-                if (e.values) return node(text("."), of(e.rec), of(e.values));
-                return node(text("."), of(e.rec), e.entries.every(x => typeof x === "string")
-                    ? node(text("[]"), ...(e.entries as string[]).map(text))
-                    : node(text("[:]"), ...(e.entries as [string, string][]).map(([k, v]) => node(text(keySource(k)), text(v)))));
+                if (e.values) return node(".", of(e.rec), of(e.values));
+                return node(".", of(e.rec), e.entries.every(x => typeof x === "string")
+                    ? mkList((e.entries as string[]).map(name))
+                    : mkList((e.entries as [string, string][]).map(([k, v]) => node("=", name(keySource(k)), name(v)))));
             case "range": return range(of(e.lo), e.hi ? of(e.hi) : undefined, e.second ? of(e.second) : undefined);
-            // a single-statement ( ) group is transparent: toAST (1 + 2) is ["+",1,2]
+            // a single-statement ( ) group is transparent: toAST [(1 + 2)] is [App (App (Sym "+") 1) 2]
             case "block":
                 if (e.stmts.length === 1 && e.style === "(") return of(e.stmts[0]);
-                return node(text("{}"), ...e.stmts.flatMap(st => st.t === "stmDef" ? this.clauseNodes(st) : [of(st)]));
+                return node("{}", mkList(e.stmts.flatMap(st => st.t === "stmDef" ? this.clauseTerms(st) : [of(st)])));
             case "stmDef": {
-                const binds = this.clauseNodes(e);
-                return binds.length === 1 ? binds[0] : node(text("{}"), ...binds);
+                const binds = this.clauseTerms(e);
+                return binds.length === 1 ? binds[0] : node("{}", mkList(binds));
             }
             case "typeDef": throw new APNError("runtime", "a type declaration has no form as code");
             case "patDef":
                 if (e.value.t === "setItem" || e.value.t === "setFields") return of(e.value);
-                return node(text(e.eager ? "<-" : "="), pattern(e.pattern), of(e.value));
-            case "setItem": return node(text("="), node(of(e.rec), of(e.index)), of(e.value));
+                return node(e.eager ? "<-" : "=", pattern(e.pattern), of(e.value));
+            case "setItem": return node("=", this.appliedTerm(of(e.rec), [of(e.index)]), of(e.value));
             case "setFields": {
-                const rec = (e.path ?? []).reduce((r, key) => node(text("."), r, text(keySource(key))), of(e.rec));
-                const target = e.entries.length === 1 && !e.aliases ? node(text("."), rec, text(keySource(e.entries[0])))
-                    : node(text("."), rec, node(text("[]"), ...e.entries.map(text)));
-                return node(text("="), target, of(e.value));
+                const rec = (e.path ?? []).reduce((r, key) => node(".", r, name(keySource(key))), of(e.rec));
+                const target = e.entries.length === 1 && !e.aliases ? node(".", rec, name(keySource(e.entries[0])))
+                    : node(".", rec, mkList(e.entries.map(name)));
+                return node("=", target, of(e.value));
             }
         }
+    }
+    // A name as code, and a term applied to arguments, one at a time (the
+    // prelude's Sym and App).
+    private sym(name: string): Value { return this.apply(this.preludeBindings.get("Sym")!, mkStr(name)); }
+    private appliedTerm(f: Value, args: Value[]): Value {
+        const app = this.preludeBindings.get("App")!;
+        return args.reduce((g, a) => this.apply(this.apply(app, g), a), f);
     }
     // What r.(e) and r.{ e } select: always a block, so a name stays a selection.
     private scoped(e: Expr): Value {
         const stmts = e.t === "block" ? e.stmts : [e];
-        return mkList([mkStr("{}"), ...stmts.map(st => this.sexprOf(st))]);
+        return this.appliedTerm(this.sym("{}"), [mkList(stmts.map(st => this.termOf(st)))]);
     }
-    // A definition's clauses, each ["=", [name, params...], body] (["=", name, body] without parameters).
-    private clauseNodes(d: Extract<Expr, { t: "stmDef" }>): Value[] {
-        return d.clauses.map(c => mkList([mkStr("="),
-            c.params.length ? mkList([mkStr(d.name), ...c.params.map(p => this.patternNode(p))]) : mkStr(d.name), this.sexprOf(c.body)]));
+    // A definition's clauses, each = given its left (the name applied to its
+    // parameters) and its body.
+    private clauseTerms(d: Extract<Expr, { t: "stmDef" }>): Value[] {
+        return d.clauses.map(c => this.appliedTerm(this.sym("="), [
+            this.appliedTerm(this.sym(d.name), c.params.map(p => this.patternTerm(p))), this.termOf(c.body)]));
     }
     // A pattern, as the expression it is written as.
-    private patternNode(p: Pattern): Value {
-        const node = (...items: Value[]) => mkList(items), text = mkStr, of = (q: Pattern) => this.patternNode(q);
+    private patternTerm(p: Pattern): Value {
+        const of = (q: Pattern) => this.patternTerm(q), name = (t: string) => this.sym(t);
+        const node = (head: string, ...args: Value[]) => this.appliedTerm(name(head), args);
         switch (p.p) {
-            case "var": return text(p.name);
-            case "wildcard": return text("_");
+            case "var": return name(p.name);
+            case "wildcard": return name("_");
             case "int": return mkInt(p.v);
             case "float": return { kind: "float", v: p.v };
-            case "string": return text(stringLiteral(p.v));
-            case "char": return text(charLiteral(p.v));
+            case "string": return mkStr(p.v);
+            case "char": return { kind: "char", v: p.v };
             case "bool": return mkBool(p.v);
-            case "list": return node(text("[]"), ...p.v.map(of));
-            case "cons": return node(text(p.op ?? "::"), of(p.head), of(p.tail));
-            // A typed pattern is [":", value, type], as the ascription it reads as.
+            case "list": return mkList(p.v.map(of));
+            case "cons": return node(p.op ?? "::", of(p.head), of(p.tail));
+            // A typed pattern is : given the value and the type, the ascription it reads as.
             case "constr": {
-                if (!p.typed) return p.args.length ? node(text(p.tag), ...p.args.map(of)) : text(p.tag);
+                if (!p.typed) return this.appliedTerm(name(p.tag), p.args.map(of));
                 const types = p.args.slice(0, -1);
-                return node(text(":"), of(p.args[p.args.length - 1]), types.length ? node(text(p.tag), ...types.map(of)) : text(p.tag));
+                return node(":", of(p.args[p.args.length - 1]), this.appliedTerm(name(p.tag), types.map(of)));
             }
-            case "typeBind": return node(text(":"), of(p.value), text(p.name));
-            case "schema": return node(text(":"), of(p.value), this.sexprOf(p.type));
-            case "as": return node(text("."), of(p.left), of(p.right));
-            case "recPat": return node(text("[:]"), ...p.v.map(([k, v]) => node(text(v), text(k === "_" ? k : keySource(k)))));
-            case "range": return node(text(".."), mkInt(p.lo), mkInt(p.hi));
-            case "guarded": return node(text("|"), of(p.value), this.sexprOf(p.guard));
+            case "typeBind": return node(":", of(p.value), name(p.name));
+            case "schema": return node(":", of(p.value), this.termOf(p.type));
+            case "as": return node(".", of(p.left), of(p.right));
+            case "recPat": return mkList(p.v.map(([k, v]) => node("=", name(v), name(k === "_" ? k : keySource(k)))));
+            case "range": return node("..", mkInt(p.lo), mkInt(p.hi));
+            case "guarded": return node("|", of(p.value), this.termOf(p.guard));
         }
     }
 
@@ -5908,16 +5913,11 @@ export class Interpreter {
         // (see lib/std/syntax.apn).
         if (name === "intrinsics.syntax") {
             const code = this.code(this.dataValue(argsIn[0]));
-            // Source text reads as the program's code does.
-            if (code.kind === "string") {
-                const stmts = this.readSource(code.v, "<syntax>");
-                return this.sexprOf(stmts.length === 1 ? stmts[0] : { t: "block", stmts, style: "{" });
-            }
             if (!this.isList(code)) throw new APNError("runtime", "toAST reads code, a list", { hint: "write toAST [x + 1]" });
-            return mkList([mkStr("[]"), ...this.items(code).map(item => {
+            return mkList(this.items(code).map(item => {
                 const written = this.written(item);
-                return this.sexprOf(written ? written.expr : this.readSource(this.writtenText(item), "<syntax>")[0]);
-            })]);
+                return this.termOf(written ? written.expr : this.readSource(this.writtenText(item), "<syntax>")[0]);
+            }));
         }
         if (name === "intrinsics.written") return mkStr(this.writtenText(argsIn[0]));
         // Whether a list's item is a binding (x = 1), unevaluated: code that

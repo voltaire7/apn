@@ -645,18 +645,18 @@ print edited                  # => [11,5]
 debug ((take 1 edited : Dynamic) ++ [x * 3]) # => [x = 10, x * 3]
 print ((take 1 edited : Dynamic) ++ [x * 3]) # => [30]
 
-# toAST — code as lists, unevaluated: an application is a list, function
-# first; a name is a string, a string literal its quoted source.
-print (toAST [1 + 2])         # => ["[]", ["+", 1, 2]]
-print (toAST [f x "y"])       # => ["[]", ["f","x","\"y\""]]
-print (toAST [x -> x, 2])     # => ["[]", ["->", ["x"], "x"], 2]
+# toAST — code as terms, unevaluated: a name is Sym, an application App f a
+# (curried), a literal itself, a list the list of its terms.
+print (toAST [1 + 2])         # => [App (App (Sym "+") 1) 2]
+print (toAST [f x "y"])       # => [App (App (Sym "f") (Sym "x")) "y"]
+print (toAST [x -> x, 2])     # => [App (App (Sym "->") [Sym "x"]) (Sym "x"), 2]
 # import "std/syntax": fromAST writes such data back; eval runs it at the top level.
 std <- import "std"
 [..] = std.syntax
 print (fromAST (toAST [n -> n * 2 + 1]))  # => [n -> n * 2 + 1]
-doubled e = ["*", e, 2]         # building code is building a list
-print (fromAST (doubled (toAST [x + 1] 1)))  # => (x + 1) * 2
-print (eval (doubled ["sqrt", 16]))        # => 8
+doubled e = App (App (Sym "*") e) 2     # building code is building terms
+print (fromAST (doubled (toAST [x + 1] 0)))  # => (x + 1) * 2
+print (eval (doubled (App (Sym "sqrt") 16)))   # => 8
 # toLambda: code desugared to lambdas and application, as code: debug shows
 # the lambdas; a binding becomes a lambda's parameter, so it is no item.
 debug (toLambda [x = 1, x + 1])          # => [(x -> x + 1) 1]
@@ -1403,9 +1403,9 @@ std <- import "std"
 print (metaEval "id x = x; id 42")                 # 42
 print (metaEval "x = 1 :: x; take 4 x")           # [1,1,1,1]
 print (metaEval "True ? 7 : missing")              # 7
-# It reads and runs toAST's lists, so toAST's output runs on it too:
-print (metaParse "f x = x * 2; f 21")   # => ["{}", ["=", ["f","x"], ["*", "x", 2]], ["f", 21]]
-print (metaEvalSyntax (toAST [(x -> x * 2) 21] 1))  # 42
+# It reads into toAST's terms and runs them, so toAST's output runs on it too:
+print (metaParse "f x = x * 2; f 21")   # => App (Sym "{}") [App (App (Sym "=") (App (Sym "f") (Sym "x"))) (App (App (Sym "*") (Sym "x")) 2), App (Sym "f") 21]
+print (metaEvalSyntax (toAST [(x -> x * 2) 21] 0))  # 42
 print (length "\r\v\f")                         # 3: whitespace escapes
 
 # Self-application, SKI, and fixed points, entirely in APN.
@@ -1723,7 +1723,7 @@ print lastOne                       # => 42
 print [do [], {}]                   # => [[],[]]: no statements
 print [x = 1, x + 1]                # => [2]: a binding item yields no value
 print [do [x = 1, x + 1], { x = 1; x + 1 }]  # => [2,2]
-print (toAST [x = 1, x + 1])        # => ["[]", ["=", "x", 1], ["+", "x", 1]]
+print (toAST [x = 1, x + 1])        # => [App (App (Sym "=") (Sym "x")) 1, App (App (Sym "+") (Sym "x")) 1]
 # Such a list's bindings name its items: replacing one recomputes the items reading it.
 code = [x = 1, y = 2, x + y]
 before = code
