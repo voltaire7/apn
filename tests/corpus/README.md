@@ -19,7 +19,9 @@ reading: the program's value is its last statement's). `stdout` is all it
 printed. `value` is that value as `renderString` shows it (`raw`: strings
 unquoted), present where the test looked at it; `error` is the error it failed
 with, `kind: message` (lex, parse, type or runtime). A session is kept only if
-a fresh interpreter reproduces it exactly, so it needs nothing outside APN.
+a fresh interpreter reproduces it exactly, so it needs nothing outside APN,
+and only if no step was stopped by an interrupt (where a run that never ends
+stops depends on the host, not the language).
 
 `planned.jsonl` is written by hand: sessions for decided behavior the
 TypeScript interpreter does not have (inert free symbols), marked
@@ -27,5 +29,7 @@ TypeScript interpreter does not have (inert free symbols), marked
 
 - `deno run --allow-read --allow-write tests/corpus/extract.ts [NAME-test.ts ...]`
   extracts again (all test files, or those named), after a change in meaning.
+  Run it with stdin at end of file (`< /dev/null`); for the whole suite, one
+  test file per process keeps it within memory.
 - `deno run --allow-read tests/corpus/replay.ts [FILE.jsonl ...]` replays it
   here: every session reproduces, and the planned ones are counted.

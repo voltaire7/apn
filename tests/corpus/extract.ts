@@ -84,7 +84,10 @@ for (const entry of [...Deno.readDirSync(testsDir)].map(e => e.name).filter(n =>
         testName = test.name;
         try { await test.fn(); } catch { /* a failing test's sessions are left out below */ }
     }
-    const kept = recorded.filter(s => s.steps.length && !replay(s, run, render));
+    // (A run stopped by an interrupt depends on when the host interrupted it:
+    // no expectation of the language; replaying it would never end.)
+    const interrupted = (s: Session) => s.steps.some(step => step.error?.endsWith(": interrupted"));
+    const kept = recorded.filter(s => s.steps.length && !interrupted(s) && !replay(s, run, render));
     const file = new URL(entry.replace(/-test\.ts$/, ".jsonl"), here);
     if (kept.length) Deno.writeTextFileSync(file, kept.map(s => JSON.stringify(s)).join("\n") + "\n");
     else try { Deno.removeSync(file); } catch { /* none */ }

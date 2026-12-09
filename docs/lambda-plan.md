@@ -459,9 +459,8 @@ interpreter, so the corpus the Rust one must pass already specifies the final
 language; how the interpreter is built changes during the Rust rewrite.
 
 1. Before, in TypeScript, each a commit with the whole workflow green:
-   1. Re-measure typed patterns that only test (the open point above) and
-      bring the user the result; it decides whether the Rust engine's
-      matching is pure or converts.
+   1. Re-measure typed patterns that only test. Done: closed, they keep
+      converting (see above), so the Rust engine's matching converts.
    2. The changes in meaning. Done: a declared value waits (110d31e);
       `debug` by one layer (bb7526b); parameters are not reached by joined
       bindings, `do ([n = 7] ++ f 2)` is 3 (4869707); `x + 1 :: []` is
@@ -476,6 +475,9 @@ language; how the interpreter is built changes during the Rust rewrite.
       and every native, match and condition would have to give stuck terms):
       the corpus marks their cases (`print [x + 1]` printing `[x + 1]`) as the
       Rust engine's to pass, and the TypeScript reference keeps failing them.
+      Done: `tests/corpus/` (its README says how to extract and replay it),
+      one `.jsonl` per test file, every session a fresh interpreter
+      reproduces; runs stopped by an interrupt are left out.
 2. During the Rust rewrite (step 6), building only, no change in meaning: the
    rewriting engine (match, replace, outermost strategy, native rules); one
    engine for the run and the checker (unknowns as free symbols); types as
