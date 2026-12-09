@@ -466,13 +466,19 @@ language; how the interpreter is built changes during the Rust rewrite.
    1. Re-measure typed patterns that only test (the open point above) and
       bring the user the result; it decides whether the Rust engine's
       matching is pure or converts.
-   2. The changes in meaning: inert free symbols (the largest: the checker
-      reports undeclared names statically instead of the run rejecting
-      them); `x + 1 :: []` is `[x + 1]` (every lazy field keeps its term);
-      parameters are not reached by joined bindings (`do ([n = 7] ++ f 2)` is
-      3); `debug` by shape and contents; the code type removed.
+   2. The changes in meaning. Done: a declared value waits (110d31e);
+      `debug` by one layer (bb7526b); parameters are not reached by joined
+      bindings, `do ([n = 7] ++ f 2)` is 3 (4869707); `x + 1 :: []` is
+      `[x + 1]` in the run and the checker (fc6340c). Left: the code type
+      removed (a free name is an error only where its value is needed, which
+      covers `debug` and `toAST` with no mark on their parameters); syntax
+      style moved to the linter.
    3. Extract the language-neutral corpus (`.apn` programs and their expected
-      output) from the tests.
+      output) from the tests. Inert free symbols are built in the Rust engine
+      (the user's choice: the TypeScript interpreter is no rewriting engine,
+      and every native, match and condition would have to give stuck terms):
+      the corpus marks their cases (`print [x + 1]` printing `[x + 1]`) as the
+      Rust engine's to pass, and the TypeScript reference keeps failing them.
 2. During the Rust rewrite (step 6), building only, no change in meaning: the
    rewriting engine (match, replace, outermost strategy, native rules); one
    engine for the run and the checker (unknowns as free symbols); types as
