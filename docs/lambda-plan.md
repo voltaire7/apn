@@ -370,7 +370,7 @@ built as one engine, the checker's own evaluator (see one-core.md, Obstacles).
   term; `>>=` has ordinary prelude rules; the runner is a small loop that
   reads an action term's constructor, performs the effect, and continues with
   the term that follows (Haskell's free-monad design).
-- **Open, measured, awaiting the user**: should typed patterns only test?
+- **Closed (decided: kept)**: should typed patterns only test? No.
   Today they convert (`(x : Float)` takes `1`), and clauses are ranked by the
   value given mostly because of that (`(x : Int)` before `(x : Int8)` for a
   plain `5`); the two stand or fall together. If patterns only test, clause
@@ -391,7 +391,12 @@ built as one engine, the checker's own evaluator (see one-core.md, Obstacles).
   (`([1,2] : Pt)`, `to Float n`, `to (Box Int) 4`). `UInt` is a built-in
   numeric type, not a refinement (`isType UInt 2` is `False`); making the
   sized and unsigned integers refinements of `Int` would make `2` one of them
-  without conversion.
+  without conversion. The user's decision, the fourth time it was asked
+  (December 4, 5 and 6 before it): typed patterns and `:` keep converting
+  losslessly and clauses stay ranked by value. It fits the framing: a
+  converting typed pattern is a view, `(x : T)` matching what `x : T` gives,
+  sugar over `:` and case; the order clauses are tried in is the tree
+  runner's host leaf. Do not reopen it.
 
 Framing (decided): S/K is what a program means, rewriting is how it is
 written and run.
@@ -418,8 +423,8 @@ written and run.
   compute faster" allows; `tests/sk-test.ts` keeps the two agreeing by
   running programs both ways.
 
-Reviewed against the whole language; 1, 2, 4 and 5 decided, 3 being
-re-measured:
+Reviewed against the whole language: 1 and 2 decided by the user, 3 closed
+(kept as it is), 4 and 5 change no program's meaning:
 
 1. **Decided: `debug` by one layer, replacing shape and contents.** Uniform laziness
    says `debug` should rewrite exactly the layer any consumer rewrites first
@@ -434,7 +439,7 @@ re-measured:
    checker's inferred type rather than lazily. A declared value waits like any
    other (its check runs when it is needed); `seq` stays the one rule that
    rewrites one part before another, as in Haskell.
-3. **Typed patterns, being re-measured** (the open point above), now also by laziness: a type
+3. **Typed patterns: closed, kept as they are** (see above). As first posed, now also by laziness: a type
    checked lazily (each item when it is needed, as lazy contracts do) cannot
    choose between `(xs : List Int)` and `(xs : List String)` clauses before
    the items are needed, so choosing by element type keeps needing the
