@@ -502,7 +502,8 @@ unbound where it was written (a parameter, in the code of a function's body),
 is itself, so it compares as written, names unbound on both sides compared by
 spelling; code that has a value compares by that value, so `[x + 1] == [2]`
 is `True` where `x` is 1 ([equality](#values-are-sets)). Showing values still
-needs them (`print [x + 1]` with `x` unbound is an error); `debug` shows code.
+needs them (`print [x + 1]` with `x` unbound is an error); `debug` shows code,
+and what needs no item's value takes it as any list (`length [x + 1]` is 1).
 
 A list item may be a binding, as a group's statement may: it binds for the
 items after it, as in a block, and is its field, `[key, value]`, as a record's

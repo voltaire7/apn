@@ -1049,8 +1049,10 @@ xs` still streams) and reruns only items that `mentions` a changed name.
 Items written in one scope share one `Env`, so clauses written as items merge.
 The checker mirrors this in `codeList`: a list type's `formula` holds each
 item's expression, scope, type and bindings, and `open` the names read
-unbound, which `closed` reports where values are needed (any application or
-operator but `++` and a call reading code, `readsCode`); `++` after a list whose
+unbound, which `closed` reports where values are certainly needed (an operator
+but `++` and `::`, a native that shows its argument, a loop running the code);
+code passed to any other function is a value like another, its open names
+checked when the run needs them; `++` after a list whose
 code it cannot follow makes them a runtime check. `toAST` reads items with
 `intrinsics.syntax` (`sexprOf` of each item's expression; source text, which
 the tests and the meta reader compare against, reads with `readSource`): operator

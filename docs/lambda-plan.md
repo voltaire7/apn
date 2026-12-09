@@ -59,9 +59,7 @@ rules left to merge (each needs the user's yes) and step 5.
   given some arguments is what remains. `Takes`, `Gives` and `intrinsics.inputOf` are
   gone (each gave back the whole value, so took nothing apart). Along the way:
   functions compare by clauses whatever their storage (a definition against a
-  lambda), a clause of several parameters compares as the curried one, and a
-  call that reads code reads all its arguments as code (see `readsCode`
-  below). A function ascribed a type it already has is itself when
+  lambda), a clause of several parameters compares as the curried one. A function ascribed a type it already has is itself when
   its result type is not tied to its input (`conform`).
 - `docs/lambda.md` translates the syntax to lambdas, combinators included, and
   names what the host supplies; `tests/lambda-test.ts` runs each translation
@@ -210,13 +208,11 @@ Decided on the user's "just do the rest" (say so if any is wrong):
   takes `a -> a` and not `a -> b`.
 - **The checker quirk** `[Lambda [x] [x] == x -> x]` was already gone; it is
   tested.
-- **Code is a parameter's type**: the readers' parameters (`debug`,
-  `intrinsics.written`, `intrinsics.syntax`, `intrinsics.lambda`) take code,
-  a `Dynamic` marked as read as written, and a call whose function takes it
-  reads its arguments as code (the checker's `readsCode`). A name for a
-  reader (`toAST = intrinsics.syntax`, `Lambda`) has its type, and a
-  definition handing a parameter to one (`toLambda`, a program's own wrapper)
-  reads code too; no list of callees remains.
+- **No code type** (replaced the code type, then the list of readers before
+  it): code is passed on as any value is, and a name it leaves open is an
+  error only where its value is needed (printing it, an operator, a loop
+  running it), else when the run needs it; `debug`, `toAST` and `Lambda`
+  take any value.
 - **Builtins** (built): a native the prelude defines (`MODELED`) is that
   definition for `==`, `<=`, `&`, `|` and `Lambda` (`definitionOf`); one with
   no APN definition still matches no `Lambda`.
@@ -469,10 +465,8 @@ language; how the interpreter is built changes during the Rust rewrite.
    2. The changes in meaning. Done: a declared value waits (110d31e);
       `debug` by one layer (bb7526b); parameters are not reached by joined
       bindings, `do ([n = 7] ++ f 2)` is 3 (4869707); `x + 1 :: []` is
-      `[x + 1]` in the run and the checker (fc6340c). Left: the code type
-      removed (a free name is an error only where its value is needed, which
-      covers `debug` and `toAST` with no mark on their parameters); syntax
-      style moved to the linter.
+      `[x + 1]` in the run and the checker (fc6340c); the code type removed.
+      Left: syntax style moved to the linter.
    3. Extract the language-neutral corpus (`.apn` programs and their expected
       output) from the tests. Inert free symbols are built in the Rust engine
       (the user's choice: the TypeScript interpreter is no rewriting engine,

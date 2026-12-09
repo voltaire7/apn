@@ -56,9 +56,7 @@ type Ty =
     // written: where a call deferred to its enclosing function's calls was written.
     // within: the top-level definition being checked when it was deferred.
     | { k: "operation"; op: string; args: Ty[]; solution?: Ty; known?: Known; written?: Expr; within?: object; decided?: Ty; idle?: number; lossless?: boolean[]; ascribed?: true; conversion?: [boolean, boolean] }
-    // code: any value, a written list read as written, its items' source
-    // (what a code reader takes; see readsCode).
-    | { k: "dynamic"; explicit?: boolean; code?: true }
+    | { k: "dynamic"; explicit?: boolean }
     | { k: "var"; link?: Ty }
     | { k: "atom"; name: string }
     // shape describes the full result in terms of the arguments (see Shape); args
@@ -1696,7 +1694,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         if (seen.get(expected)?.has(actual)) return;
         if (!seen.has(expected)) seen.set(expected, new Set());
         seen.get(expected)!.add(actual);
-        // (A variable takes the Dynamic it meets, which may read code: see readsCode.)
+        // (A variable takes the Dynamic it meets.)
         if (isExplicit(expected)) {
             if (actual.k === "var") actual.link = expected;
             runtimeChecks++;
@@ -2633,62 +2631,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         const entry = scope.get(e.name);
         return entry?.builtin ? e.name : entry?.denotes;
     }
-    // Code: a written list read as written, its items' source. A code reader's
-    // parameter takes it (debug, toAST's, Lambda's), and a call whose function
-    // takes it reads its arguments as code (toAST [_], Lambda [x] [x]): by the
-    // function's type, so a definition handing its parameter to a reader
-    // (toAST code = intrinsics.syntax code) takes code too, by inference.
-    function codeType(): Ty { return { k: "dynamic", explicit: true, code: true }; }
-    // Every native's type, a program's or the library's (intrinsics.syntax is
-    // in the library's scope only, but a library function hands it code).
-    const nativeTypes = new Map<string, Ty>();
-    function readsCode(head: Expr, scope: Scope): boolean {
-        const native = denotes(head, scope), known = native ? scope.get(native) ?? (nativeTypes.has(native) ? { type: nativeTypes.get(native)! } : undefined) : undefined;
-        const entry = known ?? (head.t === "var" ? scope.get(head.name) : undefined);
-        return !!entry && takesCode(entry, scope);
-    }
-    // Whether a function's first parameter takes code: by its type (a reader's,
-    // or a name for one, Lambda = intrinsics.lambda, or what inference gave a
-    // definition passing it on), or by its clauses handing a parameter to a
-    // call that reads code (toLambda code = eval (... intrinsics.syntax code ...)),
-    // read in their own scope where the type keeps it.
-    const codeTakers = new WeakMap<Entry, boolean>();
-    function takesCode(entry: Entry, scope: Scope): boolean {
-        const t = resolve(entry.type), input = t.k === "fn" ? resolve(t.input) : undefined;
-        if (input?.k === "dynamic" && input.code) return true;
-        if (!entry.clauses) return false;
-        let known = codeTakers.get(entry);
-        if (known !== undefined) return known;
-        codeTakers.set(entry, false);
-        const inner = t.k === "fn" && t.summary ? t.summary.scope : scope;
-        const hands = (body: Expr, params: Set<string>): boolean => {
-            let found = false;
-            const walk = (x: unknown): void => {
-                if (found || !x || typeof x !== "object" || "p" in (x as object)) return;
-                if (Array.isArray(x)) { x.forEach(walk); return; }
-                const n = x as Expr;
-                if (n.t === "app") {
-                    let h: Expr = n;
-                    const args: Expr[] = [];
-                    for (; h.t === "app"; h = h.f) args.push(h.a);
-                    if (args.some(a => a.t === "var" && params.has(a.name)) && readsCode(h, inner)) { found = true; return; }
-                }
-                for (const v of Object.values(n)) if (v && typeof v === "object") walk(v);
-            };
-            walk(body);
-            return found;
-        };
-        // (A name for a reader reads code: read = toAST.)
-        known = entry.clauses.some(c => !c.params.length ? readsCode(c.body, inner) : hands(c.body, new Set(c.params.flatMap(patternNames))));
-        codeTakers.set(entry, known);
-        return known;
-    }
-    // A constructor's field as a pattern takes it apart: what was given, any
-    // value where the constructor read it as code (Lambda ps b).
-    function takenApart(input: Ty): Ty {
-        const t = resolve(input);
-        return t.k === "dynamic" && t.code ? variable() : t;
-    }
     // The builtin an intrinsics.name stands for (the intrinsics record unbound
     // by the program), as written: intrinsics.seq is "intrinsics.seq".
     // intrinsics.record given written pairs with written keys ([["x", x]]): the
@@ -2867,7 +2809,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (own) {
                     let made = resolve(copy(own.type));
                     const fields: Ty[] = [];
-                    for (; made.k === "fn"; made = resolve(made.output)) fields.push(takenApart(made.input));
+                    for (; made.k === "fn"; made = resolve(made.output)) fields.push(made.input);
                     if (fields.length !== p.args.length) return problem(`${p.tag} takes ${fields.length} field${fields.length === 1 ? "" : "s"}, not ${p.args.length}`, e);
                     unify(made, expected, e);
                     p.args.forEach((q, n) => bind(q, fields[n], scope, e, bound));
@@ -2967,7 +2909,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (stored?.kind === "data") {
                     let made = resolve(copy(entry!.type));
                     const fields: Ty[] = [];
-                    for (; made.k === "fn"; made = resolve(made.output)) fields.push(takenApart(made.input));
+                    for (; made.k === "fn"; made = resolve(made.output)) fields.push(made.input);
                     // (One the checker types by a rule of its own, Union: its fields any.)
                     if (made.k === "intrinsic") { for (let n = 0; n < (made.arity ?? 0); n++) fields.push(variable()); made = variable(); }
                     if (stored.made) { made = resolve(entry!.type); fields.length = 0; }
@@ -5106,7 +5048,9 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
             // _ means nothing as a value (as at runtime), but is code where
             // code is read (toAST [_]).
             case "placeholder": {
-                if (readingCode) return variable();
+                // (In code, an item's _ is code a reader may take: toAST [_].
+                // It has no value, which is an error where one is needed.)
+                if (openNames) { if (!openNames.has("_")) openNames.set("_", { expr: e, name: "_", within: locatedExpression ?? checkingExpression }); return variable(); }
                 const { message, hint } = placeholderError();
                 return problem(message, e, hint);
             }
@@ -5228,17 +5172,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                 if (written) return inferMatch(written, e, scope);
                 const selection = boolSelection(e);
                 if (selection && preludeSelection(selection, scope)) return inferSelection(selection, e, scope, expected);
-                // A call reading code (toAST [_], Lambda [x] [x]) reads its arguments as code.
-                let reader: Expr = e.f;
-                while (reader.t === "app") reader = reader.f;
-                if (!readingCalls.has(e) && readsCode(reader, scope)) {
-                    readingCalls.add(e);
-                    readingCode++;
-                    // (The names the code it reads leaves open are not read here.)
-                    const outer = openNames;
-                    openNames = new Map();
-                    try { return infer(e, scope, expected); } finally { readingCode--; openNames = outer; }
-                }
                 // A constructor whose rules give other types (sin 0 = 0), given
                 // arguments no rule can take (sin 3): its own value.
                 {
@@ -5357,8 +5290,10 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
                     const holder = resolve(inferred.get(head.rec) ?? dynamic);
                     return holder.k === "record" && !!holder.open;
                 })()) argumentType = withoutLengths(copy(argumentType, new Map([...variables(argumentType)].map(v => [v, v]))), true);
-                if (readsCode(head, scope)) argumentType = asCode(resolve(argumentType));
-                else closed(argumentType);
+                // Code is passed on as any value is: a name it leaves open is an
+                // error only where its value is needed, here where a native
+                // shows it (print [x + 1]), else when the run needs it.
+                if (SHOWS.has(denotes(head, scope) ?? "")) closed(argumentType);
                 closed(callee);
                 // A refinement's condition, written as a function, is kept to decide
                 // known values (see application).
@@ -5855,7 +5790,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // (A name for a native is that native: negate = intrinsics.negate.)
         // (A strict native demands its own arguments, as many as it takes.)
         const native = entry.denotes ?? name;
-        if (entry.builtin && STRICT_NATIVES.has(native) && !takesCode(entry, scope)) return Array(nativeArity(native) ?? 1).fill(true);
+        if (entry.builtin && STRICT_NATIVES.has(native)) return Array(nativeArity(native) ?? 1).fill(true);
         const clauses = entry.clauses as { params: Pattern[]; body: Expr; guard?: Expr }[] | undefined;
         if (!clauses?.length) return [];
         // (A recursive call does not count: f x = f x demands nothing.)
@@ -6719,8 +6654,6 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // Names bound to a constructor: its own tag (NewBox = Box).
     const constructorNames = new Map<string, string>();
     // Inside a call reading code (see infer's app).
-    let readingCode = 0;
-    const readingCalls = new WeakSet<Expr>();
     // Calls of a widened constructor no rule takes (see infer's app).
     const ownCalls = new WeakSet<Expr>();
     function computed(e: Expr, scope: Scope): Known {
@@ -8298,7 +8231,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // intersection): checked as that call, so a union of types is that
         // type (Int | String), as at runtime.
         // (Not in code a call reads: Lambda [n | (n > 0)] [e] is a guard.)
-        if ((op === "|" || op === "&") && bound.builtin && !readingCode) {
+        if ((op === "|" || op === "&") && bound.builtin) {
             return infer(placedAt({ t: "app", f: { t: "recordAccess", rec: { t: "var", name: "intrinsics" }, field: op === "|" ? "union" : "intersection" }, a: { t: "list", v: [left, right] } }), scope, expected);
         }
         // A record ++ a record written here is the record [[..] = r, ...]
@@ -8337,7 +8270,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         // a :: t onto code is that code with a in front, an item as written
         // whose open names a join may bind, as a literal's are: x + 1 :: [] is
         // [x + 1], as at runtime.
-        if (builtin === "::" && !types && !readingCode) {
+        if (builtin === "::" && !types) {
             const b = infer(right, scope), tail = resolve(b);
             if (tail.k === "list" && tail.formula) return codeList([{ expr: left, scope }, ...tail.formula.items]);
             const a = infer(left, scope);
@@ -9189,13 +9122,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     const native = (name: string, inputs: Ty[], output: Ty) => {
         if (name in RETIRED_NATIVES) return;
         const type = inputs.reduceRight((result, input) => fn(input, result), output);
-        nativeTypes.set(name, type);
         if (!standardOnly.has(name) || options.library) scope.set(name, { type });
     };
     const int = atom("Int"), str = atom("String"), bool = atom("Bool"), num = atom("Number");
     const empty = list(variable(), constant(0n));
     for (const name of ["print", "emit"]) native(name, [variable()], io(empty));
-    native("debug", [codeType()], io(empty));
+    native("debug", [variable()], io(empty));
     native("repl", [], io(empty));
     native("compile", [variable(), variable()], io(empty));
     native("isType", [variable(), variable()], bool);
@@ -9210,12 +9142,12 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     native("intrinsics.runFile", [str], io(variable()));
     // A list's code: probe shows it, toAST gives it as lists; reduce gives
     // the values alone (a plain list, not code).
-    native("intrinsics.written", [codeType()], str);
+    native("intrinsics.written", [variable()], str);
     native("intrinsics.binding", [variable()], bool);
     native("intrinsics.runs", [variable()], bool);
     native("intrinsics.yields", [variable()], list(variable()));
     native("intrinsics.bound", [variable(), variable()], list(variable()));
-    native("intrinsics.syntax", [codeType()], explicitDynamic);
+    native("intrinsics.syntax", [variable()], explicitDynamic);
     // A range's bounds ([] none); [1..] and the like are typed where written.
     { const n = variable(); native("intrinsics.range", [n, variable(), variable()], list(n)); }
     native("exit", [int], io(empty));
@@ -9278,7 +9210,7 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
     // Whether a value is a function; a function from code and back (the
     // prelude's Lambda): what a function is, the checker leaves to the run.
     scope.set("intrinsics.isFunction", { type: fn(variable(), atom("Bool")) });
-    scope.set("intrinsics.lambda", { type: fn(codeType(), fn(codeType(), explicitDynamic)) });
+    scope.set("intrinsics.lambda", { type: fn(variable(), fn(variable(), explicitDynamic)) });
     // (Its parameter converts, as (k : UInt) does: Succ 4.)
     scope.set("intrinsics.successor", { type: fn(atom("UInt"), atom("UInt"), undefined, true) });
     scope.set("do", { type: { k: "intrinsic", name: "do" } });
