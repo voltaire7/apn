@@ -1,6 +1,6 @@
-import { parseDocument, setLooseSpacing } from "../src/parser.ts";
+import { parseDocument } from "../src/parser.ts";
+import { styleFindings } from "./style.ts";
 import { Interpreter } from "../src/interp.ts";
-import type { APNError } from "../src/errors.ts";
 import { lint } from "../src/lint.ts";
 
 for (const source of [
@@ -30,23 +30,17 @@ Deno.test('editor flags the stray indented statement', () => {
 });
 
 // Lines are at most 99 characters (code points), each literal and comment
-// counting as one; --loose lifts it.
-Deno.test("a line over 99 characters is a parse error", () => {
-    parseDocument(`x = [${"1,".repeat(46)}1]`);
-    parseDocument(`x = "${"😀".repeat(300)}"`);
-    parseDocument(`x = ${"9".repeat(300)}`);
-    parseDocument(`x = 1  # ${"a".repeat(300)}`);
-    parseDocument(`# ${"a".repeat(300)}`);
-    parseDocument(`x = "${"a".repeat(200)}" ++ "${"#".repeat(80)}"`);
-    parseDocument(`x = ${"9".repeat(200)} + ${"8".repeat(200)}  # ${"c".repeat(200)}`);
-    const source = `x = [${"1,".repeat(47)}1]`;
-    try { parseDocument(source); throw new Error(`accepted: ${source}`); }
-    catch (error) {
-        const e = error as APNError;
-        if (!e.message.includes("line is 101 characters long, counting each literal and comment as one; the limit is 99") || e.pos !== 99) throw error;
+// counting as one: a style finding, so a longer line still parses.
+Deno.test("a line over 99 characters is a style finding", () => {
+    for (const source of [`x = [${"1,".repeat(46)}1]`, `x = "${"😀".repeat(300)}"`, `x = ${"9".repeat(300)}`,
+        `x = 1  # ${"a".repeat(300)}`, `# ${"a".repeat(300)}`, `x = "${"a".repeat(200)}" ++ "${"#".repeat(80)}"`,
+        `x = ${"9".repeat(200)} + ${"8".repeat(200)}  # ${"c".repeat(200)}`]) {
+        if (styleFindings(source).length) throw new Error(`a finding: ${source}`);
     }
-    setLooseSpacing(true);
-    try { parseDocument(`x = [${"1,".repeat(100)}1]`); } finally { setLooseSpacing(false); }
+    const source = `x = [${"1,".repeat(47)}1]`;
+    parseDocument(source);
+    const [finding] = styleFindings(source);
+    if (!finding?.message.includes("line is 101 characters long, counting each literal and comment as one; the limit is 99") || finding.pos !== 99) throw new Error(JSON.stringify(finding));
 });
 // A deeper line starting an argument continues an application: at the top
 // level, in a block, in a list item and in a record field.

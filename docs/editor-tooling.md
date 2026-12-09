@@ -138,7 +138,8 @@ The integration uses Neovim's built-in [`vim.lsp.start`](https://neovim.io/doc/u
 The server implements the relevant parts of the
 [Language Server Protocol](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/).
 
-For relaxed spacing (as `apn --loose`), pass `init_options = { looseSpacing = True }`.
+Spacing and the rest of the house style come as warnings (code `style`), as
+`apn --lint` reports them; the parser reads any spacing it can.
 For optional type diagnostics, pass `init_options = { typeChecking = True }`
 to the APN LSP configuration, or use `apn --lint --types FILE.apn` independently.
 See [Static checking and dependent patterns](gradual-and-dependent-types.md) for supported

@@ -27,7 +27,7 @@ import { coreOf, enumerationPositions, givesValue, isUse, OPEN, opening } from "
 import { canonicalTypeText, ioTypeText, compoundArgument, slotField, mkInt, mkBool, mkStr, mkThunk, mkDeferred, mkCons, mkList, rangeValue, typeToString, valueToString, rawString } from "./types.ts";
 import { argument, functionSource, residualSource } from "./function-source.ts";
 import { KEYWORDS, lex } from "./lexer.ts";
-import { bindingItem, getPreludeUsed, parse, parseDocument, exprToSource, itemComparisonHint, patternSource, wholePatternSource, patternVariables, isOperatorName, PRIMITIVE_OPERATORS, DEFAULT_FIXITY, type Fixity, fixitiesOf, getLooseSpacing, preludeFixity, regroup, setLooseSpacing } from "./parser.ts";
+import { bindingItem, getPreludeUsed, parse, parseDocument, exprToSource, itemComparisonHint, patternSource, wholePatternSource, patternVariables, isOperatorName, PRIMITIVE_OPERATORS, DEFAULT_FIXITY, type Fixity, fixitiesOf, preludeFixity, regroup } from "./parser.ts";
 import { charLiteral, itemsText, literalKind, spacedItem, stringLiteral } from "./separators.ts";
 
 // ---------------- Evaluator ----------------
@@ -2914,14 +2914,9 @@ export class Interpreter {
         }
     }
 
-    // Source text as statements, its spacing read loosely (it is generated,
-    // or written inside a string).
+    // Source text as statements.
     private readSource(text: string, file: string): Expr[] {
-        const loose = getLooseSpacing();
-        setLooseSpacing(true);
-        let program: TopLevel[];
-        try { program = parse(text, file); } finally { setLooseSpacing(loose); }
-        return this.statementItems(program);
+        return this.statementItems(parse(text, file));
     }
     // A program's statements as a block's (or code's items).
     private statementItems(program: TopLevel[]): Expr[] {

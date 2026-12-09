@@ -1,3 +1,4 @@
+import { rejected } from "./style.ts";
 import { Interpreter } from "../src/interp.ts";
 import { parseDocument } from "../src/parser.ts";
 import { symbols } from "../src/lsp.ts";
@@ -33,8 +34,7 @@ for (const [name, source, expected] of [
 }
 for (const source of ['x <-', 'x <-\n', 'x <- ;', '{ x <- }', 'f x <- 1', 'x <- y <- 1', 'x <-\n    { 1 }']) {
     Deno.test(`invalid eager binding: ${JSON.stringify(source)}`, () => {
-        try { parseDocument(source); } catch { return; }
-        throw new Error('Expected syntax error');
+        if (!rejected(source)) throw new Error('Expected syntax error or style finding');
     });
 }
 Deno.test('failed eager binding preserves the previous binding', () => {

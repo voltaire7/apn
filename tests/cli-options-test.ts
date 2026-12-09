@@ -3,12 +3,12 @@ import { Interpreter } from "../src/interp.ts";
 import { parseDocument, setPreludeUsed } from "../src/parser.ts";
 import { checkSource, setCheckBudget } from "../src/type-checker.ts";
 
-for (const args of [[], ['--help'], ['-h'], ['--lsp'], ['--version'], ['--loose'], ['--loose', 'file.apn'], ['--loose', '--check', 'a.apn'], ['--loose', '--lsp'], ['--no-prelude', 'file.apn'], ['--no-prelude', '--loose', 'file.apn'], ['--sk', 'file.apn'], ['--loose', '--no-prelude'], ['--check-budget=1000', 'file.apn'], ['--check-budget=none', '--loose', '--check', 'a.apn'], ['--lint', '--types', '--json', 'file.apn'], ['--check', 'a.apn', 'b.apn'], ['--html', 'source.apn', 'out.html'], ['script.apn', '--ssdfls', '--help']]) {
+for (const args of [[], ['--help'], ['-h'], ['--lsp'], ['--version'], ['--no-prelude', 'file.apn'], ['--no-prelude', '--sk', 'file.apn'], ['--sk', 'file.apn'], ['--check-budget=1000', 'file.apn'], ['--check-budget=none', '--check', 'a.apn'], ['--lint', '--types', '--json', 'file.apn'], ['--check', 'a.apn', 'b.apn'], ['--html', 'source.apn', 'out.html'], ['script.apn', '--ssdfls', '--help']]) {
     Deno.test(`CLI accepts ${JSON.stringify(args)}`, () => {
         if (readCliOptions(args).error) throw new Error(JSON.stringify(readCliOptions(args)));
     });
 }
-for (const args of [['--checked'], ['--checked', '--help'], ['--ssdfls'], ['-wat'], ['--checked', '--ssdfls'], ['--check', '--wat'], ['--lint', '--wat'], ['--html', '--wat'], ['--lsp', 'file.apn'], ['--help', 'file.apn'], ['--version', 'x'], ['--check', '--loose', 'a.apn'], ['--loose', '--loose'], ['--no-prelude', '--no-prelude'], ['--sk', '--sk'], ['--check', '--no-prelude', 'a.apn'], ['--check-budget=x', 'a.apn'], ['--check-budget=0', 'a.apn'], ['--check-budget', 'a.apn'], ['--check-budget=1', '--check-budget=2', 'a.apn'], ['--']]) {
+for (const args of [['--checked'], ['--checked', '--help'], ['--ssdfls'], ['-wat'], ['--checked', '--ssdfls'], ['--check', '--wat'], ['--lint', '--wat'], ['--html', '--wat'], ['--lsp', 'file.apn'], ['--help', 'file.apn'], ['--version', 'x'], ['--loose', 'a.apn'], ['--no-prelude', '--no-prelude'], ['--sk', '--sk'], ['--check', '--no-prelude', 'a.apn'], ['--check-budget=x', 'a.apn'], ['--check-budget=0', 'a.apn'], ['--check-budget', 'a.apn'], ['--check-budget=1', '--check-budget=2', 'a.apn'], ['--']]) {
     Deno.test(`CLI rejects ${JSON.stringify(args)}`, () => {
         if (!readCliOptions(args).error) throw new Error('accepted invalid options');
     });
@@ -19,15 +19,10 @@ Deno.test('option terminator permits a literal option-shaped filename', () => {
     if (result.error || !result.literalFile || result.args.join(' ') !== '--help --script-flag') throw new Error(JSON.stringify(result));
     if (original.length !== 3) throw new Error('mutated arguments');
 });
-Deno.test('--no-prelude comes first, with or without --loose', () => {
-    const result = readCliOptions(['--no-prelude', '--loose', 'a.apn']);
-    if (!result.noPrelude || !result.loose || result.args.join(' ') !== 'a.apn') throw new Error(JSON.stringify(result));
+Deno.test('--no-prelude comes first, with or without --sk', () => {
+    const result = readCliOptions(['--no-prelude', '--sk', 'a.apn']);
+    if (!result.noPrelude || !result.trees || result.args.join(' ') !== 'a.apn') throw new Error(JSON.stringify(result));
     if (readCliOptions(['a.apn', '--no-prelude']).noPrelude) throw new Error('script argument taken as an option');
-});
-Deno.test('--loose comes first and applies to any mode', () => {
-    const result = readCliOptions(['--loose', '--check', 'a.apn']);
-    if (!result.loose || result.args.join(' ') !== '--check a.apn') throw new Error(JSON.stringify(result));
-    if (readCliOptions(['a.apn', '--loose']).loose) throw new Error('script argument taken as an option');
 });
 
 // Without the prelude a program has the intrinsics and what it defines; the

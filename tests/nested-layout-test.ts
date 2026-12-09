@@ -1,3 +1,4 @@
+import { rejected } from "./style.ts";
 import { lex } from "../src/lexer.ts";
 import { parseDocument } from "../src/parser.ts";
 import { Interpreter } from "../src/interp.ts";
@@ -43,6 +44,5 @@ for (const source of [
     "([\n    1,\n    2,\n])",
     "([\n    1,\n    2\n])",
 ]) Deno.test(`reject invalid nested block layout: ${source}`, () => {
-    try { parseDocument(source); } catch { return; }
-    throw new Error("accepted invalid block indentation");
+    if (!rejected(source)) throw new Error("accepted invalid block indentation");
 });

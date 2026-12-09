@@ -3,7 +3,7 @@ import { matchDiagnostics } from "./match-diagnostics.ts";
 import { unusedDiagnostics } from "./unused-diagnostics.ts";
 import { divisionDiagnostics } from "./division-diagnostics.ts";
 import { terminationDiagnostics } from "./termination-diagnostics.ts";
-import { parseDocument } from "./parser.ts";
+import { parseDocument, type StyleFinding } from "./parser.ts";
 import { APNError } from "./errors.ts";
 
 export interface Position { line: number; character: number; }
@@ -25,7 +25,14 @@ export function position(source: string, offset: number): Position {
 // directory: where the source's imports are resolved from (its file's folder).
 export function lint(source: string, types = false, directory = "."): Diagnostic[] {
     try {
-        const program = parseDocument(source), diagnostics = [...matchDiagnostics(program, source, directory), ...unusedDiagnostics(program, source), ...divisionDiagnostics(program, source), ...terminationDiagnostics(program, source)];
+        // Style is no part of the language: the parser reads any spacing and
+        // layout it can, and the house style is a warning here.
+        const style: StyleFinding[] = [];
+        const program = parseDocument(source, "<repl>", style), diagnostics = [...matchDiagnostics(program, source, directory), ...unusedDiagnostics(program, source), ...divisionDiagnostics(program, source), ...terminationDiagnostics(program, source)];
+        for (const finding of style) diagnostics.push({
+            range: { start: position(source, finding.pos), end: position(source, finding.pos + finding.len) },
+            severity: 2, source: "apn", code: "style", message: finding.hint ? `${finding.message} (${finding.hint})` : finding.message,
+        });
         if (types) for (const issue of new CheckingSession().issues(program, directory)) diagnostics.push({
             range: { start: position(source, issue.pos), end: position(source, issue.pos + issue.len) },
             severity: 1, source: "apn", code: "type", message: issue.message,

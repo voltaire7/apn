@@ -163,9 +163,11 @@ Deno 2.8.0 or newer (the first release that loads the interpreter's
   silently, never allow integer wraparound or imaginary-part loss; indexes
   and counts require exact integers.
 - **Layout:** strict 4-space indentation across the whole language; newlines
-  at the same level end statements, +4 continues them. Lines are at most 99
-  characters, each literal and comment counting as one, in every
-  APN source (lib, examples, docs, test programs).
+  at the same level end statements, +4 continues them. Spacing, line length
+  and unnecessary parentheses are house style, not the language: the parser
+  reads them, `apn --lint` warns, and every APN source in the repository keeps
+  the style (lines of at most 99 characters, each literal and comment counting
+  as one; `tests/house-style-test.ts` checks lib, examples and fixtures).
 - **Bindings:** code cannot change a value in an outer scope without
   `Mutable`: `name = value` defines a new name for its whole scope or starts a
   new version of a visible one, which stays in that scope and which code written

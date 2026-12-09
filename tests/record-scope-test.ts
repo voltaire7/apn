@@ -1,5 +1,6 @@
 import { Interpreter } from "../src/interp.ts";
-import { parseDocument, setLooseSpacing } from "../src/parser.ts";
+import { parseDocument } from "../src/parser.ts";
+import { rejected, styleFindings } from "./style.ts";
 import { checkSource } from "../src/type-checker.ts";
 for (const [source, expected] of [
     ['obj = [x = 3, y = 4]; obj.(x + y)', '7'],
@@ -88,13 +89,9 @@ Deno.test('braces and parentheses share grouped expression and pattern behavior'
 Deno.test('one-line brackets: exactly one space inside braces, none inside ( ) and [ ]', () => {
     for (const source of ['{123}', '{ 123}', '{123 }', '{ 123  }', '{  123 }', '{ }', '{  }', '{\t123 }', 'print {4 * 3}', '{+ 2} 3', 'f {(x : Int)} = x + 1',
             '( 123 )', '( 123)', '(123 )', '( )', '[ 1 ]', '[1,2 ]', '[ ]']) {
-        try { parseDocument(source); } catch (error) {
-            if ((error as { kind?: string }).kind === 'parse') continue;
-            throw error;
-        }
-        throw new Error(`accepted: ${source}`);
+        if (!rejected(source)) throw new Error(`accepted: ${source}`);
     }
-    for (const source of ['{ 123 }', '{}', '()', '[]', '123', '[1,2]', 'f x = {\n    x\n}', 'f x = {  # note\n    x\n}', 'xs = [\n    1\n]', 's = "{x}"', 'print { 1 }  # c', 'obj = [x = 1]; obj.{ x + 1 }']) parseDocument(source);
+    for (const source of ['{ 123 }', '{}', '()', '[]', '123', '[1,2]', 'f x = {\n    x\n}', 'f x = {  # note\n    x\n}', 'xs = [\n    1\n]', 's = "{x}"', 'print { 1 }  # c', 'obj = [x = 1]; obj.{ x + 1 }']) if (rejected(source)) throw new Error(`rejected: ${source}`);
 });
 Deno.test('spacing at =, commas and record colons', () => {
     for (const source of ['x=1', 'x =1', 'x= 1', 'x  = 1', 'x =  1', '[1, 2]', '[1 ,2]', '[1 , 2]', '[1,  2]', '[x = 1,y = 2]', '[x = 1 , y = 2]', '[x = 1,  y = 2]',
@@ -108,11 +105,7 @@ Deno.test('spacing at =, commas and record colons', () => {
             '{ [a,b] = [1 + 1, 2] }', '[a, b] = [1,2]',
             // Literals of different kinds take ', '.
             '["a",1]', '[[1],2]', "['c',\"c\"]", '[True,1]', '["a", "b"]', '[[1], [2]]', '[a,b] = [1,"x"]']) {
-        try { parseDocument(source); } catch (error) {
-            if ((error as { kind?: string }).kind === 'parse') continue;
-            throw error;
-        }
-        throw new Error(`accepted: ${source}`);
+        if (!rejected(source)) throw new Error(`accepted: ${source}`);
     }
     for (const source of ['["a", 1]', '[[1], 2]', '[1,2.5,1/2,-3]', '["a","b"]', '[x,1]', '[a, b] = [1, "x"]',
             'x = 1', 'f x = x + 1', 'z =\n    5', '[1,2,3,4]', '[[1,2],[3]]', '[x = 1, y = 2]', '[x = [1,2], y = 3]',
@@ -120,28 +113,21 @@ Deno.test('spacing at =, commas and record colons', () => {
             'func x = x; func 123', 'f x = x; f { 1 }', 'obj = [x = 1]; obj.{ x + 1 }', 'v = [x = 1, y = 2]; v.[x,y]', 'v = [x = 1, y = 2]; v.[a = x, b = y]',
             'V = [x : Int, y : Int]; v = V [1,2]', 'x = 1::[2]', '[[1],[2]]', '[1 + 1, 2]', '[[1 + 1, 2], [3]]', '["a b","c"]', '[0,-1,1/2,v.x]',
             'x, y -> x', '(x : Int), y -> x', '1+2', 'f x = x; f -1', '(1 +)', '(+ 1)', 'a = 1; a == -1', 'xs = [\n    1,2\n    3 + 1, 4\n]',
-            '[f x, g y] = [x, y]', 'f x = x; [a, b] = [f 1, 2]', '[a,b] = [1,2]', 'f [x,y] = [x + 1, y]', '{ [a, b] = [1 + 1, 2] }']) parseDocument(source);
+            '[f x, g y] = [x, y]', 'f x = x; [a, b] = [f 1, 2]', '[a,b] = [1,2]', 'f [x,y] = [x + 1, y]', '{ [a, b] = [1 + 1, 2] }']) if (rejected(source)) throw new Error(`rejected: ${source}`);
 });
 Deno.test("a ';' separates two statements on one line", () => {
     for (const source of ['{\n    print 123;\n    print 321;\n}', '{\n    print 123;print 321;\n}', '{ print 1; }', '{ ; print 1 }', 'print 1;; print 2',
             'print 1 ; print 2', 'print 1;print 2', ';print 1', 'print 1;  # note', '(print 1;)']) {
-        try { parseDocument(source); } catch (error) {
-            if ((error as { kind?: string }).kind === 'parse') continue;
-            throw error;
-        }
-        throw new Error(`accepted: ${source}`);
+        if (!rejected(source)) throw new Error(`accepted: ${source}`);
     }
-    for (const source of ['print 1; print 2', '{ print 1; print 2 }', '{\n    print 123; print 321\n}', 'x = 1; y = 2  # note']) parseDocument(source);
+    for (const source of ['print 1; print 2', '{ print 1; print 2 }', '{\n    print 123; print 321\n}', 'x = 1; y = 2  # note']) if (rejected(source)) throw new Error(`rejected: ${source}`);
 });
-Deno.test('loose spacing accepts any spacing', () => {
-    setLooseSpacing(true);
-    try {
-        for (const source of ['x=1', '[ 1 ,2 ]', '[x=1, y : Int]', '{x}', '( 1 )', '{ }', 'func =\n    {\n        print "hello"\n    }', '{\n    print 1;\n}', 'print 1;print 2',
+// Spacing is style: the parser reads it, and the linter reports it.
+Deno.test('the parser reads any spacing; the style is a lint', () => {
+    for (const source of ['x=1', '[ 1 ,2 ]', '[x=1, y : Int]', '{x}', '( 1 )', '{ }', 'func =\n    {\n        print "hello"\n    }', '{\n    print 1;\n}', 'print 1;print 2',
             '{ print 1;print 2 }', '{ print 1; }', 'print 1;; print 2', ';print 1', 'print 1 ; print 2', '[1,2,]', 'xs = [\n    1,\n    2,\n]', 'xs = [\n    1,\n    2\n]', 'func x = x; func(123)',
-            'V = [x : Int, y : Int]; v = V[1,2]']) parseDocument(source);
-    } finally { setLooseSpacing(false); }
-    for (const source of ['x=1', 'func =\n    {\n        print "hello"\n    }', '{ print 1;print 2 }']) {
-        try { parseDocument(source); } catch { continue; }
-        throw new Error(`strict rules not restored: ${source}`);
+            'V = [x : Int, y : Int]; v = V[1,2]']) {
+        parseDocument(source);
+        if (!styleFindings(source).length) throw new Error(`no style finding: ${source}`);
     }
 });

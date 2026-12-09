@@ -1,5 +1,5 @@
+import { rejected } from "./style.ts";
 import { parse } from "../main.ts";
-import { APNError } from "../src/errors.ts";
 
 const invalid = [
     '    func = {\n        print "hi"\n    print "hi"\n}',
@@ -12,11 +12,7 @@ const invalid = [
 ];
 for (const source of invalid) {
     Deno.test(`invalid block layout: ${source}`, () => {
-        try { parse(source); } catch (error) {
-            if (error instanceof APNError) return;
-            throw error;
-        }
-        throw new Error("Expected syntax error");
+        if (!rejected(source)) throw new Error("Expected syntax error or style finding");
     });
 }
 for (const source of [

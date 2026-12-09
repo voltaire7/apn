@@ -208,46 +208,50 @@ class Parser {
         const holds: ("record" | "list" | "params")[] = [];
         const tight = this.tightCommas();
         for (const [index, t] of this.toks.entries()) {
-            if (t.k === "sym" && t.v === "=") this.checkEqualsSpacing(t);
+            if (t.k === "sym" && t.v === "=") this.style(() => this.checkEqualsSpacing(t));
             if (t.k === "sym" && t.v === ",") {
-                this.checkTrailingComma(index);
-                this.checkCommaSpacing(t, holds[holds.length - 1] ?? "params", tight.has(index), this.pairedCommas.has(index));
+                this.style(() => this.checkTrailingComma(index));
+                this.style(() => this.checkCommaSpacing(t, holds[holds.length - 1] ?? "params", tight.has(index), this.pairedCommas.has(index)));
             }
-            if (t.k === "sym" && t.v === ";") this.checkSemicolon(index);
-            this.checkOperatorSpacing(index);
-            if (t.k === "sym" && "([{".includes(t.v)) holds.push(t.v !== "[" ? "params" : this.opensRecord(index) ? "record" : "list");
+            if (t.k === "sym" && t.v === ";") this.style(() => this.checkSemicolon(index));
+            this.style(() => this.checkOperatorSpacing(index));
+            const kind = t.k === "sym" && "([{".includes(t.v) ? t.v !== "[" ? "params" : this.opensRecord(index) ? "record" : "list" : undefined;
+            if (t.k === "sym" && t.v in pairs) this.style(() => this.checkBracket(index, t, pairs));
+            if (kind) holds.push(kind);
             if (t.k === "sym" && ")]}".includes(t.v)) holds.pop();
-            if (t.k !== "sym" || !(t.v in pairs)) continue;
-            // Application is juxtaposition with a space: Vector3 [1,2,3],
-            // func (123) and run { x }, not Vector3[1,2,3], func(123) or run{ x }.
-            if ("([{".includes(t.v) && /[A-Za-z0-9_'")\]}]/.test(this.source[t.pos - 1] ?? "")) {
-                this.seen = t;
-                const example = { "[": "f [1, 2], not f[1, 2]", "(": "f (x), not f(x)", "{": "f { x }, not f{ x }" }[t.v];
-                throw new Error(`Parser: put a space before '${t.v}' to apply to it (write ${example})`);
-            }
-            const open = "{([".includes(t.v), brace = t.v === "{" || t.v === "}";
-            const neighbour = this.toks[index + (open ? 1 : -1)];
-            let gap: string;
-            if (neighbour?.k === "sym" && neighbour.v === pairs[t.v]) {
-                gap = this.source.slice(Math.min(t.pos, neighbour.pos) + 1, Math.max(t.pos, neighbour.pos));
-                if (gap === "" || /\n/.test(gap)) continue;
-                this.seen = t;
-                throw new Error(`Parser: write an empty ${brace ? "block" : "group"} as ${open ? t.v + pairs[t.v] : pairs[t.v] + t.v}`);
-            } else if (open) {
-                const rest = this.source.slice(t.pos + 1).split("\n", 1)[0];
-                if (/^\s*(#.*)?$/.test(rest)) continue;
-                gap = rest.match(/^\s*/)![0];
-                if (brace ? gap === " " : gap === "") continue;
-            } else {
-                const before = this.source.slice(this.source.lastIndexOf("\n", t.pos - 1) + 1, t.pos);
-                if (/^\s*$/.test(before)) continue;
-                gap = before.match(/\s*$/)![0];
-                if (brace ? gap === " " : gap === "") continue;
-            }
-            this.seen = t;
-            const side = open ? `after '${t.v}'` : `before '${t.v}'`;
-            throw new Error(brace ? `Parser: put exactly one space ${side} (write { x }, or {} when empty)` : `Parser: remove the space ${side} (write ${open ? t.v : pairs[t.v]}x${open ? pairs[t.v] : t.v})`);
         }
+    }
+    // One bracket's spacing (see checkBracketSpacing).
+    private checkBracket(index: number, t: Extract<Token, { k: "sym" }>, pairs: Record<string, string>): void {
+        // Application is juxtaposition with a space: Vector3 [1,2,3],
+        // func (123) and run { x }, not Vector3[1,2,3], func(123) or run{ x }.
+        if ("([{".includes(t.v) && /[A-Za-z0-9_'")\]}]/.test(this.source[t.pos - 1] ?? "")) {
+            this.seen = t;
+            const example = { "[": "f [1, 2], not f[1, 2]", "(": "f (x), not f(x)", "{": "f { x }, not f{ x }" }[t.v];
+            throw new Error(`Parser: put a space before '${t.v}' to apply to it (write ${example})`);
+        }
+        const open = "{([".includes(t.v), brace = t.v === "{" || t.v === "}";
+        const neighbour = this.toks[index + (open ? 1 : -1)];
+        let gap: string;
+        if (neighbour?.k === "sym" && neighbour.v === pairs[t.v]) {
+            gap = this.source.slice(Math.min(t.pos, neighbour.pos) + 1, Math.max(t.pos, neighbour.pos));
+            if (gap === "" || /\n/.test(gap)) return;
+            this.seen = t;
+            throw new Error(`Parser: write an empty ${brace ? "block" : "group"} as ${open ? t.v + pairs[t.v] : pairs[t.v] + t.v}`);
+        } else if (open) {
+            const rest = this.source.slice(t.pos + 1).split("\n", 1)[0];
+            if (/^\s*(#.*)?$/.test(rest)) return;
+            gap = rest.match(/^\s*/)![0];
+            if (brace ? gap === " " : gap === "") return;
+        } else {
+            const before = this.source.slice(this.source.lastIndexOf("\n", t.pos - 1) + 1, t.pos);
+            if (/^\s*$/.test(before)) return;
+            gap = before.match(/\s*$/)![0];
+            if (brace ? gap === " " : gap === "") return;
+        }
+        this.seen = t;
+        const side = open ? `after '${t.v}'` : `before '${t.v}'`;
+        throw new Error(brace ? `Parser: put exactly one space ${side} (write { x }, or {} when empty)` : `Parser: remove the space ${side} (write ${open ? t.v : pairs[t.v]}x${open ? pairs[t.v] : t.v})`);
     }
 
     // A binary operator has a space on both sides or neither (1 + 2, 1+2):
@@ -1524,6 +1528,17 @@ class Parser {
         return t.k === "ident" && (/^[A-Z]/.test(t.v) || (next.k === "sym" && (next.v === "." || isConstructorOperator(next.v))));
     }
 
+    // Where style findings go (see parse); a check's failure is recorded there
+    // and the scan goes on.
+    styleSink: StyleFinding[] = [];
+    private style(check: () => void): void {
+        try { check(); } catch (error) {
+            if (!(error instanceof Error) || error instanceof RangeError) throw error;
+            const t = this.seen;
+            this.styleSink.push({ message: error.message.replace(/^Parser: /, ""), pos: t ? t.pos : this.source.length, len: t ? tokLen(t) : 1 });
+        }
+    }
+
     // The index of the bracket closing the one at token index open.
     closer(open: number): number {
         let close = open + 1;
@@ -1535,17 +1550,16 @@ class Parser {
     }
 
     reportUnnecessary(): void {
-        const open = [...this.unnecessary].filter(([, redundant]) => redundant).map(([index]) => index).sort((a, b) => a - b)[0];
-        if (open === undefined) return;
-        const close = this.closer(open);
-        const text = this.source.slice(this.toks[open].pos, this.toks[close].pos + 1);
-        const shown = text.includes("\n") || text.length > 40 ? "this group" : `\`${text}\``;
-        // (A definition's whole right side ascribed is its declaration: in a
-        // record entry the parentheses end the type, so it says what to write.)
-        const says = this.unnecessaryHints.has(open) ? `${shown} is a declaration, written on the left` : `${shown} reads the same without them`;
-        throw new APNError("parse", `unnecessary parentheses: ${says}`, {
-            pos: this.toks[open].pos, len: 1, hint: this.unnecessaryHints.get(open) ?? "remove the ( and its )",
-        });
+        for (const open of [...this.unnecessary].filter(([, redundant]) => redundant).map(([index]) => index).sort((a, b) => a - b)) {
+            const close = this.closer(open);
+            const text = this.source.slice(this.toks[open].pos, this.toks[close].pos + 1);
+            const shown = text.includes("\n") || text.length > 40 ? "this group" : `\`${text}\``;
+            // (A definition's whole right side ascribed is its declaration: in a
+            // record entry the parentheses end the type, so it says what to write.)
+            const says = this.unnecessaryHints.has(open) ? `${shown} is a declaration, written on the left` : `${shown} reads the same without them`;
+            this.styleSink.push({ message: `unnecessary parentheses: ${says}`, pos: this.toks[open].pos, len: 1,
+                hint: this.unnecessaryHints.get(open) ?? "remove the ( and its )" });
+        }
     }
 
     // Lookahead: is the statement  pattern = expr ? Restores the token index.
@@ -2143,9 +2157,8 @@ class Parser {
             while (this.toks[j] && this.toks[j].k === "newline") j++;
             if (this.toks[j] && this.toks[j].k === "indent") {
                 const first = this.toks[j + 1];
-                if (first?.k === "sym" && first.v === "{" && !looseSpacing) {
-                    this.i = j + 1;
-                    throw new Error(`Parser: a definition's opening { must be on the same line as '${operator}'`);
+                if (first?.k === "sym" && first.v === "{") {
+                    this.styleSink.push({ message: `a definition's opening { goes on the same line as '${operator}'`, pos: first.pos, len: 1 });
                 }
                 // A body on the next line is a statement of its own level.
                 const outerIndent = this.statementIndent;
@@ -2811,10 +2824,10 @@ function literalEnd(source: string, pos: number): number {
     return at + 1;
 }
 
-// Loose spacing (apn --loose): none of the spacing rules apply.
-let looseSpacing = false;
-export function setLooseSpacing(loose: boolean): void { looseSpacing = loose; }
-export function getLooseSpacing(): boolean { return looseSpacing; }
+// A style finding: a spelling the parser reads but the house style writes
+// otherwise (spacing, layout, line length, parentheses). Style is no part of
+// the language: only the linter asks for findings (see parse).
+export type StyleFinding = { message: string; pos: number; len: number; hint?: string };
 // Whether programs run and are checked with the prelude (apn --no-prelude:
 // without it, only the intrinsics and what a program defines).
 let preludeUsed = true;
@@ -2825,7 +2838,7 @@ export function getPreludeUsed(): boolean { return preludeUsed; }
 // character or number literal on it, and its comment, counting as one: a line
 // may overflow only by what cannot be broken.
 export const MAX_LINE_LENGTH = 99;
-function checkLineLengths(src: string, toks: Token[]): void {
+function checkLineLengths(src: string, toks: Token[], findings: StyleFinding[]): void {
     const width = (from: number, to: number) => [...src.slice(from, to)].length;
     // Each literal's source span, from where it starts to where it ends.
     const literals: Array<[number, number]> = [];
@@ -2847,20 +2860,19 @@ function checkLineLengths(src: string, toks: Token[]): void {
             }
             const parts = [[comment, end], ...spans.map(([a, b]) => [a, Math.min(b, end)])].filter(([a, b]) => a < b);
             const counted = length - parts.reduce((sum, [a, b]) => sum + width(a, b) - 1, 0);
-            if (counted > MAX_LINE_LENGTH) {
-                const e = new APNError("parse", `line is ${counted} characters long, counting each literal and comment as one; the limit is ${MAX_LINE_LENGTH}`, {
-                    pos: start + [...line].slice(0, MAX_LINE_LENGTH).join("").length, len: 1,
-                    hint: "break it: a deeper line continues an application's arguments, an operator chain, a list item or a record field",
-                });
-                e.src = src;
-                throw e;
-            }
+            if (counted > MAX_LINE_LENGTH) findings.push({
+                message: `line is ${counted} characters long, counting each literal and comment as one; the limit is ${MAX_LINE_LENGTH}`,
+                pos: start + [...line].slice(0, MAX_LINE_LENGTH).join("").length, len: 1,
+                hint: "break it: a deeper line continues an application's arguments, an operator chain, a list item or a record field",
+            });
         }
         start = end + raw.length - line.length + 1;
     }
 }
 
-export function parse(src: string, file = "<repl>"): TopLevel[] {
+// style: where to put style findings, which only the linter asks for; without
+// it the style checks do not run.
+export function parse(src: string, file = "<repl>", style?: StyleFinding[]): TopLevel[] {
     let toks: Token[];
     try {
         toks = lex(src);
@@ -2868,17 +2880,18 @@ export function parse(src: string, file = "<repl>"): TopLevel[] {
         if (err instanceof APNError) err.src = src;
         throw err;
     }
-    if (!looseSpacing) checkLineLengths(src, toks);
+    if (style) checkLineLengths(src, toks, style);
     const p = new Parser(toks, src, file);
+    if (style) p.styleSink = style;
     const outerFixities = fileFixities;
     fileFixities = new Map();
     try {
         declareFixities(toks, fileFixities);
         p.checkColons();
-        if (!looseSpacing) p.checkBracketSpacing();
+        if (style) p.checkBracketSpacing();
         const out = p.parseTopLevel();
         p.applyDeclarations(out);
-        if (!looseSpacing) p.reportUnnecessary();
+        if (style) p.reportUnnecessary();
         liftGuards(out);
         const grouped = groupClauses(out);
         rejectOldSpellings(grouped);

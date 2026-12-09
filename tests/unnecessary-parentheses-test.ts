@@ -1,6 +1,7 @@
-import { exprToSource, parse, setLooseSpacing } from "../src/parser.ts";
+import { exprToSource, parse } from "../src/parser.ts";
+import { rejected, styleFindings } from "./style.ts";
 
-// Parentheses that do not change how an expression reads are an error.
+// Parentheses that do not change how an expression reads are a style finding.
 for (const source of [
     "print (5)",
     "list >>= (x -> x * 2)",
@@ -29,11 +30,8 @@ for (const source of [
     "f x = (x : Int)",
     "r = [x = (1 : Int8), y = 2]",
 ]) Deno.test(`unnecessary parentheses: ${source}`, () => {
-    try { parse(source); } catch (error) {
-        if (String(error).includes("unnecessary parentheses")) return;
-        throw error;
-    }
-    throw new Error("accepted");
+    parse(source);
+    if (!styleFindings(source).some(f => f.message.includes("unnecessary parentheses"))) throw new Error("accepted");
 });
 
 // A ternary inside a ternary needs its parentheses, in any of its places.
@@ -77,12 +75,11 @@ for (const source of [
     "a - (-1) = a",
     // X = (A | B) is the union; bare, the statement declares constructors.
     "IS = (Int | String)",
-]) Deno.test(`necessary parentheses: ${source}`, () => { parse(source); });
-
-Deno.test("--loose accepts unnecessary parentheses", () => {
-    setLooseSpacing(true);
-    try { parse("print (5)"); } finally { setLooseSpacing(false); }
+]) Deno.test(`necessary parentheses: ${source}`, () => {
+    if (rejected(source)) throw new Error("rejected");
 });
+
+Deno.test("unnecessary parentheses still parse", () => { parse("print (5)"); });
 
 // A definition's parameters read as arguments do, so a cons is parenthesized.
 for (const source of [
@@ -163,9 +160,5 @@ for (const source of ['print ("ab" : String)', 'n = ("ab" : String) ++ "c"', 'n 
     Deno.test(`needed parentheses around an ascription: ${source}`, () => { parse(source); });
 }
 Deno.test("an ascribed right side says to declare it", () => {
-    try { parse("r = [x = (1 : Int8), y = 2]"); } catch (error) {
-        if (String(error).includes("is a declaration, written on the left")) return;
-        throw error;
-    }
-    throw new Error("accepted");
+    if (!styleFindings("r = [x = (1 : Int8), y = 2]").some(f => f.message.includes("is a declaration, written on the left"))) throw new Error("accepted");
 });

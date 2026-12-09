@@ -9,7 +9,7 @@
 // =====================================================================
 
 import { CLI_HELP, readCliOptions, VERSION } from "./src/cli-options.ts";
-import { setLooseSpacing, setPreludeUsed } from "./src/parser.ts";
+import { setPreludeUsed } from "./src/parser.ts";
 import { formatFileReadError } from "./src/errors.ts";
 import { setCheckBudget } from "./src/type-checker.ts";
 import { setTreeRunner } from "./src/sk.ts";
@@ -21,14 +21,13 @@ export { lex } from "./src/lexer.ts";
 // ---------------- main ----------------
 
 if (import.meta.main) {
-    const { args: _args, literalFile, loose, noPrelude, trees, checkBudget, error } = readCliOptions(Deno.args);
+    const { args: _args, literalFile, noPrelude, trees, checkBudget, error } = readCliOptions(Deno.args);
     if (error) {
         const label = Deno.stderr.isTerminal() ? "\x1b[1;31merror:\x1b[0m" : "error:";
         console.error(`${label} ${error}`);
         Deno.exit(2);
     }
 
-    setLooseSpacing(loose);
     setPreludeUsed(!noPrelude);
     setTreeRunner(trees);
     if (checkBudget !== undefined) setCheckBudget(checkBudget);

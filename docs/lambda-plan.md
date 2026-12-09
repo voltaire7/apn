@@ -468,7 +468,8 @@ language; how the interpreter is built changes during the Rust rewrite.
       `[x + 1]` in the run and the checker (fc6340c); the code type removed
       (18d05fb); `toAST` gives terms, `Sym` names and `App` applications
       (a3f1f43), the syntax tools and the meta reader and evaluator ported
-      to terms. Left: syntax style moved to the linter.
+      to terms; syntax style moved to the linter (`--loose` gone: every program
+      is read loosely, the linter warns).
    3. Extract the language-neutral corpus (`.apn` programs and their expected
       output) from the tests. Inert free symbols are built in the Rust engine
       (the user's choice: the TypeScript interpreter is no rewriting engine,

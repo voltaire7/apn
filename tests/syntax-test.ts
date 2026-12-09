@@ -1,5 +1,6 @@
 import { Interpreter } from "../src/interp.ts";
 import { parse } from "../src/parser.ts";
+import { styleFindings } from "./style.ts";
 
 // toAST gives code, a list's items as written, as terms (literals, lists, Sym
 // names and App applications); lib/std/syntax.apn's fromAST gives a term's
@@ -14,7 +15,7 @@ const shown = (i: Interpreter, source: string, raw = false) => i.renderString(i.
 // f applied to source, in parentheses only where they are needed.
 function applied(f: string, source: string): string {
     const grouped = `${f} (${source})`;
-    try { parse(grouped); } catch (e) { if (/unnecessary parentheses/.test(String(e))) return `${f} ${source}`; }
+    if (styleFindings(grouped).some(finding => finding.message.includes("unnecessary parentheses"))) return `${f} ${source}`;
     return grouped;
 }
 

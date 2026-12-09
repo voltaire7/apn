@@ -9,12 +9,12 @@ repeatable, as described below. `tests/semantics-test.ts` asserts these rules.
 
 ### Layout and blocks
 
-Layout and spacing are rigid on purpose: much APN code is written by coding
-agents, and a language that accepts only one tidy spelling of each line keeps
-them from writing ugly production code. So spacing is checked, not formatted:
-indentation, the spaces around operators and `=`, and comma spacing each have
-one correct form, and any other is a syntax error saying which (`--loose`
-accepts any spacing).
+Layout decides how statements group, so it is part of the language;
+spacing is not. The parser reads any spacing it can, and the house style (one
+tidy spelling of each line, since much APN code is written by coding agents)
+is a linter's: `apn --lint` reports each place that writes otherwise, as a
+warning saying which, and so does the language server. The repository's own
+APN keeps it (`tests/house-style-test.ts`).
 
 Indentation is strict: every nested level is exactly four spaces deeper than
 its parent (`+2`, `+8`, and other steps are syntax errors). Blank and
@@ -88,7 +88,8 @@ statement's value (`(x = 4; x * 3)` and `{ x = 4; x * 3 }` are both `12`), and a
 There are no tuples: `(1, 2)` is a syntax error; use a list such as
 `[213,"hello"]` for mixed values.
 
-Spacing is part of the syntax (a parse error otherwise):
+The house style for spacing (a lint warning otherwise; the spellings still
+parse, except where a spacing reads as something else, as `[x:1]` does):
 
 - A binding's `=` has one space on each side: `x = 1`, not `x=1` or `x  = 1`.
 - A `,` follows its item directly. When no item it separates has a space in
@@ -99,7 +100,7 @@ Spacing is part of the syntax (a parse error otherwise):
   number, string, character, Bool and list, so `[1,2.5,1/2]` and `["a","b"]`
   stay as they are). The items are a line's in one
   bracket, so `[[1,2],[3]]` but `[[1 + 1], [3]]`, and `[1, 2]` or `[1 + 1,2]` is
-  an error. This covers list items and patterns, record fields, bare
+  a warning. This covers list items and patterns, record fields, bare
   selections (`v.[x,y]`), ranges (`[1,3..9]`), `match` clause lists and import
   lists. A bracket just before `=` or `->` pairs its items with the bracket just
   after it, so both sides count as one: `[a, b] = [f 1, 2]`,
@@ -107,13 +108,13 @@ Spacing is part of the syntax (a parse error otherwise):
   `[x, y] -> [x + x, y + y]`, but `[a,b] = [1,2]`. Lambda parameters, which start a spaced lambda, always take one space:
   `x, y -> x + y`, `(x : Int), y -> x`.
 - A `,` separates two items on one line. A newline already separates items,
-  so a `,` ending a line is an error, as is a trailing one (`[1,2,]`); a
+  so a `,` ending a line is a warning, as is a trailing one (`[1,2,]`); a
   multi-line list or record puts one item per line without commas (or several
   per line, `1,2`, separated by commas).
 - Application is juxtaposition with a space, also before a list, a group or a
   block: `sum [1,2,3]`, `func (f x)` and `run { x }`, not `sum[1,2,3]`,
   `func(f x)` or `run{ x }` (a `[`, `(` or `{` directly after a name, literal
-  or closing bracket is an error). Selections keep their dot: `v.[x,y]`,
+  or closing bracket is a warning). Selections keep their dot: `v.[x,y]`,
   `v.(key)`, `obj.{ x + 1 }`.
 - A binary operator has a space on both sides or neither: `1 + 2` or `1+2`,
   not `1 +2` or `1+ 2`, except that a space before `-` or `!` alone passes a
@@ -132,12 +133,12 @@ Spacing is part of the syntax (a parse error otherwise):
 - A `;` only separates two statements on one line, written `print 1; print 2`
   (no space before, one after). A newline already ends a statement, so a `;`
   at the end of a line, at the start of one, doubled (`;;`), or next to a
-  bracket's inside (`{ print 1; }`) is an error. `--loose` lifts all of
-  these, so `{ print 1;print 2 }` and a `;` at a line's end are accepted there.
-  It lifts the 99-character line limit, and the parentheses rule below, too.
+  bracket's inside (`{ print 1; }`) is a warning too, as is a line over 99
+  characters (each literal and comment counting as one) and the parentheses
+  below.
 
 Parentheses appear only where they change how code reads: a group that reads
-the same without them is a parse error (`unnecessary parentheses`). So
+the same without them is a lint warning (`unnecessary parentheses`). So
 `print 5`, `print r.x`, `f -1`, `a + b * c`, `(f x) y` as `f x y`, a lambda
 that ends its expression takes the rest without them: `xs >>= x -> f x`, and a
 definition ascribed whole is declared, `x : T = e` for `x = (e : T)` (in a
@@ -179,9 +180,9 @@ name, `True` and `False` too (in a record, the field: `[Some = f, True = 1]`).
 Lists print the same way: `print [1,2,[3]]` shows `[1,2,[3]]` and records show
 `[x = 1, y = 2]`. A list prints its items once its `,` is decided: when an item
 has a space, the list ends, or sixteen items are held, so an infinite one
-streams after its first sixteen (whose spacing it then keeps). `apn --loose` (or the language server's `looseSpacing` option)
-turns every spacing rule off, and lets a definition's `{` start on the next,
-indented line (`func =` then `    {`, with the `}` aligned under the `{`).
+streams after its first sixteen (whose spacing it then keeps). A definition's
+`{` may start on the next, indented line (`func =` then `    {`, with the `}`
+aligned under the `{`), which the house style writes on the `=` line.
 
 ### Functions and conditionals
 
