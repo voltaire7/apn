@@ -370,16 +370,28 @@ built as one engine, the checker's own evaluator (see one-core.md, Obstacles).
   term; `>>=` has ordinary prelude rules; the runner is a small loop that
   reads an action term's constructor, performs the effect, and continues with
   the term that follows (Haskell's free-monad design).
-- **Open, to re-measure before deciding**: should typed patterns only test?
+- **Open, measured, awaiting the user**: should typed patterns only test?
   Today they convert (`(x : Float)` takes `1`), and clauses are ranked by the
   value given mostly because of that (`(x : Int)` before `(x : Int8)` for a
   plain `5`); the two stand or fall together. If patterns only test, clause
   order comes from the patterns alone (written order, or most specific first
-  as in Mathematica). The user rejected this twice (89 tests broke), but much
-  may have changed: a constructor's field is construction, which can keep
-  converting as `:` does (`Percent (p : Float)`), and `UInt` is a refinement
-  of `Int`, so `take 2` only tests membership. Re-run the measurement under
-  the new model and bring the user the result.
+  as in Mathematica). Measured (December 2026): the run's typed patterns
+  matched as today, failing wherever the match changed the value (a String
+  seen as its characters, a named value as its base, and a number a type
+  holds without loss, 2 as a `UInt`, counted as unchanged): 146 of 5,510
+  tests fail. About 50 are function and action contracts
+  (`(f : Int -> Int)`, `(a : IO _)`), which wrap the value and pass when a
+  typed pattern checks lazily, as the framing below proposes. The ~95 real
+  conversions: a positional list made a record (`(v : [x : _])` given `[1]`,
+  `Pt = [x : Float, y : Float]` given `[1,2]`; about 50); a number's
+  representation changed (`(x : Float)` keeping `1` where tests expect `1.0`,
+  `2.0` given to `(x : Int)`, `Percent (x : Float)` given `150`; about 35);
+  `to` instances (`f (b : Box Int)` given `4`; 4); `Char` and `Int`
+  (`(c : Char)` given `98`; 4). Each would become explicit at the call
+  (`([1,2] : Pt)`, `to Float n`, `to (Box Int) 4`). `UInt` is a built-in
+  numeric type, not a refinement (`isType UInt 2` is `False`); making the
+  sized and unsigned integers refinements of `Int` would make `2` one of them
+  without conversion.
 
 Framing (decided): S/K is what a program means, rewriting is how it is
 written and run.
