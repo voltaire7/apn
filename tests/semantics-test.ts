@@ -595,6 +595,15 @@ f (t x) = [t,x]
 f _ = []
 g = t x y -> [t,x,y]
 print [f (List Int), f 5, g (Vect 2 Int)]`, ["[[List,Int],[],[Vect,2,Int]]"]);
+// Joined code binds the names its items read, but not a function's parameter,
+// given when the function was applied; a binding written in the function does.
+example("joined code does not rebind a parameter", `
+y = 5
+f n = [n + 1]
+g n = [n = 7, n + 1]
+code = [x = 1] ++ [x + 1]
+code 0 = (x = 10)
+print [do ([y = 1] ++ [y + 1]), do ([n = 7] ++ f 2), do (g 2), do code]`, ["[2,3,8,11]"]);
 // debug computes a value's outer layer, as any use does first, and shows each
 // part inside it as the term that makes it: data built with :: or a
 // constructor as a written list is, a tail that is a term as one.

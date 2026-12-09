@@ -36,11 +36,12 @@ import { charLiteral, itemsText, literalKind, spacedItem, stringLiteral } from "
 // An item of a list as written (see Interpreter.written).
 // runs: an x <- m item, whose names are bound when the code runs (see do);
 // joined: the bindings code joined before it gave it when it last ran.
-type Written = { expr: Expr; env: Env; binds?: Map<string, Value>; runs?: boolean; joined?: Map<string, Value> };
+type Written = { expr: Expr; env: Env; binds?: Map<string, Value>; runs?: boolean; joined?: Map<string, Value>; joinedFrom?: Map<string, Env> };
 // Code running item by item: the bindings so far, the names bound
 // differently than when the items after were written, and the scope the
 // current run of items written in one scope shares.
-type CodeState = { before: Map<string, Value>; changed: Set<string>; env?: Env; scope?: Env; running?: Set<string> };
+// from: the scope of the item that made each binding in before.
+type CodeState = { before: Map<string, Value>; from?: Map<string, Env>; changed: Set<string>; env?: Env; scope?: Env; running?: Set<string> };
 
 // Natives by name, and the intrinsics (intrinsics.add, ...) as fields of one record.
 function bindNatives(env: Env, natives: Iterable<readonly [string, number]>): void {
@@ -2554,6 +2555,7 @@ export class Interpreter {
                 const tree = treeRunner && f.params.length === 1 && f.env ? this.treeOf(f.body, [{ params: whole.map((name): Pattern => ({ p: "var", name })), body: f.body }], whole.length, "<lambda>", f.env) : undefined;
                 if (tree) return [...f.applied ?? [], arg].reduce((g: Value, x) => this.apply(g, x), tree);
                 const child = new Env(f.env);
+                child.parameters = true;
                 child.setLocal(f.params[0], arg);
                 if (f.params.length === 1) {
                     if (tail) return new TailCall(f.body, child);
@@ -2705,6 +2707,7 @@ export class Interpreter {
                 for (let i = 0; fits && i < clause.params.length; i++) fits = this.matchPattern(clause.params[i], args[i], binds);
                 if (!fits) continue;
                 const child = binds.size ? new Env(home(clause)) : home(clause);
+                if (binds.size) child.parameters = true;
                 for (const [k, v] of binds) child.setLocal(k, v);
                 this.env = child;
                 if (clause.guard && !this.truthy(this.eval(clause.guard))) continue;
@@ -3160,14 +3163,23 @@ export class Interpreter {
     // block's statements do (a function's clauses written as items merge).
     // A binding's item is its value; the names it binds go in state.
     private runItem(item: Written, state: CodeState): Value {
+        // A binding before an item reaches a name it reads, unless the name is a
+        // parameter of a function the binding was written outside of: a
+        // parameter is given when its function is applied ([n = 7] ++ f 2 with
+        // f n = [n + 1] is [["n", 7], 3]).
+        const reaches = (name: string, from: Env | undefined) => {
+            const scope = item.env.parameterScope(name);
+            return !scope || !!from?.within(scope);
+        };
         if (state.env !== item.env || !state.scope) {
             state.env = item.env;
             state.scope = new Env(item.env);
-            for (const [name, value] of state.before) state.scope.setLocal(name, value);
+            for (const [name, value] of state.before) if (reaches(name, state.from?.get(name))) state.scope.setLocal(name, value);
         }
         // What earlier joins gave it, unless the code before it now binds the name.
-        for (const [name, value] of item.joined ?? []) if (!state.before.has(name)) state.scope.setLocal(name, value);
+        for (const [name, value] of item.joined ?? []) if (!state.before.has(name) && reaches(name, item.joinedFrom?.get(name))) state.scope.setLocal(name, value);
         const joined = item.joined || state.before.size ? new Map([...item.joined ?? [], ...state.before]) : undefined;
+        const joinedFrom = joined ? new Map([...item.joinedFrom ?? [], ...state.from ?? []]) : undefined;
         const old = this.env;
         this.env = state.scope;
         try {
@@ -3178,8 +3190,8 @@ export class Interpreter {
                 state.scope = this.env;
                 const names = [expr.def.name, ...expr.def.variants.map(v => v.tag)].filter(name => this.env.map.has(name));
                 const binds = new Map(names.map(name => [name, this.env.get(name)!]));
-                for (const [name, bound] of binds) { state.before.set(name, bound); state.changed.add(name); }
-                return this.writtenAs(mkList([]), { expr, env: item.env, binds, joined });
+                for (const [name, bound] of binds) this.bindBefore(state, name, bound, item.env);
+                return this.writtenAs(mkList([]), { expr, env: item.env, binds, joined, joinedFrom });
             }
             // [..] = r binds r's fields for the items after it, as a binding does
             // (one of a record an x <- m item binds runs only when the code does).
@@ -3191,19 +3203,19 @@ export class Interpreter {
                     if (record.kind !== "record") throw new APNError("runtime", "[..] opens a record");
                     for (const [name, value] of record.v) binds.set(name, value);
                 }
-                for (const [name, bound] of binds) { this.env.setLocal(name, bound); state.before.set(name, bound); state.changed.add(name); }
+                for (const [name, bound] of binds) { this.env.setLocal(name, bound); this.bindBefore(state, name, bound, item.env); }
                 state.scope = this.env;
-                return this.writtenAs(mkList([]), { expr, env: item.env, binds, joined });
+                return this.writtenAs(mkList([]), { expr, env: item.env, binds, joined, joinedFrom });
             }
-            if (expr.t !== "stmDef" && expr.t !== "patDef") return this.writtenAs(this.delay(expr), { expr, env: item.env, joined });
+            if (expr.t !== "stmDef" && expr.t !== "patDef") return this.writtenAs(this.delay(expr), { expr, env: item.env, joined, joinedFrom });
             // x <- m: its value is the action m; x is bound when the code runs
             // (do runs m and joins x = its result before the items after it).
             if (expr.t === "patDef" && expr.eager) {
                 const binds = new Map(patternVariables(expr.pattern).map(name => [name, this.defer(() => {
                     throw new APNError("runtime", `'${name}' is bound when the code runs`, { hint: "run the list with do, which runs each x <- m in turn" });
                 })]));
-                for (const [name, bound] of binds) { this.env.setLocal(name, bound); state.before.set(name, bound); state.changed.add(name); (state.running ??= new Set()).add(name); }
-                return this.writtenAs(this.delay(expr.value), { expr, env: item.env, binds, runs: true, joined });
+                for (const [name, bound] of binds) { this.env.setLocal(name, bound); this.bindBefore(state, name, bound, item.env); (state.running ??= new Set()).add(name); }
+                return this.writtenAs(this.delay(expr.value), { expr, env: item.env, binds, runs: true, joined, joinedFrom });
             }
             // Some v = m takes a value apart, as a pattern binding does.
             const existing = expr.t === "stmDef" && /^[A-Z]/.test(expr.name) ? this.env.get(expr.name) : undefined;
@@ -3214,8 +3226,8 @@ export class Interpreter {
             else this.evalDef((expr as Extract<Expr, { t: "stmDef" }>).name, (expr as Extract<Expr, { t: "stmDef" }>).clauses);
             state.scope = this.env;
             const binds = new Map((pattern ? patternVariables(pattern) : [(expr as Extract<Expr, { t: "stmDef" }>).name]).map(name => [name, this.env.get(name)!]));
-            for (const [name, bound] of binds) { state.before.set(name, bound); state.changed.add(name); }
-            return this.writtenAs(this.boundValue([...binds.keys()].filter(name => name !== "_")), { expr, env: item.env, binds, joined });
+            for (const [name, bound] of binds) this.bindBefore(state, name, bound, item.env);
+            return this.writtenAs(this.boundValue([...binds.keys()].filter(name => name !== "_")), { expr, env: item.env, binds, joined, joinedFrom });
         } finally { this.env = old; }
     }
     // The value a binding has, as a list item and as a block's last statement
@@ -3261,10 +3273,18 @@ export class Interpreter {
     }
     // The bindings a kept item makes, for the items after it.
     private keepItem(item: Value, state: CodeState): void {
-        for (const [name, bound] of this.written(item)?.binds ?? []) {
+        const written = this.written(item);
+        for (const [name, bound] of written?.binds ?? []) {
             state.before.set(name, bound);
+            (state.from ??= new Map()).set(name, written!.env);
             state.scope?.setLocal(name, bound);
         }
+    }
+    // A binding an item written in from makes for the items after it.
+    private bindBefore(state: CodeState, name: string, bound: Value, from: Env): void {
+        state.before.set(name, bound);
+        (state.from ??= new Map()).set(name, from);
+        state.changed.add(name);
     }
     // The items after code was joined or changed before them: one that reads a
     // name bound differently now runs again (runItem); any other is kept, its
@@ -3274,7 +3294,7 @@ export class Interpreter {
         return this.defer(() => {
             const cell = this.cell(rest);
             if (cell === null) return mkList([]);
-            const next: CodeState = { ...state, before: new Map(state.before), changed: new Set(state.changed) };
+            const next: CodeState = { ...state, before: new Map(state.before), from: new Map(state.from), changed: new Set(state.changed) };
             const item = this.written(cell.head);
             let head = cell.head;
             if (item && mentions(item.expr, next.changed)) head = this.runItem(item, next);
@@ -3890,6 +3910,7 @@ export class Interpreter {
             if (!clause.params.every((p, i) => this.matchPattern(p, args[i], binds))) throw new APNError("runtime", `no clause of '${f.name}' matches the given arguments`);
         } finally { this.env = caller; }
         const child = new Env(f.env);
+        child.parameters = true;
         for (const [k, v] of binds) child.setLocal(k, v);
         this.env = child;
         try { return this.eval(clause.body); } finally { this.env = caller; }

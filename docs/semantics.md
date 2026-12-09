@@ -531,7 +531,10 @@ the code yields, an `x <- m` item none, as `filter` may. A pattern
 binding's item matches when a name it binds is first used. An item may read a
 name bound nowhere where it is written: the list is open code, which code
 joined before it may complete. `++` joins code: the items after a binding see
-it, wherever they were written, and it wins over a name visible there:
+it, wherever they were written, and it wins over a name visible there, except a
+function's parameter: a parameter is given when its function is applied, so
+code joined from outside the function does not rebind it (a binding written
+inside the function does, as in a block):
 
 ```apn
 code = [x = 1] ++ [x + 1]
@@ -539,6 +542,10 @@ debug code                  # [x = 1, x + 1]
 print code                  # [["x", 1], 2]
 y = 100
 print ([y = 1] ++ [y + 1])  # [["y", 1], 2]
+f n = [n + 1]
+print ([n = 7] ++ f 2)      # [["n", 7], 3]
+g n = [n = 7, n + 1]
+print (g 2)                 # [["n", 7], 8]
 ```
 
 An item update replaces the item with the code on its right, run in the list

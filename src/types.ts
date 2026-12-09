@@ -233,6 +233,9 @@ export class Env {
     known?: Known;
     // Whether this scope is a root of its tree (see rootOfTree).
     treeRoot = false;
+    // Whether this scope holds a function's parameters, given when it is
+    // applied: code joined from outside the function does not rebind them.
+    parameters = false;
 
     constructor(parent: Env | null = null, version = false) {
         this.parent = parent;
@@ -246,6 +249,17 @@ export class Env {
         this.known ??= { values: new Map(), seen: new Map() };
         this.treeRoot = true;
         for (const [name, v] of this.map) this.bound(name, v);
+    }
+
+    // The scope of parameters that binds a name visible here, if one does.
+    parameterScope(name: string): Env | undefined {
+        for (let e: Env | null = this; e; e = e.parent) if (e.map.has(name)) return e.parameters ? e : undefined;
+        return undefined;
+    }
+    // Whether this scope is scope or inside it.
+    within(scope: Env): boolean {
+        for (let e: Env | null = this; e; e = e.parent) if (e === scope) return true;
+        return false;
     }
 
     // The scope a version continues: where new names are defined.
