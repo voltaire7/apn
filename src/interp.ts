@@ -3442,6 +3442,45 @@ export class Interpreter {
     // A value's code: a list's or record's literal as written, a list's items
     // as written (an item without, as its value's code), anything else as its
     // value is shown.
+    // debug's text: the value's outer layer, computed as any use computes it
+    // first, and each part inside it as the term that makes it, whatever has
+    // been computed since ([1 + 1] is [1 + 1], 1 + 1 :: [] too, 1 + 1 is 2). A
+    // list's cells are its layer as far as they are written; a tail that is a
+    // term shows as one (0 :: xs). A part made with no term shows its own layer.
+    private layerText(v: Value): string {
+        const value = this.dataValue(v);
+        const items = this.literalItems.get(value) ?? this.recordCode.get(value)?.exprs;
+        const literal = items && literals.get(items);
+        const original = literal && this.originalText(literal);
+        if (original) return original;
+        const part = (x: Value) => { const text = this.termText(x); return /\s/.test(text) && !/^[[({"']/.test(text) ? `(${text})` : text; };
+        if (this.isList(value) && value.kind !== "range" && value.kind !== "floatRange" && value.kind !== "rationalRange") {
+            const heads: string[] = [];
+            for (let rest: Value = value; ;) {
+                checkInterrupt();
+                const cell = this.cell(rest);
+                if (!cell) return `[${itemsText(heads)}]`;
+                heads.push(this.termText(cell.head));
+                const tail = this.term(cell.tail);
+                if (tail.kind === "thunk" && tail.body.t !== "list") return [...heads.map(h => /\s/.test(h) ? `(${h})` : h), part(tail)].join(" :: ");
+                rest = tail;
+            }
+        }
+        if (value.kind === "variant" && value.v.length) return [value.tag, ...value.v.map(part)].join(" ");
+        if (value.kind === "record") return `[${value.v.map(([key, field]) => `${key} = ${this.termText(field)}`).join(", ")}]`;
+        return this.renderString(value);
+    }
+    // (A value wrapped by a check, as :: checks its tail, has the term it checks.)
+    private term(v: Value): Value {
+        while (v.kind === "deferred" && v.describes) v = v.describes;
+        return v;
+    }
+    private termText(v: Value): string {
+        v = this.term(v);
+        const written = this.written(v);
+        if (written) return exprToSource(written.expr, { kind: "item", min: 0, follows: -1 });
+        return v.kind === "thunk" ? exprToSource(v.body, { kind: "item", min: 0, follows: -1 }) : this.layerText(v);
+    }
     private writtenText(v: Value): string {
         const value = this.dataValue(v);
         const items = this.literalItems.get(value) ?? this.recordCode.get(value)?.exprs;
@@ -5914,7 +5953,7 @@ export class Interpreter {
         // debug shows a value as code: a list's items as written, any other value
         // as source writes it (strings quoted), highlighted on a terminal.
         if (name === "debug") {
-            const text = this.writtenText(argsIn[0]);
+            const text = this.layerText(argsIn[0]);
             console.log(this.paint ? this.paint(text, "code") : text);
             return mkList([]);
         }

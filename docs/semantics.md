@@ -480,14 +480,21 @@ with another arity. `_` reads nothing: `isType (Option _) (Some missing)` is
 ### Code
 
 A list keeps its items as written, each in the scope it was written in: a list
-is code, edited as any list is. `debug` shows a value as code (a list's items
-as written, a string quoted), `print` shows its values, and `reduce xs` is the
-values alone, a list that is no longer code, so `print xs` is
+is code, edited as any list is. `debug` shows a value's outer layer, computed
+as any use computes it first, and each part inside it as the term that makes
+it, whatever has been computed since; `print` shows its values, and `reduce xs`
+is the values alone, a list that is no longer code, so `print xs` is
 `debug (reduce xs)`:
 
 ```apn
 debug [1 + 1, 2]            # [1 + 1, 2]
 print [1 + 1, 2]            # [2,2]
+debug (1 + 1)               # 2: a number has no parts
+debug (1 + 1 :: [])         # [1 + 1]: the same value as [1 + 1]
+debug (Box (1 + 1))         # Box (1 + 1), with Box x = _
+debug (0 :: xs)             # 0 :: xs: a tail that is a term shows as one
+ys = 1 :: ys
+debug ys                    # 1 :: ys
 ```
 
 Code that has no value, because evaluating it needs a name it uses that is

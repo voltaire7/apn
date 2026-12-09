@@ -595,6 +595,19 @@ f (t x) = [t,x]
 f _ = []
 g = t x y -> [t,x,y]
 print [f (List Int), f 5, g (Vect 2 Int)]`, ["[[List,Int],[],[Vect,2,Int]]"]);
+// debug computes a value's outer layer, as any use does first, and shows each
+// part inside it as the term that makes it: data built with :: or a
+// constructor as a written list is, a tail that is a term as one.
+example("debug shows the outer layer, each part as its term", `
+Box x = _
+xs = [1,2]
+ys = 1 :: ys
+debug (1 + 1)
+debug [1 + 1]
+debug (1 + 1 :: [])
+debug (Box (1 + 1))
+debug (0 :: xs)
+debug ys`, ["2", "[1 + 1]", "[1 + 1]", "Box (1 + 1)", "0 :: xs", "1 :: ys"]);
 example("types that construct, and typed patterns of any parameters", `
 m : HashMap _ _ = [["a", 1]]
 c = Mutable 0
