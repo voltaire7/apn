@@ -1,0 +1,31 @@
+# The corpus
+
+The language's observable behavior as data, for any implementation to run
+(the plan's step before the Rust interpreter: `docs/lambda-plan.md`). Each
+`.jsonl` file holds one session per line, extracted from the test file of its
+name by `extract.ts`:
+
+```json
+{"test": "...", "checked": true, "steps": [
+  {"source": "x = 1\nx + 1", "stdout": "", "value": "2"},
+  {"source": "print missing", "stdout": "", "error": "type: unbound variable 'missing'"}
+]}
+```
+
+A session is one interpreter, fresh (with the prelude), statically checked
+before each run where `checked` is true. Each step runs its `source` as one
+program after the steps before it, in the same scope (a REPL submission's
+reading: the program's value is its last statement's). `stdout` is all it
+printed. `value` is that value as `renderString` shows it (`raw`: strings
+unquoted), present where the test looked at it; `error` is the error it failed
+with, `kind: message` (lex, parse, type or runtime). A session is kept only if
+a fresh interpreter reproduces it exactly, so it needs nothing outside APN.
+
+`planned.jsonl` is written by hand: sessions for decided behavior the
+TypeScript interpreter does not have (inert free symbols), marked
+`"planned": true`, the Rust engine's to pass.
+
+- `deno run --allow-read --allow-write tests/corpus/extract.ts [NAME-test.ts ...]`
+  extracts again (all test files, or those named), after a change in meaning.
+- `deno run --allow-read tests/corpus/replay.ts [FILE.jsonl ...]` replays it
+  here: every session reproduces, and the planned ones are counted.

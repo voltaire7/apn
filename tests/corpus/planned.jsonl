@@ -1,0 +1,5 @@
+{"test": "a free symbol is inert data, printed as written", "checked": false, "planned": true, "steps": [{"source": "print [x + 1]", "stdout": "[x + 1]\n"}]}
+{"test": "a term over a free symbol is finished", "checked": false, "planned": true, "steps": [{"source": "x + 1", "stdout": "", "value": "x + 1"}]}
+{"test": "an application no rule takes stays as written", "checked": false, "planned": true, "steps": [{"source": "f 2", "stdout": "", "value": "f 2"}]}
+{"test": "a binding item gives a free symbol a rule", "checked": false, "planned": true, "steps": [{"source": "do ([x = 2] ++ [x + 1])", "stdout": "", "value": "3"}]}
+{"test": "a symbol's binding wins in joined code; a parameter is given", "checked": false, "planned": true, "steps": [{"source": "y = 5\nf n = [n + 1]\n[do ([y = 1] ++ [y + 1]), do ([n = 7] ++ f 2)]", "stdout": "", "value": "[2,3]"}]}
