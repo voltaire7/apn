@@ -29,7 +29,9 @@ function sourceOf(program: unknown): string | undefined {
 }
 
 let testName = "";
-const sessions = new Map<Interpreter, Session>(), results = new Map<Interpreter, [unknown, Step]>();
+// (Weakly: an interpreter a test is done with is let go; its session is data.)
+const sessions = new WeakMap<Interpreter, Session>(), results = new WeakMap<Interpreter, [unknown, Step]>();
+let recorded: Session[] = [];
 const run = Interpreter.prototype.run, render = Interpreter.prototype.renderString;
 let depth = 0;
 Interpreter.prototype.run = function (this: Interpreter, program, ...rest) {
@@ -42,7 +44,7 @@ Interpreter.prototype.run = function (this: Interpreter, program, ...rest) {
         const [value, stdout, error] = capturing(() => run.call(this, program, ...rest));
         if (recording) {
             const session = sessions.get(this) ?? { test: testName, checked: !!(this as unknown as { checkedExecution?: boolean }).checkedExecution, steps: [] };
-            sessions.set(this, session);
+            if (!sessions.has(this)) { sessions.set(this, session); recorded.push(session); }
             const step: Step = { source, stdout, ...error ? { error: failure(error) } : {} };
             session.steps.push(step);
             if (!error) results.set(this, [value, step]);
@@ -75,16 +77,16 @@ const here = new URL("./", import.meta.url), testsDir = new URL("../", import.me
 const only = Deno.args;
 for (const entry of [...Deno.readDirSync(testsDir)].map(e => e.name).filter(n => n.endsWith("-test.ts")).sort()) {
     if (only.length && !only.includes(entry)) continue;
-    tests.length = 0; sessions.clear(); results.clear();
+    tests.length = 0; recorded = [];
     await import(new URL(entry, testsDir).href);
     for (const test of tests) {
         if (test.ignore) continue;
         testName = test.name;
         try { await test.fn(); } catch { /* a failing test's sessions are left out below */ }
     }
-    const kept = [...sessions.values()].filter(s => s.steps.length && !replay(s, run, render));
+    const kept = recorded.filter(s => s.steps.length && !replay(s, run, render));
     const file = new URL(entry.replace(/-test\.ts$/, ".jsonl"), here);
     if (kept.length) Deno.writeTextFileSync(file, kept.map(s => JSON.stringify(s)).join("\n") + "\n");
     else try { Deno.removeSync(file); } catch { /* none */ }
-    console.error(`${entry}: ${kept.length} of ${sessions.size} sessions`);
+    console.error(`${entry}: ${kept.length} of ${recorded.length} sessions`);
 }
