@@ -1,9 +1,10 @@
-# fromAST's printer (lib/syntax.apn loads it): syntax data is lists of mixed
-# leaves and nodes, so it runs Dynamic, as the meta reader does. A piece of
+# fromAST's printer (lib/syntax.apn loads it): a term mixes literals, lists,
+# names and applications, so it runs Dynamic, as the meta reader does. A piece of
 # syntax is written for the place it stands in, in parentheses only where it
 # would read differently bare there, as the parser requires.
 std <- import "std"
 [..] = std.[sequence,text,function,option]
+[..] <- (load "term" : Dynamic)
 fromAST syntax = shown end syntax
 
 # A place: [kind, minimum, follows]. An "operand" takes an expression whose
@@ -20,26 +21,35 @@ fits ["selected",_,_] syntax = kindOf syntax == "piece" && !digits syntax
 fits [kind,minimum,follows] syntax = level syntax >= minimum
     && (follows < 0 || follows < reach syntax)
     && !(kindOf syntax == "lambda" && (kind == "guard" || kind == "item" && paramCount syntax > 1))
-    && !(kindOf syntax == "infix" && fixity (head syntax) == [follows,"none"])
+    && !(kindOf syntax == "infix" && fixity (operatorOf syntax) == [follows,"none"])
 
-# What a piece of syntax is, as the parser reads it.
-kindOf (_ : String) = "piece"
-kindOf (_ : Bool) = "piece"
-kindOf (n : Number) = {
+# What a piece of syntax is, as the parser reads it. (A character is its code
+# point, so it is told apart before a number.)
+kindOf term = isType Char term ? "piece" : termKind term
+termKind (_ : String) = "piece"
+termKind (_ : Bool) = "piece"
+termKind (Sym _) = "piece"
+termKind (n : Number) = {
     text = to String n
     head text == '-' ? "negative" : (digits n ? "piece" : "infix")
 }
-kindOf (function :: args) = contains function ["[]","[:]","{}",".","..","()",":"] ? "piece"
-    : (function == "->" ? "lambda"
-    : (function == "?:" ? "ternary"
-    : (contains function ["=","<-","[..]"] ? function
-    : (isOperator function && length args == 2 ? "infix"
+termKind (App f a) = {
+    [function,args] = call (App f a)
+    nodeKind (nameOf function) args
+}
+termKind _ = "piece"
+nodeKind name args = contains name [".","..","()",":","{}"] ? "piece"
+    : (name == "->" ? "lambda"
+    : (name == "?:" ? "ternary"
+    : (contains name ["=","<-","[..]"] ? name
+    : (isOperator name && length args == 2 ? "infix"
     : "call"))))
+parts term = snd (call term)
 digits (n : Number) = all digit (to String n)
-digits [".",_,key] = digits key
-digits (text : String) = all digit text
+digits (App (App (Sym ".") _) key) = digits key
+digits (Sym text) = all digit text
 digits _ = False
-paramCount [_,params,_] = length params
+paramCount term = length (head (parts term))
 # The loosest operator a piece of syntax holds at its top, and the loosest one
 # after it that it would take in (a lambda takes in everything).
 level syntax = kindOf syntax ~ [
@@ -50,14 +60,15 @@ level syntax = kindOf syntax ~ [
 reach syntax = kindOf syntax ~ [
     "lambda" -> -1
     "negative" -> 8
-    "ternary" -> min 1 (reach (syntax 3))
+    "ternary" -> min 1 (reach (parts syntax 2))
     "infix" -> infixReach syntax
     _ -> 99
 ]
-infixReach (_ : Number) = 8
-infixReach [op,_,right] = min (binding op) (reach right)
+infixReach (n : Number) = 8
+infixReach term = min (binding (operatorOf term)) (reach (parts term 1))
 precedenceOf (_ : Number) = 7
-precedenceOf (op :: _) = head (fixity op)
+precedenceOf term = head (fixity (operatorOf term))
+operatorOf term = nameOf (fst (call term))
 fixity op = intrinsics.fixity op
 # The least precedence an operator's right operand takes.
 binding op = {
@@ -65,40 +76,46 @@ binding op = {
     associativity == "right" ? precedence : precedence + 1
 }
 
-bare _ (leaf : String) = operator leaf ? "(" ++ leaf ++ ")" : leaf
-bare _ (b : Bool) = to String b
-bare _ (n : Number) = to String n
-bare place (function :: args) = node place function args
+bare place term = isType Char term ? intrinsics.written term : bareTerm place term
+bareTerm _ (Sym name) = operator name ? "(" ++ name ++ ")" : name
+bareTerm _ (text : String) = intrinsics.written text
+bareTerm _ (b : Bool) = to String b
+bareTerm _ (n : Number) = to String n
+bareTerm _ (items : List _) = "[" ++ listed (map (shown ["item", 0, -1]) items) ++ "]"
+bareTerm place (App f a) = {
+    [function,args] = call (App f a)
+    node place function args
+}
 
-node _ "[]" items = "[" ++ listed (map (shown ["item", 0, -1]) items) ++ "]"
-node _ "[:]" fields = "["
-    ++ joinWith ", " (map ([key,value] -> key ++ " = " ++ shown end value) fields) ++ "]"
-node _ "->" [params,body] = joinWith ", " (map parameter params) ++ arrow body
-node [_,_,follows] "?:" [c,yes,no] =
+node _ (Sym "->") [params,body] = joinWith ", " (map parameter params) ++ arrow body
+node [_,_,follows] (Sym "?:") [c,yes,no] =
     branch ["operand", 0, 1] c ++ " ? " ++ branch ["operand", 1, -1] yes ++ " : "
         ++ branch ["operand", 1, follows] no
-node _ "." [r, (key : String)] = shown ["selected", 0, 0] r ++ "." ++ key
-node _ "." [r,selected] = shown ["selected", 0, 0] r ++ "." ++ bare end selected
+node _ (Sym ".") [r, Sym key] = shown ["selected", 0, 0] r ++ "." ++ key
+node _ (Sym ".") [r,selected] = shown ["selected", 0, 0] r ++ "." ++ bare end selected
 # An ascription, (x : T), in its own parentheses.
-node _ ":" [value,type] = "(" ++ shown ["guard", 0, -1] value ++ " : " ++ shown end type ++ ")"
-node _ "{}" [] = "{}"
-node _ "{}" statements = "{ " ++ joinWith "; " (map (shown end) statements) ++ " }"
-node _ ".." [low,high] = "[" ++ bound low ++ ".." ++ bound high ++ "]"
-node _ ".." [low,high,next] = "[" ++ listed [bound low, bound next ++ ".." ++ bound high] ++ "]"
-node _ "=" [left,right] = bare end left ++ " = " ++ shown end right
-node _ "<-" [left,right] = bare end left ++ " <- " ++ shown end right
-node _ "[..]" [value] = "[..] = " ++ shown end value
-node _ "()" [op,x] = "(" ++ op ++ " " ++ shown ["operand", 8, -1] x ++ ")"
-node place function args = length args == 2 && isOperator function && !isTag function
-    ? infixed place function args
-    : application place function args
+node _ (Sym ":") [value,type] = "(" ++ shown ["guard", 0, -1] value ++ " : " ++ shown end type ++ ")"
+node _ (Sym "{}") [[]] = "{}"
+node _ (Sym "{}") [statements] = "{ " ++ joinWith "; " (map (shown end) statements) ++ " }"
+node _ (Sym "..") [low,high] = "[" ++ bound low ++ ".." ++ bound high ++ "]"
+node _ (Sym "..") [low,high,next] = "[" ++ listed [bound low, bound next ++ ".." ++ bound high] ++ "]"
+node _ (Sym "=") [left,right] = bare end left ++ " = " ++ shown end right
+node _ (Sym "<-") [left,right] = bare end left ++ " <- " ++ shown end right
+node _ (Sym "[..]") [value] = "[..] = " ++ shown end value
+node _ (Sym "()") [op,x] = "(" ++ nameOf op ++ " " ++ shown ["operand", 8, -1] x ++ ")"
+node place function args = {
+    op = nameOf function
+    length args == 2 && isOperator op && !isTag op
+        ? infixed place op args
+        : application place function args
+}
 
 # A ternary inside a ternary is parenthesized: c ? (d ? 1 : 2) : 3.
 branch place syntax = kindOf syntax == "ternary" ? "(" ++ bare end syntax ++ ")" : shown place syntax
 # A lambda's parameter, a pattern, stands alone unless it is compound.
 parameter syntax = kindOf syntax == "piece" ? bare end syntax : "(" ++ bare end syntax ++ ")"
 # A lambda's body, after its guard if it has one.
-arrow ["|",guard,body] = " | " ++ shown ["guard", 0, -1] guard ++ " -> " ++ shown end body
+arrow (App (App (Sym "|") guard) body) = " | " ++ shown ["guard", 0, -1] guard ++ " -> " ++ shown end body
 arrow body = " -> " ++ shown end body
 bound [] = ""
 bound syntax = shown ["operand", 6, -1] syntax
@@ -113,8 +130,7 @@ infixed [_,_,follows] op [a,b] = {
 # them parenthesized).
 application _ function args =
     joinWith " " (shown ["head", 0, -1] function :: map (shown ["argument", 0, -1]) args)
-isOperator (name : String) = operator name
-isOperator _ = False
+isOperator name = name != "" && operator name
 # The heads that are syntax, not functions.
 isTag head = contains head ["[]","[:]","->","?:",".","{}","..","=","<-","[..]","()","|",":"]
 operator name = contains (head name) "!$%&*+-/<=>\\^|~:"

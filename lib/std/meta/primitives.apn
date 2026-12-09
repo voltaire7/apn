@@ -4,7 +4,18 @@
 # nothing before it runs, so the any type _ is Dynamic, which takes any value.
 std <- import "std"
 [..] = std.[text,sequence,function,option]
+# Terms taken apart, as head and tail take lists apart.
+isApp term = term ~ [App _ _ -> True, _ -> False]
+isSym term = term ~ [Sym _ -> True, _ -> False]
+appFunction (App f _) = f
+appArgument (App _ a) = a
+symName (Sym name) = name
 [
+    isApp = isApp
+    isSym = isSym
+    appFunction = appFunction
+    appArgument = appArgument
+    symName = symName
     metaPrimitives : HashMap _ _ = [
         ["^",(^)], ["+",(+)], ["-", (x, y -> x - y)], ["*",(*)], ["/",(/)], ["%",(%)]
         ["==",(==)],["!=",(!=)],["<",(<)],[">",(>)],["<=",(<=)],[">=",(>=)]
@@ -17,5 +28,7 @@ std <- import "std"
         ["lookup",lookup],["insert",insert]
         ["fail",fail],["seq",seq],["to",to],["from",from],["List",List],["Char",Char]
         ["Int",Int],["Float",Float],["String",String]
+        ["App",App],["Sym",Sym],["isApp",isApp],["isSym",isSym],["appFunction",appFunction]
+        ["appArgument",appArgument],["symName",symName]
     ]
 ]

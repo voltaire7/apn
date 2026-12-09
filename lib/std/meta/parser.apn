@@ -2,8 +2,9 @@ std <- import "std"
 [..] = std.[text,sequence,function,option]
 [
     # A source reader written in APN. Tokens are [kind,value]; no native parser.
-    # It reads into toAST's lists (lib/syntax.apn): a string literal is its quoted
-    # source, escapes and all, which the evaluator reads.
+    # It reads into toAST's terms (lib/syntax.apn): a name is Sym, an
+    # application App f a, syntax its name applied to its parts, and a literal
+    # itself (a string's escapes read here).
     mpToken kind value = [kind,value]
     mpFlush state = state.buffer == "" ? state : [
         mode = "code"
@@ -93,12 +94,12 @@ std <- import "std"
     mpDigits n c = mpDigit c < 0 ? fail "meta reader: invalid integer" : n * 10 + mpDigit c
     mpNumber text = foldl mpDigits 0 text
     mpNames tokens = takeWhile (token -> head token == "word") tokens
-    mpLambda names body = null names ? body : ["->",names,body]
+    mpLambda names body = null names ? body : App (App (Sym "->") (map Sym names)) body
     mpPrec op = op == "$" ? 1 : (op == "?" ? 2 : (op == "::" ? 3
         : (contains op ["==","!=","<",">","<=",">="] ? 4 : (op == "++" ? 5
         : (contains op ["+","-"] ? 6 : (contains op ["*","/","%"] ? 7 : (op == "^" ? 8 : 0)))))))
     mpRightAssociative op = contains op ["$","::","^"]
-    mpBinary op left right = [op,left,right]
+    mpBinary op left right = App (App (Sym op) left) right
     mpStarts tokens = null tokens ? False
         : (head (head tokens) == "literal" ? True
         : (head (head tokens) == "word" ? True
@@ -114,15 +115,15 @@ std <- import "std"
         [precedence] = [mpPrec op]
         op == stop ? [left,tokens] : (op == "." ? {
             argument = mpAtom (tail tokens)
-            mpMore minimum stop [".", left, fst argument] (snd argument)
+            mpMore minimum stop (mpBinary "." left (fst argument)) (snd argument)
         } : (precedence >= minimum && precedence > 0
             ? mpOperator minimum stop left tokens
             : mpApplication minimum stop left tokens))
     }
-    # An application is one list, function first: f x y is ["f","x","y"].
+    # An application takes one argument at a time: f x y is App (App f x) y.
     mpApplication minimum stop left tokens = minimum <= 9 ? (mpStarts tokens ? {
         [arguments] = [mpArguments stop tokens []]
-        next = mpMore minimum stop (prepend left (fst arguments)) (snd arguments)
+        next = mpMore minimum stop (foldl App left (fst arguments)) (snd arguments)
         next
     } : [left,tokens]) : [left,tokens]
     mpArguments stop tokens collected = mpStarts tokens ? {
@@ -136,7 +137,7 @@ std <- import "std"
         op == "?" ? {
             yes = mpExpr 1 ":" (tail tokens)
             no = mpExpr precedence stop (mpRequire ":" (snd yes))
-            mpMore minimum stop ["?:", left, fst yes, fst no] (snd no)
+            mpMore minimum stop (App (App (App (Sym "?:") left) (fst yes)) (fst no)) (snd no)
         } : {
             right = mpExpr (precedence + (mpRightAssociative op ? 0 : 1)) stop (tail tokens)
             mpMore minimum stop (mpBinary op left (fst right)) (snd right)
@@ -151,18 +152,18 @@ std <- import "std"
         "{" -> mpBlock (mpSkip (tail tokens)) []
         "-" -> {
             [operand] = [mpExpr 8 "" (tail tokens)]
-            [["negate", fst operand], snd operand]
+            [App (Sym "negate") (fst operand), snd operand]
         }
         "!" -> {
             [operand] = [mpExpr 8 "" (tail tokens)]
-            [["not", fst operand], snd operand]
+            [App (Sym "not") (fst operand), snd operand]
         }
         _ -> mpValue tokens
     ]
     mpValue tokens = {
         [token] = [head tokens]
         [text] = [snd token]
-        head token == "literal" ? [("\"" ++ text ++ "\"" : String), tail tokens]
+        head token == "literal" ? [(mpUnescape text : String), tail tokens]
             : (text == "True" ? [True, tail tokens]
             : (text == "False" ? [False, tail tokens]
             : (head token == "word" ? mpWord text tokens
@@ -174,22 +175,30 @@ std <- import "std"
     mpName text tokens = {
         [names] = [mpNames tokens]
         [afterNames] = [drop (length names) tokens]
-        mpText afterNames == "->" ? {
+        # (A literal "->" is a string, not an arrow.)
+        mpArrow afterNames ? {
             [body] = [mpExpr 1 "" (tail afterNames)]
             [mpLambda (map snd names) (fst body), snd body]
-        } : [text, tail tokens]
+        } : [Sym text, tail tokens]
     }
-    # (x : T) is [":", x, T], as toAST gives it.
-    mpGroup tokens = mpText tokens == ")" ? [["{}"], tail tokens] : {
+    # A string literal's escapes, \n \t \r, and any other escaped character itself.
+    mpUnescape chars = chars ~ [
+        [] -> []
+        '\\' :: c :: rest -> mpEscape c :: mpUnescape rest
+        c :: rest -> c :: mpUnescape rest
+    ]
+    mpEscape c = c ~ ['n' -> '\n', 't' -> '\t', 'r' -> '\r', _ -> c]
+    # (x : T) is : given x and T, as toAST gives it.
+    mpGroup tokens = mpText tokens == ")" ? [App (Sym "{}") [], tail tokens] : {
         [expression] = [mpExpr 1 ":" tokens]
         mpText (snd expression) == ":" ? {
             type = mpExpr 1 "" (tail (snd expression))
-            [[":", fst expression, fst type], mpRequire ")" (snd type)]
+            [mpBinary ":" (fst expression) (fst type), mpRequire ")" (snd type)]
         } : [fst expression, mpRequire ")" (snd expression)]
     }
     mpArray tokens = {
         [items] = [mpItems tokens]
-        [prepend "[]" (fst items), snd items]
+        [fst items, snd items]
     }
     mpItems tokens = mpText tokens == "]" ? [[], tail tokens] : {
         [item] = [mpExpr 1 "" tokens]
@@ -209,16 +218,17 @@ std <- import "std"
         [rest] = [drop (length names) tokens]
         [body] = [mpText rest == ":" ? mpDeclared (mpExpr 1 "=" (tail rest))
             : mpAscribed (mpExpr 1 ":" (tail rest))]
-        [["=", null (tail names) ? snd (head names) : map snd names, fst body], snd body]
+        [left] = [foldl App (Sym (snd (head names))) (map (Sym \ snd) (tail names))]
+        [mpBinary "=" left (fst body), snd body]
     }
     mpDeclared type = {
         body = mpExpr 1 ":" (mpRequire "=" (snd type))
-        [[":", fst body, fst type], snd body]
+        [mpBinary ":" (fst body) (fst type), snd body]
     }
-    # A definition's right side ascribed outermost, x = e : T, is [":", e, T].
+    # A definition's right side ascribed outermost, x = e : T, is : given e and T.
     mpAscribed read = mpText (snd read) == ":" ? {
         type = mpExpr 1 "" (tail (snd read))
-        [[":", fst read, fst type], snd type]
+        [mpBinary ":" (fst read) (fst type), snd type]
     } : read
     mpBlock tokens definitions = mpDefinition tokens ? {
         [definition] = [mpReadDefinition tokens]
@@ -226,24 +236,29 @@ std <- import "std"
         seq (snd definition) next
     } : {
         [body] = [mpExpr 1 "" tokens]
-        [prepend "{}" (reverse (prepend (fst body) definitions)), mpRequire "}" (mpSkip (snd body))]
+        [statements] = [mpStatements (reverse (prepend (fst body) definitions))]
+        [statements, mpRequire "}" (mpSkip (snd body))]
     }
     mpProgram tokens definitions = mpDefinition tokens ? {
         [definition] = [mpReadDefinition tokens]
         next = mpProgram (mpSkip (snd definition)) (prepend (fst definition) definitions)
         seq (snd definition) next
-    } : (null tokens ? prepend "{}" (reverse definitions) : {
+    } : (null tokens ? mpStatements (reverse definitions) : {
         [body] = [mpExpr 1 "" tokens]
         null (mpSkip (snd body))
-            ? prepend "{}" (reverse (prepend (fst body) definitions))
+            ? mpStatements (reverse (prepend (fst body) definitions))
             : fail ("meta reader: trailing token " ++ mpText (snd body))
     })
+    mpArrow tokens = null tokens ? False : head tokens == ["symbol","->"]
+    mpStatements = App (Sym "{}")
     mpParse source = mpProgram (mpSkip (mpLex source)) []
 
     # Syntax is finite. Finish reading before execution so parser thunks do not
     # accumulate underneath evaluator frames; object-language values stay lazy.
-    mpVisit pending = null pending ? []
-        : (isList (head pending) ? head pending ++ tail pending
-        : tail pending)
+    mpVisit pending = null pending ? [] : head pending ~ [
+        App f a -> f :: a :: tail pending
+        (items : List _) -> items ++ tail pending
+        _ -> tail pending
+    ]
     mpForce value = seq (head (filter null (iterate mpVisit [value]))) []
 ]

@@ -2,21 +2,18 @@ std <- import "std"
 [..] = std.[sequence,text,function,option]
 [..] <- (load "syntax/source" : Dynamic)
 [..] <- (load "syntax/lambda" : Dynamic)
-[..] <- (load "syntax/form" : Dynamic)
 [
     # Code as data (toAST, in the prelude, gives it): a term is a literal, a
     # list of terms, a name (Sym "x") or an application (App f a, curried),
     # syntax applied as its name is (x -> e is App (App (Sym "->") [Sym "x"]) e).
     # fromAST writes a term as source; eval runs it at the program's top level.
-    fromAST term = (written (listForm term) : Dynamic) : String
+    fromAST term = (written term : Dynamic) : String
     eval term = intrinsics.eval (fromAST term)
     # toLambda gives code desugared to lambdas and application, as code: each
     # item of [x = 10, y = x + 1, y] is the block of the bindings before it, so
     # its last is (x -> (y -> y) (x + 1)) 10 (see syntax/lambda). debug shows it.
     toLambda code = {
-        lambdas = desugared [] (listForm (intrinsics.syntax code))
+        lambdas = desugared [] (intrinsics.syntax code)
         intrinsics.eval ((written lambdas : Dynamic) : String)
     }
-    listForm = listForm
-    termForm = termForm
 ]

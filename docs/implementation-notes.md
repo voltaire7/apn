@@ -1056,10 +1056,10 @@ checked when the run needs them; `++` after a list whose
 code it cannot follow makes them a runtime check. `toAST` reads items with
 `intrinsics.syntax` (`termOf` of each item's expression, building the
 prelude's `Sym` and `App`): operator sections become names, partial
-applications or `()` terms. The syntax tools (the printer, the desugarer, the
-meta reader and evaluator) keep a list form inside, converted at their edges
-by `lib/std/syntax/form.apn`; reading a term into it splits a syntax name's
-parts from the arguments it is applied to (`(x -> x) 1`). `lib/std/syntax.apn` loads its printer
+applications or `()` terms. The printer and the desugarer read terms through
+`lib/std/syntax/term.apn`, whose `call` splits a syntax name's parts from the
+arguments it is applied to (`(x -> x) 1`); the meta evaluator, which must read
+its own source, does the same with primitives that take terms apart. `lib/std/syntax.apn` loads its printer
 (`lib/std/syntax/source.apn`) and `toLambda`'s desugarer (`lib/std/syntax/lambda.apn`)
 behind `Dynamic`, as `meta` does, since syntax data mixes leaves and nodes;
 each gives one name (`written`, `desugared`), its helpers staying its own; `intrinsics.fixity` gives it the parser's fixities. `eval`

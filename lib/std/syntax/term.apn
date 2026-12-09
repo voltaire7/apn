@@ -1,0 +1,26 @@
+# A term's parts, for the printer and the desugarer (each loads it, Dynamic: a
+# term mixes literals, lists, names and applications).
+std <- import "std"
+[..] = std.[sequence,text,function,option]
+# A term as its function and arguments: syntax takes its parts first, and what
+# it is applied to after them are arguments ((x -> x) 1 is the lambda given 1).
+spine (App f a) = spine f ++ [a]
+spine term = [term]
+call term = {
+    parts = spine term
+    count = arity (head parts)
+    count > 0 && length (tail parts) > count
+        ? [foldl App (head parts) (take count (tail parts)), drop count (tail parts)]
+        : [head parts, tail parts]
+}
+arity (Sym name) = name ~ [
+    "->" -> 2
+    "?:" -> 3
+    "{}" -> 1
+    "[..]" -> 1
+    _ -> contains name [":",".","=","<-","()","|"] ? 2 : 0
+]
+arity _ = 0
+nameOf (Sym name) = name
+nameOf _ = ""
+[spine = spine, call = call, arity = arity, nameOf = nameOf]

@@ -49,14 +49,15 @@ the live evaluator source, so the proof cannot silently drift from the code.
 Syntax is data, as the terms [`toAST`](standard-library.md#code-as-data--syntax)
 gives (an item's, as `toAST [e] 0`): `metaParse "fact n = n * 2; fact 5"` is
 the block term `App (Sym "{}") [...]` of its two statements, and
-`metaEvalSyntax` runs `toAST`'s output as it runs the reader's. Inside, the
-reader and the evaluator work in a list form, which `lib/std/syntax/form.apn`
-converts to and from terms (`listForm`, `termForm`): there a leaf is a number, a Bool, a
-name or a string literal's quoted source (which the evaluator unescapes); a
-list headed by `->`, `?:`, `[]`, `.`, `$`, `:` (an ascription, `(x : T)`; a
-declaration `x : T = e` reads as `x = e : T`) or
-`{}` is that form, and any other
-list applies its first element to the rest. `$` is a form, not a primitive, so
+`metaEvalSyntax` runs `toAST`'s output as it runs the reader's. A literal is
+itself (the reader unescapes a string's escapes), a list of terms a list, a
+name `Sym`, and an application `App f a`; `->`, `?:`, `$`, `:` (an
+ascription, `(x : T)`; a declaration `x : T = e` reads as `x = e : T`) and
+`{}` applied to their parts are those forms, and a form applied to more is
+applied to the rest, as any other application is. The evaluator, written in
+the subset it reads, takes terms apart with primitives (`isApp`, `isSym`,
+`appFunction`, `appArgument`, `symName`), as it takes lists apart with
+`head` and `tail`, and builds them with `App` and `Sym`. `$` is a form, not a primitive, so
 it can apply an object-language closure. To run the user's program, the
 self-evaluation names it and its primitives (`objectProgram`, `objectScope`)
 in the outer scope.
