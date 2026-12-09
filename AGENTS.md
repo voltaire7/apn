@@ -138,7 +138,12 @@ Deno 2.8.0 or newer (the first release that loads the interpreter's
   through or discarded: `return = Some`, not `return x = Some x`.
 - APN style in examples: a whole-function match uses the same-line form
   (`f x = x ~ [ ... ]`); a definition's `{` stays on the `=` line, with
-  the body exactly +4 and `}` aligned with the opening line.
+  the body exactly +4 and `}` aligned with the opening line. A function's
+  type goes on its own line above its clauses, as in Haskell
+  (`double : Int -> Int` then `double x = x * 2`), not inline
+  (`double (x : Int) : Int = x * 2`); a typed pattern that chooses between
+  clauses stays in its clause. A convention, not a rule: both spellings are
+  valid and mean the same.
 
 ## Invariants that are easy to break
 

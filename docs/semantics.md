@@ -403,7 +403,9 @@ Every definition is `left : T = body`, both `: T` and the body optional, and
 `name : T` declares the definition of `name` right after it in the same
 block; `name : T = value` declares and defines at once. With parameters, the
 left is the function applied to them, so `T` is the type of its result:
-`f (x : Int) : Int = x + x` is `f : Int -> Int` with `f x = x + x`, and
+`f (x : Int) : Int = x + x` is `f : Int -> Int` with `f x = x + x` (the
+conventional spelling, as in Haskell, is the type on its own line above the
+clauses; both are valid), and
 `adder n : Int -> Int = x -> x + n` gives a function. A piece of the type may name its
 parameter, `(k : T)`: each clause's parameter takes a `T`, and `k` names it for
 the result and the pieces after it, whatever the clause calls it
