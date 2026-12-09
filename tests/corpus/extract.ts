@@ -7,7 +7,6 @@
 // file per test file (see README.md beside this script).
 import { Interpreter } from "../../src/interp.ts";
 import { sourceLocations } from "../../src/ast.ts";
-import preludeSource from "../../lib/prelude.apn" with { type: "text" };
 import { capturing, failure, replay, type Session, type Step } from "./session.ts";
 
 // The source text a parsed program was read from: its nearest node's (a node
@@ -35,9 +34,10 @@ let recorded: Session[] = [];
 const run = Interpreter.prototype.run, render = Interpreter.prototype.renderString;
 let depth = 0;
 Interpreter.prototype.run = function (this: Interpreter, program, ...rest) {
-    // (An interpreter runs the prelude as it is made: no step of a session.)
-    const found = depth === 0 ? sourceOf(program) : undefined;
-    const source = found === preludeSource ? undefined : found;
+    // (What an interpreter runs as it is made, the prelude and do, is no step
+    // of a session.)
+    const made = !(this as unknown as { loadingPrelude: boolean }).loadingPrelude;
+    const source = depth === 0 && made ? sourceOf(program) : undefined;
     const recording = source !== undefined;
     depth++;
     try {
