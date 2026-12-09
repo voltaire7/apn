@@ -934,7 +934,7 @@ there: `List _` is every list, so `typeOf x <= List _`, `isType (List _) x` and
 | `a = { print 3; 4 }` | An IO action yielding 4 (a do-block) |
 | `b = { x = 2; x + 1 }` | A lazy value (a block of bindings) |
 | `xs = 1::xs` | A memoized cons cell with deferred head and tail |
-| `x : Float = 1` | A declared value, computed and checked here (`1.0`), as a literal is held at once |
+| `x : Float = 1` | A declared value, lazy as any other: computed and checked (`1.0`) when first used |
 | `t = Int` | `Int` itself; only a capitalized name names a subtype (`T = Int`) |
 
 More clauses for a function in the same scope extend it, as a rebinding: code
@@ -1435,7 +1435,8 @@ lexical, and a rebinding never changes what was written before it (see
 [bindings](#bindings-and-output)). Only the selected ternary branch runs.
 
 A record's fields are defined as a block's statements are (see the table
-above): lazy values, a declared field or a literal held at once. Rendering
+above): lazy values, a declared field too (checked when it is needed); a
+literal is held at once, as it costs nothing. Rendering
 resolves ordinary data fields (`m0 = ([[0,0]] : HashMap _ _)` then `[d = m0]`
 shows the map); a field holding an action (`bye = { print "bye" }`) has
 nothing to show until it runs, which showing it says, so inspecting a record

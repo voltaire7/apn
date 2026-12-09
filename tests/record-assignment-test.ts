@@ -34,7 +34,6 @@ Deno.test("REPL record assignment preserves the record", () => {
     if (actual !== '[x = 10]') throw new Error(actual);
 });
 for (const [assignment, error] of [
-    ['obj.[x : Int8] = [300]', "out of range"],
     ['obj "x" = missing', "unbound variable"],
     ['obj key = 10', 'unbound variable'],
     ['obj "x" "y" = 10', 'one index'],
@@ -53,6 +52,19 @@ for (const [assignment, error] of [
         }
     });
 }
+
+// A declared field waits like any value: the assignment binds, and the range
+// check runs when the field is needed.
+Deno.test("a declared field's check runs when it is needed", () => {
+    const i = new Interpreter();
+    i.run(parseDocument('obj = [x = 1]'));
+    i.run(parseDocument('obj.[x : Int8] = [300]'));
+    try { i.renderString(i.run(parseDocument('obj'))); } catch (e) {
+        if (!(e instanceof Error) || !e.message.includes("out of range")) throw e;
+        return;
+    }
+    throw new Error("expected the range check when obj is read");
+});
 
 Deno.test("record application accepts NUL as an ordinary key character", () => {
     const i = new Interpreter();

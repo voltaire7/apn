@@ -27,7 +27,7 @@ import { coreOf, enumerationPositions, givesValue, isUse, OPEN, opening } from "
 import { canonicalTypeText, ioTypeText, compoundArgument, slotField, mkInt, mkBool, mkStr, mkThunk, mkDeferred, mkCons, mkList, rangeValue, typeToString, valueToString, rawString } from "./types.ts";
 import { argument, functionSource, residualSource } from "./function-source.ts";
 import { KEYWORDS, lex } from "./lexer.ts";
-import { bindingItem, declaredClauses, getPreludeUsed, parse, parseDocument, exprToSource, itemComparisonHint, patternSource, wholePatternSource, patternVariables, isOperatorName, PRIMITIVE_OPERATORS, DEFAULT_FIXITY, type Fixity, fixitiesOf, getLooseSpacing, preludeFixity, regroup, setLooseSpacing } from "./parser.ts";
+import { bindingItem, getPreludeUsed, parse, parseDocument, exprToSource, itemComparisonHint, patternSource, wholePatternSource, patternVariables, isOperatorName, PRIMITIVE_OPERATORS, DEFAULT_FIXITY, type Fixity, fixitiesOf, getLooseSpacing, preludeFixity, regroup, setLooseSpacing } from "./parser.ts";
 import { charLiteral, itemsText, literalKind, spacedItem, stringLiteral } from "./separators.ts";
 
 // ---------------- Evaluator ----------------
@@ -833,10 +833,9 @@ export class Interpreter {
         // any action does). A rebinding's right side reads the version before
         // it (count = count + 1); a new name's reads itself (ones = 1 :: ones).
         // A type it gives is named (see namedValue). A declared value
-        // (x : Float = 1, a slot x : Float) is computed and checked here,
-        // where it is defined, and bound as that value, as a literal is (it
-        // costs nothing).
-        const now = declaredClauses.has(clauses[0]) || LITERAL_EXPRESSIONS.has(value.t);
+        // (x : Float = 1, a slot x : Float) waits too, its check running when
+        // it is needed; only a literal is held at once (it costs nothing).
+        const now = LITERAL_EXPRESSIONS.has(value.t);
         const held: Value = now ? this.eval(value) : mkThunk(value, this.env, name);
         if (this.env.get(name) === undefined) this.env.root().setLocal(name, held);
         else this.bindNames([[name, held]]);
@@ -1806,10 +1805,10 @@ export class Interpreter {
                             for (const [key, expression] of e.v) {
                                 // A bound value is computed when used, as a list's item
                                 // is. A function is made where it is written (its
-                                // clauses read the scope here, not a later use's), a
-                                // literal costs nothing, and a declared field is checked
-                                // now (a slot's type is known: see holdsType).
-                                const now = !!e.declared?.includes(key) || LITERAL_EXPRESSIONS.has(expression.t)
+                                // clauses read the scope here, not a later use's), and a
+                                // literal costs nothing; a declared field waits as any
+                                // value does, checked when it is needed.
+                                const now = LITERAL_EXPRESSIONS.has(expression.t)
                                     || expression.t === "block" && expression.stmts[0]?.t === "stmDef";
                                 if (key !== "_") { bind(key, now ? this.eval(expression) : this.delay(expression), !slots.has(key)); continue; }
                                 const spread = this.dataValue(this.eval(expression));
@@ -5177,8 +5176,9 @@ export class Interpreter {
         while ((value.kind === "thunk" || value.kind === "deferred") && value.value) value = value.value;
         if (value.kind === "type" || value.kind === "functionType" || this.sharedType(value)) return true;
         if (depth > 3) return false;
-        if (value.kind === "record") return value.v.some(([key, field]) => !value.bound?.has(key) && this.holdsType(field, depth + 1));
-        if (value.kind === "list") return value.v.length > 0 && this.holdsType(value.v[0], depth + 1);
+        // (A slot holds its type, read when this asks: a declared field waits.)
+        if (value.kind === "record") return value.v.some(([key, field]) => !value.bound?.has(key) && this.holdsType(this.force(field), depth + 1));
+        if (value.kind === "list") return value.v.length > 0 && this.holdsType(this.force(value.v[0]), depth + 1);
         if (value.kind === "lazyList") {
             if (value.value) return this.holdsType(value.value, depth);
             const first = value.exprs[0], bound = first?.t === "var" ? value.env.get(first.name) : undefined;

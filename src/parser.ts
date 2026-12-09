@@ -2294,7 +2294,6 @@ class Parser {
         const clause = { params: [], body: value };
         const field: Expr = { t: "stmDef", name, clauses: [clause] };
         declaredFields.add(field);
-        declaredClauses.add(clause);
         return field;
     }
     // (name : T), the type running to the group's end.
@@ -2337,7 +2336,6 @@ class Parser {
             if (!defines(items[n + 1])) {
                 const type = declaration.rest(0);
                 const slot = { params: [], body: type };
-                declaredClauses.add(slot);
                 const slots: Expr = { t: "record", v: [[name, type]], items: [{ t: "stmDef", name, clauses: [slot] }], declared: [name] };
                 const zero: Expr = { t: "recordAccess", rec: { t: "app", f: slots, a: { t: "list", v: [] }, ascribed: true }, field: name, argument: { t: "var", name } };
                 const def = { name, clauses: [{ params: [], body: zero }] };
@@ -2373,9 +2371,7 @@ class Parser {
         const free = freeLowercase(result).filter(x => !bound.has(x));
         const body = k < arity || isFunctionType(result) ? ascribed(clause.body, result, this.freshName())
             : free.length || result.t === "placeholder" ? clause.body : { t: "app" as const, f: result, a: clause.body, ascribed: true as const };
-        const declared = { ...clause, params, body };
-        declaredClauses.add(declared);
-        return declared;
+        return { ...clause, params, body };
     }
     // A declaration's pieces, the types between its arrows, from start to end.
     declarationPieces(start: number, end: number, arrows: number[]): { pieces: Expr[]; rest: (k: number) => Expr } {
@@ -2943,9 +2939,6 @@ export function bindingItem(name: string, value: Expr): Expr {
 // field in scope for those after it), [x : Float, y : Float = 1.0] (a declared
 // field holds its type, or its default as one), [use base, x = 1] (a spread).
 const declaredFields = new WeakSet<Expr>();
-// The clauses a declaration types (x : Float = 1, or x : Float above x = 1):
-// a declared value is computed and checked where it is defined.
-export const declaredClauses = new WeakSet<object>();
 function recordOf(written: Expr[]): Expr | undefined {
     if (!written.length) return undefined;
     // A function's clauses written as items join, as a block's statements do
