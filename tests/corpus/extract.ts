@@ -41,7 +41,7 @@ Interpreter.prototype.run = function (this: Interpreter, program, ...rest) {
     const recording = source !== undefined;
     depth++;
     try {
-        const [value, stdout, error] = capturing(() => run.call(this, program, ...rest));
+        const [value, stdout, error] = capturing(() => run.call(this, program, ...rest), true);
         if (recording) {
             const session = sessions.get(this) ?? { test: testName, checked: !!(this as unknown as { checkedExecution?: boolean }).checkedExecution, steps: [] };
             if (!sessions.has(this)) { sessions.set(this, session); recorded.push(session); }

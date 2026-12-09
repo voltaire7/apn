@@ -29,7 +29,8 @@ TypeScript interpreter does not have (inert free symbols), marked
 
 - `deno run --allow-read --allow-write tests/corpus/extract.ts [NAME-test.ts ...]`
   extracts again (all test files, or those named), after a change in meaning.
-  Run it with stdin at end of file (`< /dev/null`); for the whole suite, one
-  test file per process keeps it within memory.
+  Run it with stdin at end of file (`< /dev/null`); what the tests print
+  passes through to stdout (its report is on stderr). For the whole suite,
+  one test file per process keeps it within memory.
 - `deno run --allow-read tests/corpus/replay.ts [FILE.jsonl ...]` replays it
   here: every session reproduces, and the planned ones are counted.

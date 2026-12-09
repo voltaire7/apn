@@ -9,12 +9,14 @@ export type Session = { test: string; checked: boolean; steps: Step[] };
 
 export const failure = (error: unknown) => error instanceof APNError ? `${error.kind}: ${error.message}` : `host: ${(error as Error)?.message ?? error}`;
 
-// Printed output, from console.log and direct writes, while f runs.
-export function capturing<T>(f: () => T): [T | undefined, string, unknown] {
+// Printed output, from console.log and direct writes, while f runs; passed
+// on to the writers it replaces where through is set (a test's own hook on
+// console.log keeps seeing what is printed).
+export function capturing<T>(f: () => T, through = false): [T | undefined, string, unknown] {
     const [log, write] = [console.log, Deno.stdout.writeSync];
     let out = "";
-    console.log = (...xs: unknown[]) => { out += xs.join(" ") + "\n"; };
-    Deno.stdout.writeSync = (data: Uint8Array) => { out += new TextDecoder().decode(data); return data.length; };
+    console.log = (...xs: unknown[]) => { out += xs.join(" ") + "\n"; if (through) log(...xs); };
+    Deno.stdout.writeSync = (data: Uint8Array) => { out += new TextDecoder().decode(data); return through ? write.call(Deno.stdout, data) : data.length; };
     try { return [f(), out, undefined]; } catch (error) { return [undefined, out, error]; }
     finally { [console.log, Deno.stdout.writeSync] = [log, write]; }
 }
