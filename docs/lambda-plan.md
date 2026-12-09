@@ -406,23 +406,23 @@ written and run.
   compute faster" allows; `tests/sk-test.ts` keeps the two agreeing by
   running programs both ways.
 
-Open before implementing (found reviewing the whole language; each needs the
-user's decision):
+Reviewed against the whole language; 1, 2, 4 and 5 decided, 3 being
+re-measured:
 
-1. **`debug` by one layer instead of by shape and contents.** Uniform laziness
+1. **Decided: `debug` by one layer, replacing shape and contents.** Uniform laziness
    says `debug` should rewrite exactly the layer any consumer rewrites first
    (the outermost) and show the rest as terms; no field types needed.
    `debug (1 + 1)` is still `2`, `debug [1 + 1]` still `[1 + 1]`, a written
    list still shows whole; a computed tail shows as its term
-   (`debug ([1] ++ [2])` is `1 :: ([] ++ [2])`). Proposed: replace the shape
-   rule with this.
-2. **Laziness without exceptions.** Item 4 made a declared value evaluate
+   (`debug ([1] ++ [2])` is `1 :: ([] ++ [2])`). The shape rule in the
+   bullets above is superseded.
+2. **Decided: laziness without exceptions.** Item 4 made a declared value evaluate
    where it is defined (`x : Int = e` runs `e` at once, so an unused
    `x : Int = loop` hangs); a typed pattern on a list is decided by the
-   checker's inferred type rather than lazily. Proposed: a declared value
-   waits like any other (its check runs when it is needed); `seq` stays the
-   one rule that rewrites one part before another, as in Haskell.
-3. **Typed patterns** (the open point above), now also by laziness: a type
+   checker's inferred type rather than lazily. A declared value waits like any
+   other (its check runs when it is needed); `seq` stays the one rule that
+   rewrites one part before another, as in Haskell.
+3. **Typed patterns, being re-measured** (the open point above), now also by laziness: a type
    checked lazily (each item when it is needed, as lazy contracts do) cannot
    choose between `(xs : List Int)` and `(xs : List String)` clauses before
    the items are needed, so choosing by element type keeps needing the
@@ -474,6 +474,15 @@ step starts; and the one core (step 5), if built first, is what makes the
 port small, since only the core's evaluator and checker would need porting,
 the surface translating to the core as it does now.
 
+**Surface syntax is not the language (decided).** Rules that only reject a
+spelling that would parse to the same thing (comma spacing, unnecessary
+parentheses, line length, style of `{` placement) know nothing about the
+language and belong in the linter, as warnings. Rules that decide what parses
+to what stay grammar: layout (4-space indentation groups statements), and
+spacing that changes meaning (`xs -2` is `xs` given `-2`). Audit the parser's
+errors into these two kinds and move the first kind to the linter, with the
+changes in meaning before the Rust rewrite.
+
 ## How to work with this user
 
 - Make no semantic change they did not ask for; when a request implies one
@@ -485,6 +494,11 @@ the surface translating to the core as it does now.
 - Infinite recursion is intended; never add termination checks.
 
 ## Things learned the hard way
+
+- Never create or push a branch: AGENTS.md says commit and push directly to
+  `master`, and it overrides any session instruction naming a branch (three
+  sessions got this wrong). If the checkout is on another branch, switch to
+  `master` (`git checkout -B master origin/master`) before committing.
 
 - `a b -> e` is one typed parameter (`b` of type `a`); two parameters are
   `a -> b -> e` or `a, b -> e`.
