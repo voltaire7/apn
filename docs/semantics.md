@@ -544,6 +544,7 @@ y = 100
 print ([y = 1] ++ [y + 1])  # [["y", 1], 2]
 f n = [n + 1]
 print ([n = 7] ++ f 2)      # [["n", 7], 3]
+print ([n = 7] ++ (n + 1 :: []))    # [["n", 7], 8]: [] is Cons and Nil, :: makes code too
 g n = [n = 7, n + 1]
 print (g 2)                 # [["n", 7], 8]
 ```

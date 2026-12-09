@@ -604,6 +604,11 @@ g n = [n = 7, n + 1]
 code = [x = 1] ++ [x + 1]
 code 0 = (x = 10)
 print [do ([y = 1] ++ [y + 1]), do ([n = 7] ++ f 2), do (g 2), do code]`, ["[2,3,8,11]"]);
+// [] is Cons and Nil: an item made with :: is code as a literal's is.
+example("an item made with :: is code, as a literal's", `
+code = x + 1 :: []
+print [do ([x = 2] ++ code), do ([x = 2] ++ [x + 1])]
+print ([x = 2] ++ code)`, ["[3,3]", '[["x", 2], 3]']);
 // debug computes a value's outer layer, as any use does first, and shows each
 // part inside it as the term that makes it: data built with :: or a
 // constructor as a written list is, a tail that is a term as one.

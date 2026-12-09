@@ -1995,6 +1995,10 @@ export class Interpreter {
             // tail gives its name, as its conversion takes it.)
             const given = this.known(tail) ? this.nameOf(this.dataValue(tail)) : undefined;
             const name = given && given !== "String" ? given : text ? "String" : undefined;
+            // (Its head is an item as written, as a list literal's are, so
+            // x + 1 :: [] is [x + 1]; a head that is a name passes on the item
+            // it names, x :: acc.)
+            if (lThunk.kind === "thunk" && lThunk.env && lThunk.body.t !== "var" && !this.writtenItems.has(lThunk)) this.writtenAs(lThunk, { expr: lThunk.body, env: lThunk.env });
             const cons: Value = mkCons(lThunk, mkDeferred(() => {
                 const value = this.dataValue(tail);
                 if (!this.listy(value) && !this.ofLists(value)) throw new APNError("runtime", `cons tail expected a list, got ${value.kind}`);

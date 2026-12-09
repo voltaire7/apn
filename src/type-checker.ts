@@ -8334,6 +8334,16 @@ export function checkTypes(program: TopLevel[], options: CheckOptions = {}): Che
         }
         // f $ x is the call f x.
         if (builtin === "$") return infer(appliedCall(e, left, right), scope, expected);
+        // a :: t onto code is that code with a in front, an item as written
+        // whose open names a join may bind, as a literal's are: x + 1 :: [] is
+        // [x + 1], as at runtime.
+        if (builtin === "::" && !types && !readingCode) {
+            const b = infer(right, scope), tail = resolve(b);
+            if (tail.k === "list" && tail.formula) return codeList([{ expr: left, scope }, ...tail.formula.items]);
+            const a = infer(left, scope);
+            closed(a); closed(b);
+            return operatorApplication(builtin, { type: a, index: index(left, scope) }, { type: b, index: index(right, scope) }, e);
+        }
         // A numeric result constraint disambiguates arithmetic from callable
         // iteration. Do not guess numeric inputs otherwise.
         const resultConstraint = expected && resolve(expected);
