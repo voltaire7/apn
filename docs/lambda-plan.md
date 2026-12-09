@@ -381,6 +381,66 @@ built as one engine, the checker's own evaluator (see one-core.md, Obstacles).
   of `Int`, so `take 2` only tests membership. Re-run the measurement under
   the new model and bring the user the result.
 
+Framing (decided): S/K is what a program means, rewriting is how it is
+written and run.
+
+- **The meaning** is a few fixed rules, the same for every program, applied by
+  **uniform laziness**: the outermost part is rewritten first, an inner part
+  only when an outer rule needs it, and no construct is strict by itself (a
+  constructor's fields, a list's items, a definition's body all wait to be
+  needed). The rules: `K x y → x`; `S f g x → f x (g x)`; **unfold** (a name
+  with a definition becomes it; a binding item is a nearer definition; a
+  name with none is an inert free symbol); **case** (a constructor applied to
+  handlers picks its own: `Some 1 [Some = f, None = z]` is `f 1`). Grouping
+  an operator chain by the fixities its operators' values carry (`regroup`
+  today) is the last step of parsing, waiting until names are bound, since
+  fixities travel with values: `1 + 2 * 3` is the flat chain
+  `[1, (+), 2, (*), 3]`, grouped tightest first.
+- **The language**: everything a program writes is a rule (clauses with
+  patterns, lambdas, binding items, `do`, operators), and each is sugar over
+  the fixed rules, as `->` already is (`docs/lambda.md`): clauses become S/K
+  trees, matching becomes case. A new surface form gets in only with its
+  translation.
+- **The implementation** runs the written rules directly (faster, and terms
+  stay readable for `debug`: `[2 + 1]`, not an S/K tree), which "may only
+  compute faster" allows; `tests/sk-test.ts` keeps the two agreeing by
+  running programs both ways.
+
+Open before implementing (found reviewing the whole language; each needs the
+user's decision):
+
+1. **`debug` by one layer instead of by shape and contents.** Uniform laziness
+   says `debug` should rewrite exactly the layer any consumer rewrites first
+   (the outermost) and show the rest as terms; no field types needed.
+   `debug (1 + 1)` is still `2`, `debug [1 + 1]` still `[1 + 1]`, a written
+   list still shows whole; a computed tail shows as its term
+   (`debug ([1] ++ [2])` is `1 :: ([] ++ [2])`). Proposed: replace the shape
+   rule with this.
+2. **Laziness without exceptions.** Item 4 made a declared value evaluate
+   where it is defined (`x : Int = e` runs `e` at once, so an unused
+   `x : Int = loop` hangs); a typed pattern on a list is decided by the
+   checker's inferred type rather than lazily. Proposed: a declared value
+   waits like any other (its check runs when it is needed); `seq` stays the
+   one rule that rewrites one part before another, as in Haskell.
+3. **Typed patterns** (the open point above), now also by laziness: a type
+   checked lazily (each item when it is needed, as lazy contracts do) cannot
+   choose between `(xs : List Int)` and `(xs : List String)` clauses before
+   the items are needed, so choosing by element type keeps needing the
+   checker's inference. Proposed: typed patterns only test the outer layer
+   and wrap the rest; clauses are ordered by their patterns alone; a type is
+   only a predicate (conversion by `to`, zero values written out). This
+   reverses earlier decisions (conversion at `:`, ranking by value): re-measure
+   and ask.
+4. **Indexing is prelude rules on applied data.** `xs 0` and `v "x"` need no
+   engine rule: the prelude gives application of a list or record a number or
+   a key (`(x :: _) 0 = x`, ...), and case covers a record of handlers. Only
+   case stays fixed.
+5. **Rules found through a value.** Clauses that travel with a type
+   (`Money a + Money b = ...` beside `Money`) are rules attached to a
+   constructor (Mathematica's UpValues), a second place unfold looks. Keep,
+   stated as such: a name's rules, then the rules its arguments'
+   constructors carry.
+
 Order (decided): what programs mean changes first, in the TypeScript
 interpreter, so the corpus the Rust one must pass already specifies the final
 language; how the interpreter is built changes during the Rust rewrite.
