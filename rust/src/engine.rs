@@ -83,6 +83,8 @@ pub struct Engine {
     // x) = ... beside Option), by the function they join, oldest first, each
     // with the scope it was written in.
     attachments: FastMap<FnKey, Vec<(V, usize, Rc<str>)>>,
+    // Conversions under way (a to instance ascribing again stops).
+    converting: usize,
 }
 
 fn err<T>(message: impl Into<String>) -> Result<T> {
@@ -105,7 +107,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default() };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0 };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let statements: Vec<TopLevel> = prelude.statements.into_iter().filter(|s| !matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name))).collect();
@@ -348,6 +350,28 @@ impl Engine {
             return Ok(joined);
         }
         let previous = env.get(name);
+        // (A collection's name given a parameter assigns an item: arr i = 9
+        // reads i as the index, an expression.)
+        if let Some(p) = &previous {
+            let function = matches!(&**p, Value::Clauses(..) | Value::Native(..) | Value::Closure { .. });
+            let pending_placeholder = matches!(&**p, Value::Thunk(c, _) if matches!(&*c.borrow(), Thunk::Pending(e, _) if matches!(&**e, Expr::Placeholder)));
+            if arity >= 1 && !function && !pending_placeholder {
+                let mut collection = self.force(p)?;
+                if matches!(&*collection, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Record(_) | Value::Map(_)) {
+                    for c in clauses {
+                        if c.params.len() != 1 {
+                            return err("collection assignment needs one index or field name");
+                        }
+                        let here = env.clone();
+                        let key = self.eval(&assignment_key(&c.params[0])?, &here)?;
+                        let value = thunk(&c.body, &here);
+                        collection = self.with(&collection, &key, value)?;
+                        self.bind_names(env, vec![(name.clone(), collection.clone())]);
+                    }
+                    return Ok(collection);
+                }
+            }
+        }
         if arity >= 1 {
             let own = previous.as_ref().filter(|p| Engine::scope_binding(env, name).is_some_and(|b| Rc::ptr_eq(&b, p)));
             let own_fn = own.and_then(|p| match &**p {
@@ -683,6 +707,91 @@ impl Engine {
             }
         }
         self.matches(value, &list_of(converted), env, binds)
+    }
+
+    // A value's indices in its indexed family: its constructor's result's
+    // arguments, its fields' types binding the names they use (VCons a (Vec
+    // k a) -> Vec (Succ k) a: a the head's type, k the tail's index).
+    fn indices(&mut self, v: &V) -> Result<Option<Vec<V>>> {
+        let x = self.force(v)?;
+        let Value::Variant { tag, fields, family: Some(f) } = &*x else { return Ok(None) };
+        let Some(variant) = f.def.variants.iter().find(|w| w.tag == *tag).cloned() else { return Ok(None) };
+        let Some(result) = variant.result.clone() else { return Ok(None) };
+        let here = scope(Some(&f.env), false);
+        for (t, value) in variant.fields.iter().zip(fields.clone()) {
+            let t = &parser::bare_type(t);
+            match &**t {
+                Expr::Var(p) if lower(p) => {
+                    let ty = self.type_of(&value)?;
+                    here.set(p, ty);
+                }
+                _ => {
+                    let mut args = vec![];
+                    let mut head = t.clone();
+                    while let Expr::App { f: g, a, .. } = &*head.clone() {
+                        args.insert(0, a.clone());
+                        head = g.clone();
+                    }
+                    if matches!(&*head, Expr::Var(n) if *n == f.name) {
+                        if let Some(idx) = self.indices(&value)? {
+                            for (a, i) in args.iter().zip(idx) {
+                                if let Expr::Var(n) = &**a {
+                                    if lower(n) {
+                                        here.set(n, i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut args = vec![];
+        let mut head = parser::bare_type(&result);
+        while let Expr::App { f: g, a, .. } = &*head.clone() {
+            args.insert(0, a.clone());
+            head = g.clone();
+        }
+        let mut out = vec![];
+        for a in args {
+            // (An index no field gives is any: VNil's a.)
+            if let Expr::Var(n) = &*parser::bare_type(&a) {
+                if lower(n) && here.get(n).is_none() {
+                    out.push(type_named("_"));
+                    continue;
+                }
+            }
+            let v = self.eval(&a, &here)?;
+            out.push(self.force(&v)?);
+        }
+        Ok(Some(out))
+    }
+    fn indexed_match(&mut self, _f: &Rc<Family>, indices: &[Pattern], value: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        let Some(found) = self.indices(v)? else { return Ok(false) };
+        for (p, i) in indices.iter().zip(found) {
+            match p {
+                Pattern::Wildcard => {}
+                Pattern::Var(n) => {
+                    let known = binds.iter().rev().find(|(m, _)| m == n).map(|(_, x)| x.clone()).or_else(|| env.get(n));
+                    match known {
+                        Some(k) => {
+                            if !self.equal(&k, &i)? {
+                                return Ok(false);
+                            }
+                        }
+                        None => binds.push((n.clone(), i)),
+                    }
+                }
+                other => {
+                    let e = assignment_key(other)?;
+                    let k = self.eval(&e, env)?;
+                    if !self.equal(&k, &i)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        self.matches(value, v, env, binds)
     }
 
     // A name a pattern repeats takes equal values (f x [x] = x).
@@ -1720,6 +1829,10 @@ impl Engine {
     // A block's statement that binds (or runs, in a do-block's expansion).
     fn run_statement(&mut self, s: &E, env: &mut Env) -> Result<()> {
         match &**s {
+            // (A field declared with type _ holds any: [x : _].)
+            Expr::StmDef { name, clauses, declared: true } if matches!(&*clauses[0].body, Expr::Placeholder) => {
+                self.bind_names(env, vec![(name.clone(), type_named("_"))]);
+            }
             Expr::StmDef { name, clauses, .. } => {
                 self.eval_def(name, clauses, env)?;
             }
@@ -1943,6 +2056,33 @@ impl Engine {
                 }
                 match &n.kind {
                     NativeKind::Named(name) => self.call_native(name, args),
+                    // (A constructor given a type for each field is the type
+                    // of the values it makes: Box Int.)
+                    NativeKind::Constructor { tag, family, .. } if {
+                        // (Only arguments already known are read: a field
+                        // waits until it is needed.)
+                        let mut all = true;
+                        for a in &args {
+                            let known = match &**a {
+                                Value::Thunk(c, _) => match &*c.borrow() {
+                                    Thunk::Done(x) => Some(x.clone()),
+                                    _ => None,
+                                },
+                                _ => Some(a.clone()),
+                            };
+                            if !matches!(known, Some(k) if self.is_type_value(&k)?) {
+                                all = false;
+                                break;
+                            }
+                        }
+                        all
+                    } => {
+                        let mut forced = vec![];
+                        for a in &args {
+                            forced.push(self.force(a)?);
+                        }
+                        Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: tag.clone(), arguments: forced, family: family.clone(), choices: vec![], refine: None, counts: None })))))
+                    }
                     NativeKind::Constructor { tag, family, logic } => match logic {
                         Some(l) => {
                             let mut g = l.clone();
@@ -2007,6 +2147,10 @@ impl Engine {
             return err("HashMap key not found");
         }
         let listy = matches!(&**v, Value::Nil | Value::Cons(..) | Value::Str(..));
+        let k = match (listy, self.enumeration_index(&k)?) {
+            (true, Some(i)) => int(i),
+            _ => k,
+        };
         if listy {
             if let Value::Str(..) = &*k {
                 let key = self.text_of(&k)?;
@@ -2060,6 +2204,18 @@ impl Engine {
         }
     }
 
+    // A constructor with no fields as an index: its place among its type's
+    // (North is 0 in Direction = North | East | ...).
+    fn enumeration_index(&mut self, k: &V) -> Result<Option<i64>> {
+        let k = self.force(k)?;
+        if let Value::Variant { tag, fields, family: Some(f) } = &*k {
+            if fields.is_empty() {
+                return Ok(f.def.variants.iter().position(|v| v.tag == *tag).map(|i| i as i64));
+            }
+        }
+        Ok(None)
+    }
+
     // The value an association list pairs with a key (the last pair's).
     fn association(&mut self, entries: &V, key: &str) -> Result<V> {
         let mut found = None;
@@ -2109,6 +2265,10 @@ impl Engine {
         }
         let text = matches!(&*c, Value::Str(..));
         let mut items = self.elements(&c)?;
+        let k = match self.enumeration_index(&k)? {
+            Some(i) => int(i),
+            None => k,
+        };
         match &*k {
             Value::Num(Numeric::Int(i), _) => {
                 let n = items.len() as i64;
@@ -2393,6 +2553,13 @@ impl Engine {
                     if let (Some(step), 3) = (ty.counts, args.len()) {
                         return self.counted_match(step, &args[0], &args[1], &args[2], v, env, binds);
                     }
+                    // (An indexed family's pattern reads the value's indices.)
+                    if let Some(f) = &ty.family {
+                        if f.def.variants.iter().any(|v| v.result.is_some()) && args.len() == f.def.parameters.len() + 1 {
+                            let f = f.clone();
+                            return self.indexed_match(&f, &args[..args.len() - 1], &args[args.len() - 1], v, env, binds);
+                        }
+                    }
                 }
                 let mut t = self.lookup(tag, env)?;
                 let (types, value) = args.split_at(args.len() - 1);
@@ -2557,10 +2724,63 @@ impl Engine {
         }
         if let Some(family) = &ty.family {
             let x = self.force(v)?;
-            return Ok(match &*x {
-                Value::Variant { family: Some(f), .. } if Rc::ptr_eq(f, family) => Some(x.clone()),
-                _ => None,
-            });
+            let Value::Variant { family: Some(f), tag, fields } = &*x else { return Ok(None) };
+            if !Rc::ptr_eq(f, family) {
+                return Ok(None);
+            }
+            if ty.arguments.is_empty() {
+                return Ok(Some(x.clone()));
+            }
+            // (An indexed family's value has the indices its constructors made.)
+            if family.def.variants.iter().any(|w| w.result.is_some()) {
+                let Some(found) = self.indices(&x)? else { return Ok(None) };
+                for (want, got) in ty.arguments.clone().iter().zip(found) {
+                    let w = self.force(want)?;
+                    let any = |v: &Value| matches!(v, Value::Type(t) if &*t.name == "_" || &*t.name == "$any");
+                    if any(&w) || any(&got) {
+                        continue;
+                    }
+                    if !self.equal(&w, &got)? {
+                        return Ok(None);
+                    }
+                }
+                return Ok(Some(x.clone()));
+            }
+            // (Its arguments type its fields: a constructor's own type, Box
+            // Int, each field; a parameterized type's, the fields of its
+            // parameters' types.)
+            let def = family.def.clone();
+            let Some(variant) = def.variants.iter().find(|v| v.tag == *tag) else { return Ok(None) };
+            let wanted: Vec<Option<V>> = if &*ty.name == &**tag || def.parameters.is_empty() {
+                ty.arguments.iter().cloned().map(Some).collect()
+            } else {
+                variant.fields.iter().map(|f| match &**f {
+                    Expr::Var(n) => def.parameters.iter().position(|p| p == n).and_then(|i| ty.arguments.get(i).cloned()),
+                    _ => None,
+                }).collect()
+            };
+            if wanted.len() != fields.len() && (&*ty.name == &**tag || def.parameters.is_empty()) {
+                return Ok(None);
+            }
+            // (Each field is checked when it is read: Some missing : Option
+            // Int reads nothing.)
+            let mut checked = vec![];
+            for (n, f) in fields.iter().enumerate() {
+                match wanted.get(n).cloned().flatten() {
+                    Some(t) => {
+                        let f = f.clone();
+                        checked.push(deferred(move |e| match e.member(&t, &f)? {
+                            Some(y) => Ok(y),
+                            None => {
+                                let (shown, kind) = (show::render(e, &t, false)?, show::kind_name(&*e.force(&f)?));
+                                err(format!("a {} is not a {}", kind, shown))
+                            }
+                        }));
+                    }
+                    None => checked.push(f.clone()),
+                }
+            }
+            return Ok(Some(Rc::new(Value::Variant { tag: tag.clone(), fields: checked, family: Some(f.clone()) })));
         }
         let x = self.force(v)?;
         let int_of = |x: &Value| -> Option<BigInt> {
@@ -2639,7 +2859,29 @@ impl Engine {
             Value::Char(_) => "Char",
             Value::Nil | Value::Cons(..) => "List",
             Value::Record(_) => "Record",
-            Value::Variant { family: Some(f), .. } => return Ok(type_named(&f.name)),
+            Value::Variant { family: Some(f), tag, fields } => {
+                // (A type's arguments are its parameters' types, from the
+                // fields that hold them; a constructor's own, each field's.)
+                let def = f.def.clone();
+                let variant = def.variants.iter().find(|v| v.tag == *tag).cloned();
+                let mut arguments = vec![];
+                if def.parameters.is_empty() {
+                    if def.name == *tag {
+                        for x in fields.clone() {
+                            arguments.push(self.type_of(&x)?);
+                        }
+                    }
+                } else {
+                    for p in &def.parameters {
+                        let at = variant.as_ref().and_then(|v| v.fields.iter().position(|e| matches!(&**e, Expr::Var(n) if n == p)));
+                        arguments.push(match at {
+                            Some(i) => self.type_of(&fields[i])?,
+                            None => type_named(p),
+                        });
+                    }
+                }
+                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments, family: Some(f.clone()), choices: vec![], refine: None, counts: None }))));
+            }
             Value::Variant { tag, .. } => return Ok(type_named(tag)),
             Value::Type(_) => "Type",
             Value::Io(_) => "IO",
@@ -2823,6 +3065,20 @@ impl Engine {
         }
         match self.member(&tf, &v)? {
             Some(x) => Ok(x),
+            // (A value not of the type converts as a to instance declares.)
+            None if self.converting < 8 && self.attachments.contains_key(&FnKey::Native("to".into())) => {
+                let to = self.lookup("to", &self.prelude.clone())?;
+                self.converting += 1;
+                let r = self.apply_value(&to, tf.clone()).and_then(|g| self.apply_value(&g, v.clone())).and_then(|x| self.force(&x));
+                self.converting -= 1;
+                match r {
+                    Ok(x) => Ok(x),
+                    Err(_) => {
+                        let v = self.force(&v)?;
+                        err(format!("a {} is not a {}", show::kind_name(&v), show::render(self, &tf, false)?))
+                    }
+                }
+            }
             None => {
                 let v = self.force(&v)?;
                 err(format!("a {} is not a {}", show::kind_name(&v), show::render(self, &tf, false)?))
@@ -2887,7 +3143,18 @@ impl Engine {
                 }
                 true
             }
-            (Value::Type(x), Value::Type(y)) => x.name == y.name && x.arguments.len() == y.arguments.len(),
+            (Value::Type(x), Value::Type(y)) => {
+                if x.name != y.name || x.arguments.len() != y.arguments.len() {
+                    return Ok(false);
+                }
+                let (a, b) = (x.arguments.clone(), y.arguments.clone());
+                for (p, q) in a.iter().zip(&b) {
+                    if !self.equal(p, q)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
             (Value::Map(x), Value::Map(y)) => {
                 if x.len() != y.len() {
                     return Ok(false);
@@ -4052,4 +4319,25 @@ fn clause_key(own: &Rc<str>, c: &Clause) -> String {
     }
     let params: Vec<String> = c.params.iter().map(|p| key(p, &mut names, &mut unused)).collect();
     format!("{}|{}", params.join(" "), c.guard.as_ref().map(crate::printer::source).unwrap_or_default())
+}
+
+// A parameter read as the index it writes (arr i = 9): its expression.
+fn assignment_key(p: &Pattern) -> Result<E> {
+    Ok(match p {
+        Pattern::Var(n) => rc(Expr::Var(n.clone())),
+        Pattern::Int(v) => rc(Expr::Int(v.clone())),
+        Pattern::Str(v) => rc(Expr::Str(v.clone())),
+        Pattern::Bool(v) => rc(Expr::Bool(*v)),
+        Pattern::Char(v) => rc(Expr::Char(*v)),
+        Pattern::Float(v) => rc(Expr::Float(*v)),
+        Pattern::List(v) => list(v.iter().map(assignment_key).collect::<Result<_>>()?),
+        Pattern::Constr { tag, args, typed: false, .. } => {
+            let mut head = var(tag);
+            for a in args {
+                head = app(head, assignment_key(a)?);
+            }
+            head
+        }
+        _ => return err("collection assignment needs an index expression, not a destructuring pattern"),
+    })
 }
