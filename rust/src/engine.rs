@@ -30,7 +30,11 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.eq", 2), ("intrinsics.ne", 2), ("intrinsics.lt", 2), ("intrinsics.gt", 2), ("intrinsics.le", 2), ("intrinsics.ge", 2),
     ("intrinsics.cons", 2), ("intrinsics.add", 2), ("intrinsics.sub", 2), ("intrinsics.append", 2), ("intrinsics.mul", 2),
     ("intrinsics.div", 2), ("intrinsics.mod", 2), ("intrinsics.pow", 2), ("intrinsics.compose", 2),
-    ("intrinsics.import", 1), ("sqrt", 1), ("abs", 1), ("floor", 1), ("ceiling", 1), ("round", 1), ("truncate", 1), ("quotient", 2), ("remainder", 2),
+    ("intrinsics.import", 1), ("intrinsics.runFile", 1), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
+    ("realPart", 1), ("imagPart", 1), ("magnitude", 1), ("angle", 1), ("conjugate", 1), ("expt", 2), ("numerator", 1),
+    ("denominator", 1), ("exp", 1), ("log", 1), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1), ("acos", 1), ("atan", 1),
+    ("atan2", 2), ("isZero", 1), ("isPositive", 1), ("isNegative", 1), ("isInteger", 1), ("isNumber", 1), ("isExact", 1),
+    ("isInexact", 1), ("isFinite", 1), ("isNaN", 1), ("isInfinite", 1), ("abs", 1), ("floor", 1), ("ceiling", 1), ("round", 1), ("truncate", 1), ("quotient", 2), ("remainder", 2),
     ("modulo", 2), ("min", 2), ("max", 2), ("gcd", 2), ("lcm", 2), ("exact", 1), ("inexact", 1), ("isEven", 1), ("isOdd", 1),
 ];
 const MODELED: &[(&str, &str)] = &[
@@ -1691,6 +1695,95 @@ impl Engine {
             "intrinsics.import" => {
                 let spec = self.text_of(&a)?;
                 return Ok(self.action(move |e| Ok(IoStep::Done(e.import_module(&spec)?))));
+            }
+            "intrinsics.runFile" => {
+                let name = self.text_of(&a)?;
+                return Ok(self.action(move |e| {
+                    let path = if name.starts_with('/') { std::path::PathBuf::from(&name) } else { e.source_dir.join(&name) };
+                    if !path.is_file() {
+                        return err(format!("load: cannot read '{}' (looked in '{}')", name.trim_end_matches(".apn"), path.display()));
+                    }
+                    Ok(IoStep::Done(e.run_module_file(&path)?))
+                }));
+            }
+            "makeRectangular" | "makePolar" | "expt" | "atan2" => {
+                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
+                num(match name {
+                    "makeRectangular" => numbers::complex(numbers::to_real(&x)?, numbers::to_real(&y)?)?,
+                    "makePolar" => numbers::make_polar(&x, &y)?,
+                    "atan2" => Numeric::Float(numbers::as_float(&x).atan2(numbers::as_float(&y))),
+                    _ => power(&x, &y)?,
+                })
+            }
+            "realPart" | "imagPart" | "magnitude" | "angle" | "conjugate" | "numerator" | "denominator" => {
+                let x = self.number(&a)?;
+                let (re, im) = numbers::parts(&x);
+                num(match name {
+                    "realPart" => re,
+                    "imagPart" => im,
+                    "magnitude" => numbers::sqrt(&numbers::arithmetic("+", &numbers::arithmetic("*", &re, &re)?, &numbers::arithmetic("*", &im, &im)?)?)?,
+                    "angle" => Numeric::Float(numbers::as_float(&im).atan2(numbers::as_float(&re))),
+                    "conjugate" => numbers::complex(re, numbers::negate(&im))?,
+                    _ => {
+                        let r = numbers::to_real(&x)?;
+                        let exact = numbers::to_exact(&r)?;
+                        let (n, d) = match exact {
+                            Numeric::Int(n) => (n, BigInt::from_i64(1)),
+                            Numeric::Rat(n, d) => (n, d),
+                            _ => return err("expected finite rational"),
+                        };
+                        let part = if name == "numerator" { n } else { d };
+                        if numbers::exact(&r) { Numeric::Int(part) } else { Numeric::Float(part.to_f64()) }
+                    }
+                })
+            }
+            "exp" | "log" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" => {
+                let x = self.number(&a)?;
+                let zero = numbers::is_zero(&x) && numbers::exact(&x);
+                if zero && ["sin", "tan", "asin", "atan"].contains(&name) {
+                    int(0)
+                } else if zero && ["exp", "cos"].contains(&name) {
+                    int(1)
+                } else if numbers::exact(&x) && numbers::equal(&x, &Numeric::Int(BigInt::from_i64(1))) && ["log", "acos"].contains(&name) {
+                    int(0)
+                } else {
+                    let f = numbers::as_float(&numbers::to_real(&x)?);
+                    num(Numeric::Float(match name {
+                        "exp" => f.exp(),
+                        "log" => f.ln(),
+                        "sin" => f.sin(),
+                        "cos" => f.cos(),
+                        "tan" => f.tan(),
+                        "asin" => f.asin(),
+                        "acos" => f.acos(),
+                        _ => f.atan(),
+                    }))
+                }
+            }
+            "isZero" | "isPositive" | "isNegative" | "isInteger" | "isExact" | "isInexact" | "isFinite" | "isNaN" | "isInfinite" => {
+                let x = self.number(&a)?;
+                let zero = Numeric::Int(BigInt::zero());
+                boolean(match name {
+                    "isZero" => numbers::is_zero(&x),
+                    "isPositive" => numbers::compare(&x, &zero)? == Some(std::cmp::Ordering::Greater),
+                    "isNegative" => numbers::compare(&x, &zero)? == Some(std::cmp::Ordering::Less),
+                    "isInteger" => numbers::is_integer(&x),
+                    "isExact" => numbers::exact(&x),
+                    "isInexact" => !numbers::exact(&x),
+                    _ => {
+                        let (re, im) = numbers::parts(&x);
+                        let fs = [re, im].map(|v| if numbers::exact(&v) { 0.0 } else { numbers::as_float(&v) });
+                        match name {
+                            "isFinite" => fs.iter().all(|f| f.is_finite()),
+                            "isNaN" => fs.iter().any(|f| f.is_nan()),
+                            _ => fs.iter().any(|f| f.is_infinite()),
+                        }
+                    }
+                })
+            }
+            "isNumber" => {
+                let x = self.force(&a)?;
+                boolean(matches!(&*x, Value::Num(_)))
             }
             "intrinsics.successor" => {
                 let n = self.number(&a)?;

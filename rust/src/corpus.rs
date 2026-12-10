@@ -125,7 +125,8 @@ pub fn run(args: &[String]) -> bool {
                     }
                     if was || verbose {
                         let test = session.get("test").and_then(|t| t.str()).unwrap_or("");
-                        println!("{}{}:{}: {}: {}", if was { "REGRESSED " } else { "" }, file, n + 1, test, why);
+                        let checked = if session.get("checked").is_some_and(|c| c.bool()) { " [checked]" } else { "" };
+                        println!("{}{}:{}{}: {}: {}", if was { "REGRESSED " } else { "" }, file, n + 1, checked, test, why);
                     }
                 }
             }
