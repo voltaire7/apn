@@ -5,7 +5,7 @@ association-list-lookup.jsonl 1-18
 bigint.jsonl 1-28 32-33 35-37
 brace-lambda.jsonl 1-6
 cli-options.jsonl 1-2
-collection-shapes.jsonl 2 4 13-14 20-22 24 26 35-36 40
+collection-shapes.jsonl 1-2 4 10-17 20-24 26 32-40
 combinator.jsonl 1-31
 compile.jsonl 1-8
 complex-literal.jsonl 1-13

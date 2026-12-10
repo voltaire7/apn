@@ -2544,7 +2544,23 @@ impl Engine {
             }
             Pattern::Schema { type_, value, .. } => {
                 // (A lowercase name the type leaves unbound captures the value's type.)
-                if let Some(ok) = self.capture(type_, v, env, binds)? {
+                // (On a record, the names of a list pattern take its fields:
+                // ([x] : [t]) given [x = 1] reads x.)
+                let shaped = match (&*self.force(v)?, &**value) {
+                    (Value::Record(fields), Pattern::List(ps)) if ps.iter().all(|p| matches!(p, Pattern::Var(_))) => {
+                        let mut items = vec![];
+                        for p in ps {
+                            let Pattern::Var(n) = p else { unreachable!() };
+                            match fields.iter().rev().find(|(k, _)| k == n) {
+                                Some((_, f)) => items.push(f.clone()),
+                                None => return Ok(false),
+                            }
+                        }
+                        Some(list_of(items))
+                    }
+                    _ => None,
+                };
+                if let Some(ok) = self.capture(type_, shaped.as_ref().unwrap_or(v), env, binds)? {
                     return Ok(ok && self.matches(value, v, env, binds)?);
                 }
                 let t = self.eval(type_, env)?;
