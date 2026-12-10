@@ -363,7 +363,14 @@ impl Engine {
                 (None, Some(p)) if self.known_arity(p) == Some(arity) => Some(p.clone()),
                 _ => None,
             };
-            all.extend(clauses.iter().cloned());
+            // (A clause equivalent to one there, names aside, replaces it.)
+            for c in clauses {
+                let key = clause_key(name, c);
+                match all.iter().position(|d| clause_key(name, d) == key) {
+                    Some(i) => all[i] = c.clone(),
+                    None => all.push(c.clone()),
+                }
+            }
             let child = scope(Some(env), false);
             let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: all, arity, env: child.clone(), fallback }), vec![]));
             child.set(name, f.clone());
@@ -709,9 +716,14 @@ impl Engine {
     // The first clause that takes these arguments, its body to run.
     fn try_clauses(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Step>> {
         let order = if cf.clauses.len() > 1 { self.clause_order(cf, args)? } else { vec![0] };
+        // (A parameter named as the function is equal to it: x x = 1.)
+        let own = if &*cf.name != "<lambda>" { cf.env.vars.borrow().get(&cf.name).cloned() } else { None };
         for n in order {
             let c = &cf.clauses[n];
-            let mut binds = vec![];
+            let mut binds = match &own {
+                Some(f) => vec![(cf.name.clone(), f.clone())],
+                None => vec![],
+            };
             let mut fits = true;
             for (p, a) in c.params.iter().zip(args) {
                 if !self.matches(p, a, &cf.env, &mut binds)? {
@@ -3946,4 +3958,41 @@ fn template_list(templates: V, values: V) -> V {
             _ => return err("list template and input must have the same length"),
         })
     })
+}
+
+// A clause's patterns and guard, names renamed in order (f (x : Int) and
+// f (y : Int) are one clause; _ is a name nothing else uses).
+fn clause_key(own: &Rc<str>, c: &Clause) -> String {
+    // (The definition's own name is itself, no parameter: x x = 1 tests x.)
+    let mut names: Vec<Rc<str>> = vec![own.clone()];
+    let mut unused = 0;
+    fn key(p: &Pattern, names: &mut Vec<Rc<str>>, unused: &mut usize) -> String {
+        let name = |n: &Rc<str>, names: &mut Vec<Rc<str>>| -> String {
+            match names.iter().position(|m| m == n) {
+                Some(i) => format!("#{}", i),
+                None => {
+                    names.push(n.clone());
+                    format!("#{}", names.len() - 1)
+                }
+            }
+        };
+        match p {
+            Pattern::Var(n) => name(n, names),
+            Pattern::Wildcard => {
+                *unused += 1;
+                format!("_{}", unused)
+            }
+            Pattern::TypeBind { name: n, value } => format!("({}:{})", key(value, names, unused), name(n, names)),
+            Pattern::As { left, right } => format!("{}.{}", key(left, names, unused), key(right, names, unused)),
+            Pattern::Schema { type_, value, .. } => format!("({}:{})", key(value, names, unused), crate::printer::source(type_)),
+            Pattern::List(v) => format!("[{}]", v.iter().map(|q| key(q, names, unused)).collect::<Vec<_>>().join(",")),
+            Pattern::Cons { head, tail, op } => format!("({}{}{})", key(head, names, unused), op.as_deref().unwrap_or("::"), key(tail, names, unused)),
+            Pattern::Constr { tag, args, typed, .. } => format!("({}{} {})", tag, if *typed { ":" } else { "" }, args.iter().map(|q| key(q, names, unused)).collect::<Vec<_>>().join(" ")),
+            Pattern::RecPat(v) => format!("[{}]", v.iter().map(|(k, b)| format!("{}={}", name(b, names), k)).collect::<Vec<_>>().join(",")),
+            Pattern::Guarded { value, guard } => format!("({}|{})", key(value, names, unused), crate::printer::source(guard)),
+            other => crate::printer::pattern_source(other),
+        }
+    }
+    let params: Vec<String> = c.params.iter().map(|p| key(p, &mut names, &mut unused)).collect();
+    format!("{}|{}", params.join(" "), c.guard.as_ref().map(crate::printer::source).unwrap_or_default())
 }

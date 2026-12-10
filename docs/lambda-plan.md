@@ -514,15 +514,18 @@ green (AGENTS.md, Run / verify):
    tail-calling evaluator, clauses with typed patterns, declarations, the
    natives the prelude runs on, rendering; it runs `tests/bench/` with the
    TypeScript output; modules (`import`, `load`), records written as items,
-   clauses joined by type. 2,066 of 4,943 corpus sessions pass (December
+   clauses joined by type and ranked by value, code as data (items keep how
+   they were written; `toAST`, `written`, `eval`, `Lambda`, `debug`, code
+   lists and joining code), the printer, operators over collections,
+   templates, the numeric types, HashMaps, assignment, `Mutable`, `to`/`from`,
+   list families (`Vect`). 2,994 of 4,943 corpus sessions pass (December
    2026); `apn --corpus --verbose` lists the others, checked ones marked
-   (they wait for step 4). Next, by count: code as data (`intrinsics.lambda`,
-   `syntax`, `runs`, code lists), `to`/`from` conversions, assignment and
-   `set`, list types and `Vect`, printing functions as source, `format`,
-   `pairs`. Known gaps: code lists (items that bind), assignment,
-   the monads beyond IO and lists, printing functions as source, cycles
-   between values (an engine frees them when it is dropped, not before),
-   speed (names are looked up by string). The engine for unchecked programs: the rewriting design of 5b (outermost
+   (they wait for step 4). Next: function types and contracts, monads beyond
+   IO and lists (`return` decided by context), named subtypes, the
+   remaining natives; much of the rest (a function's or action's type)
+   needs inference. Known gaps: cycles between values (an engine frees them
+   when it is dropped, not before), speed (a declared function's checks,
+   thunks per argument). The engine for unchecked programs: the rewriting design of 5b (outermost
    first, sharing so that a term is rewritten once, inert actions and the
    runner loop), the numeric tower, the natives, the prelude. The corpus's
    unchecked sessions without an error (about 3,500 of 4,943) come first,
