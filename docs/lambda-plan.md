@@ -504,8 +504,11 @@ green (AGENTS.md, Run / verify):
    the TypeScript one's on every `.apn` file in the repository), and the
    corpus runner (`corpus.rs`), which keeps `rust/corpus-passing.txt` as a
    ratchet: a listed session that stops passing fails the run.
-2. The parser, ported faithfully (`src/parser.ts`, `src/ast.ts`): syntax
-   decides what a program means, and its errors are part of the language.
+2. Done: the parser, ported faithfully (`parser.rs`, `ast.rs`, and the
+   numeric tower it folds literals with, `numbers.rs`). House style is left to
+   the linter. `apn --ast` and `tests/corpus/ast.ts` print the two parsers'
+   trees in one canonical form; they agree on every `.apn` file in the
+   repository and every program in the corpus.
 3. The engine for unchecked programs: the rewriting design of 5b (outermost
    first, sharing so that a term is rewritten once, inert actions and the
    runner loop), the numeric tower, the natives, the prelude. The corpus's

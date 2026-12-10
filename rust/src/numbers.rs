@@ -1,0 +1,462 @@
+// The numeric tower, as `src/numbers.ts`: exact integers and rationals,
+// floats, and complex numbers of them. Exact values are never rounded.
+use crate::bigint::BigInt;
+use crate::error::{runtime, Result};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Numeric {
+    Int(BigInt),
+    // In lowest terms, the denominator positive and not 1.
+    Rat(BigInt, BigInt),
+    Float(f64),
+    // Parts are real (never Complex).
+    Complex(Box<Numeric>, Box<Numeric>),
+}
+use Numeric::*;
+
+fn fail<T>(message: &str) -> Result<T> {
+    Err(runtime(message))
+}
+fn int(n: i64) -> Numeric {
+    Int(BigInt::from_i64(n))
+}
+pub fn integer(v: BigInt) -> Numeric {
+    Int(v)
+}
+
+pub fn rational(n: BigInt, d: BigInt) -> Result<Numeric> {
+    if d.is_zero() {
+        return fail("division by zero");
+    }
+    let (n, d) = if d.is_negative() { (n.neg(), d.neg()) } else { (n, d) };
+    let g = n.gcd(&d);
+    let (n, d) = (n.divrem_trunc(&g).unwrap().0, d.divrem_trunc(&g).unwrap().0);
+    Ok(if d == BigInt::from_i64(1) { Int(n) } else { Rat(n, d) })
+}
+
+pub fn exact(v: &Numeric) -> bool {
+    match v {
+        Complex(a, b) => exact(a) && exact(b),
+        Float(_) => false,
+        _ => true,
+    }
+}
+pub fn is_zero(v: &Numeric) -> bool {
+    match v {
+        Complex(a, b) => is_zero(a) && is_zero(b),
+        Rat(n, _) => n.is_zero(),
+        Int(n) => n.is_zero(),
+        Float(f) => *f == 0.0,
+    }
+}
+pub fn to_real(v: &Numeric) -> Result<Numeric> {
+    match v {
+        Complex(re, im) => {
+            if is_zero(im) {
+                Ok((**re).clone())
+            } else {
+                fail("expected a real number")
+            }
+        }
+        _ => Ok(v.clone()),
+    }
+}
+
+// The nearest double to an exact real, ties to even.
+pub fn as_float(v: &Numeric) -> f64 {
+    match v {
+        Int(n) => n.to_f64(),
+        Float(f) => *f,
+        Rat(n, d) => {
+            let negative = n.is_negative();
+            let n = n.abs();
+            if n.is_zero() {
+                return if negative { -0.0 } else { 0.0 };
+            }
+            let mut exponent = n.bit_length() as i64 - d.bit_length() as i64;
+            let below = if exponent >= 0 { n < d.shl(exponent as usize) } else { n.shl((-exponent) as usize) < *d };
+            if below {
+                exponent -= 1;
+            }
+            let shift = (exponent - 52).max(-1074);
+            let num = if shift < 0 { n.shl((-shift) as usize) } else { n.clone() };
+            let den = if shift > 0 { d.shl(shift as usize) } else { d.clone() };
+            let (mut q, rem) = num.divrem_trunc(&den).unwrap();
+            let twice = rem.shl(1);
+            if twice > den || (twice == den && q.is_odd()) {
+                q = q.add(&BigInt::from_i64(1));
+            }
+            let f = q.to_f64() * 2f64.powi(shift as i32);
+            if negative { -f } else { f }
+        }
+        Complex(re, _) => as_float(re),
+    }
+}
+
+pub fn to_exact(v: &Numeric) -> Result<Numeric> {
+    match v {
+        Complex(a, b) => complex(to_exact(a)?, to_exact(b)?),
+        Float(f) => {
+            if !f.is_finite() {
+                return fail("cannot make infinity or NaN exact");
+            }
+            if *f == 0.0 {
+                return Ok(int(0));
+            }
+            let bits = f.to_bits();
+            let exp = ((bits >> 52) & 2047) as i64;
+            let mut mantissa = BigInt::from_u64(bits & ((1 << 52) - 1));
+            if exp != 0 {
+                mantissa = mantissa.add(&BigInt::from_i64(1).shl(52));
+            }
+            if bits >> 63 == 1 {
+                mantissa = mantissa.neg();
+            }
+            let power = exp.max(1) - 1023 - 52;
+            if power >= 0 {
+                Ok(Int(mantissa.shl(power as usize)))
+            } else {
+                rational(mantissa, BigInt::from_i64(1).shl((-power) as usize))
+            }
+        }
+        _ => Ok(v.clone()),
+    }
+}
+pub fn to_inexact(v: &Numeric) -> Numeric {
+    match v {
+        Complex(a, b) => Complex(Box::new(Float(as_float(a))), Box::new(Float(as_float(b)))),
+        _ => Float(as_float(v)),
+    }
+}
+pub fn complex(re: Numeric, im: Numeric) -> Result<Numeric> {
+    if exact(&re) && exact(&im) {
+        return Ok(if is_zero(&im) { re } else { Complex(Box::new(re), Box::new(im)) });
+    }
+    Ok(Complex(Box::new(Float(as_float(&re))), Box::new(Float(as_float(&im)))))
+}
+pub fn parts(v: &Numeric) -> (Numeric, Numeric) {
+    match v {
+        Complex(a, b) => ((**a).clone(), (**b).clone()),
+        _ => (v.clone(), if exact(v) { int(0) } else { Float(0.0) }),
+    }
+}
+fn fraction(v: &Numeric) -> Result<(BigInt, BigInt)> {
+    match to_exact(v)? {
+        Int(n) => Ok((n, BigInt::from_i64(1))),
+        Rat(n, d) => Ok((n, d)),
+        _ => fail("expected finite rational"),
+    }
+}
+pub fn negate(v: &Numeric) -> Numeric {
+    match v {
+        Complex(a, b) => complex(negate(a), negate(b)).unwrap(),
+        Rat(n, d) => Rat(n.neg(), d.clone()),
+        Int(n) => Int(n.neg()),
+        Float(f) => Float(-f),
+    }
+}
+
+// n/d times m/e, each in lowest terms with a positive denominator.
+fn times(n: &BigInt, d: &BigInt, m: &BigInt, e: &BigInt) -> Numeric {
+    if n.is_zero() || m.is_zero() {
+        return int(0);
+    }
+    let (g, h) = (n.gcd(e), m.gcd(d));
+    let den = d.divrem_trunc(&h).unwrap().0.mul(&e.divrem_trunc(&g).unwrap().0);
+    let num = n.divrem_trunc(&g).unwrap().0.mul(&m.divrem_trunc(&h).unwrap().0);
+    if den == BigInt::from_i64(1) { Int(num) } else { Rat(num, den) }
+}
+
+pub fn arithmetic(op: &str, a: &Numeric, b: &Numeric) -> Result<Numeric> {
+    if matches!(a, Complex(..)) || matches!(b, Complex(..)) {
+        let ((x, y), (u, v)) = (parts(a), parts(b));
+        let calc = |op: &str, a: &Numeric, b: &Numeric| arithmetic(op, a, b);
+        return match op {
+            "+" | "-" => complex(calc(op, &x, &u)?, calc(op, &y, &v)?),
+            "*" => complex(calc("-", &calc("*", &x, &u)?, &calc("*", &y, &v)?)?, calc("+", &calc("*", &x, &v)?, &calc("*", &y, &u)?)?),
+            "/" => {
+                if !exact(a) || !exact(b) {
+                    let (ar, ai, br, bi) = (as_float(&x), as_float(&y), as_float(&u), as_float(&v));
+                    let scale = br.abs().max(bi.abs());
+                    if scale > 0.0 && scale.is_finite() {
+                        let (c, d) = (br / scale, bi / scale);
+                        let norm = c * c + d * d;
+                        return complex(Float(((ar / scale) * c + (ai / scale) * d) / norm), Float(((ai / scale) * c - (ar / scale) * d) / norm));
+                    }
+                }
+                let d = calc("+", &calc("*", &u, &u)?, &calc("*", &v, &v)?)?;
+                complex(
+                    calc("/", &calc("+", &calc("*", &x, &u)?, &calc("*", &y, &v)?)?, &d)?,
+                    calc("/", &calc("-", &calc("*", &y, &u)?, &calc("*", &x, &v)?)?, &d)?,
+                )
+            }
+            _ => fail("remainder requires real integers"),
+        };
+    }
+    if op == "%" {
+        return integer_division("remainder", a, b);
+    }
+    if matches!(a, Float(_)) || matches!(b, Float(_)) {
+        let (x, y) = (as_float(a), as_float(b));
+        return Ok(Float(match op {
+            "+" => x + y,
+            "-" => x - y,
+            "*" => x * y,
+            _ => x / y,
+        }));
+    }
+    if let (Int(x), Int(y)) = (a, b) {
+        match op {
+            "+" => return Ok(Int(x.add(y))),
+            "-" => return Ok(Int(x.sub(y))),
+            "*" => return Ok(Int(x.mul(y))),
+            _ => {}
+        }
+    }
+    let ((n, d), (m, e)) = (fraction(a)?, fraction(b)?);
+    match op {
+        "+" => rational(n.mul(&e).add(&m.mul(&d)), d.mul(&e)),
+        "-" => rational(n.mul(&e).sub(&m.mul(&d)), d.mul(&e)),
+        "*" => Ok(times(&n, &d, &m, &e)),
+        _ => {
+            if m.is_zero() {
+                return fail("division by zero");
+            }
+            Ok(if m.is_negative() { times(&n, &d, &e.neg(), &m.neg()) } else { times(&n, &d, &e, &m) })
+        }
+    }
+}
+
+// -1, 0, 1, or None where NaN takes part.
+pub fn compare(a: &Numeric, b: &Numeric) -> Result<Option<std::cmp::Ordering>> {
+    use std::cmp::Ordering;
+    let (x, y) = (to_real(a)?, to_real(b)?);
+    let max_safe = BigInt::from_i64(9007199254740991);
+    let plain = |v: &Numeric| match v {
+        Float(f) => Some(*f),
+        Int(n) if n.abs() <= max_safe => Some(n.to_f64()),
+        _ => None,
+    };
+    let floats = |l: f64, r: f64| if l.is_nan() || r.is_nan() { None } else { l.partial_cmp(&r) };
+    if matches!(x, Float(_)) || matches!(y, Float(_)) {
+        if let (Some(l), Some(r)) = (plain(&x), plain(&y)) {
+            return Ok(floats(l, r));
+        }
+    } else if let (Int(l), Int(r)) = (&x, &y) {
+        return Ok(Some(l.cmp(r)));
+    }
+    if matches!(x, Float(f) if !f.is_finite()) || matches!(y, Float(f) if !f.is_finite()) {
+        return Ok(floats(as_float(&x), as_float(&y)));
+    }
+    let ((n, d), (m, e)) = (fraction(&x)?, fraction(&y)?);
+    Ok(Some(n.mul(&e).cmp(&m.mul(&d)).then(Ordering::Equal)))
+}
+pub fn equal(a: &Numeric, b: &Numeric) -> bool {
+    let ((x, y), (u, v)) = (parts(a), parts(b));
+    let same = |p: &Numeric, q: &Numeric| matches!(compare(p, q), Ok(Some(std::cmp::Ordering::Equal)));
+    same(&x, &u) && same(&y, &v)
+}
+pub fn is_integer(v: &Numeric) -> bool {
+    match v {
+        Complex(re, im) => is_zero(im) && is_integer(re),
+        Int(_) => true,
+        Float(f) => f.is_finite() && f.fract() == 0.0,
+        Rat(..) => false,
+    }
+}
+pub fn integer_division(name: &str, a: &Numeric, b: &Numeric) -> Result<Numeric> {
+    if !is_integer(a) || !is_integer(b) {
+        return fail(&format!("{} expects integers", name));
+    }
+    let (n, _) = fraction(&to_real(a)?)?;
+    let (d, _) = fraction(&to_real(b)?)?;
+    if d.is_zero() {
+        return fail(if name == "quotient" { "division by zero" } else { "remainder by zero" });
+    }
+    let (q, r) = n.divrem_trunc(&d).unwrap();
+    let mut result = if name == "quotient" { q } else { r };
+    if name == "modulo" && !result.is_zero() && result.is_negative() != d.is_negative() {
+        result = result.add(&d);
+    }
+    Ok(if exact(a) && exact(b) { Int(result) } else { Float(result.to_f64()) })
+}
+pub fn rounding(name: &str, value: &Numeric) -> Result<Numeric> {
+    let v = to_real(value)?;
+    if matches!(v, Float(f) if !f.is_finite()) {
+        return Ok(v);
+    }
+    let (n, d) = fraction(&v)?;
+    let (mut q, mut rem) = n.divrem_trunc(&d).unwrap();
+    let one = BigInt::from_i64(1);
+    if name == "floor" && rem.is_negative() {
+        q = q.sub(&one);
+    }
+    if name == "ceiling" && rem.signum() > 0 {
+        q = q.add(&one);
+    }
+    if name == "round" {
+        rem = rem.abs();
+        let twice = rem.shl(1);
+        if twice > d || (twice == d && q.is_odd()) {
+            q = if n.is_negative() { q.sub(&one) } else { q.add(&one) };
+        }
+    }
+    Ok(if exact(&v) {
+        Int(q)
+    } else if q.is_zero() && as_float(&v) < 0.0 {
+        Float(-0.0)
+    } else {
+        Float(q.to_f64())
+    })
+}
+fn integer_sqrt(n: &BigInt) -> BigInt {
+    if *n < BigInt::from_i64(2) {
+        return n.clone();
+    }
+    let mut x = BigInt::from_i64(1).shl(n.bit_length().div_ceil(2));
+    loop {
+        let y = x.add(&n.divrem_trunc(&x).unwrap().0).shr(1);
+        if y >= x {
+            return x;
+        }
+        x = y;
+    }
+}
+pub fn sqrt(v: &Numeric) -> Result<Numeric> {
+    if let Complex(..) = v {
+        let (x, y) = parts(v);
+        if is_zero(&y) {
+            let result = sqrt(&x)?;
+            return Ok(if exact(v) { result } else { to_inexact(&result) });
+        }
+        if !exact(v) {
+            let (a, b) = (as_float(&x), as_float(&y));
+            let scale = a.abs().max(b.abs());
+            if scale.is_finite() && scale > 0.0 {
+                let radius = (a / scale).hypot(b / scale);
+                let t = scale.sqrt() * ((radius + (a / scale).abs()) / 2.0).sqrt();
+                return if a >= 0.0 {
+                    complex(Float(t), Float(b / (2.0 * t)))
+                } else {
+                    complex(Float(b.abs() / (2.0 * t)), Float(if b < 0.0 { -t } else { t }))
+                };
+            }
+        }
+        let magnitude = sqrt(&arithmetic("+", &arithmetic("*", &x, &x)?, &arithmetic("*", &y, &y)?)?)?;
+        let re = sqrt(&arithmetic("/", &arithmetic("+", &magnitude, &x)?, &int(2))?)?;
+        let im = arithmetic("/", &y, &arithmetic("*", &int(2), &re)?)?;
+        return complex(re, im);
+    }
+    if compare(v, &int(0))? == Some(std::cmp::Ordering::Less) {
+        return complex(if exact(v) { int(0) } else { Float(0.0) }, sqrt(&negate(v))?);
+    }
+    if exact(v) {
+        let (n, d) = fraction(v)?;
+        let (a, b) = (integer_sqrt(&n), integer_sqrt(&d));
+        if a.mul(&a) == n && b.mul(&b) == d {
+            return rational(a, b);
+        }
+        let half = (n.bit_length() as i64 - d.bit_length() as i64).div_euclid(2);
+        let scaled = if half >= 0 { rational(n, d.shl((2 * half) as usize))? } else { rational(n.shl((-2 * half) as usize), d)? };
+        return Ok(Float(as_float(&scaled).sqrt() * 2f64.powi(half as i32)));
+    }
+    Ok(Float(as_float(v).sqrt()))
+}
+
+// A double as JavaScript's String(number) writes it.
+pub fn js_number(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".into();
+    }
+    if f.is_infinite() {
+        return if f < 0.0 { "-Infinity".into() } else { "Infinity".into() };
+    }
+    if f == 0.0 {
+        return "0".into();
+    }
+    // Shortest round-trip digits and exponent: d.ddde±x.
+    let sci = format!("{:e}", f.abs());
+    let (mantissa, exp) = sci.split_once('e').unwrap();
+    let exp: i32 = exp.parse().unwrap();
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i32;
+    let n = exp + 1;
+    let body = if k <= n && n <= 21 {
+        format!("{}{}", digits, "0".repeat((n - k) as usize))
+    } else if 0 < n && n <= 21 {
+        format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{}", "0".repeat((-n) as usize), digits)
+    } else {
+        let e = n - 1;
+        let sign = if e < 0 { "-" } else { "+" };
+        if k == 1 {
+            format!("{}e{}{}", digits, sign, e.abs())
+        } else {
+            format!("{}.{}e{}{}", &digits[..1], &digits[1..], sign, e.abs())
+        }
+    };
+    if f < 0.0 { format!("-{}", body) } else { body }
+}
+
+// A number's text: 1/2, 1+2i, 1.0, +inf.0 (float32: its shortest digits).
+pub fn number_text(v: &Numeric, float32: bool) -> String {
+    match v {
+        Rat(n, d) => format!("{}/{}", n, d),
+        Complex(re, im) => {
+            let i = number_text(im, float32);
+            format!("{}{}{}i", number_text(re, float32), if i.starts_with('-') || i.starts_with('+') { "" } else { "+" }, i)
+        }
+        Int(n) => n.to_string(),
+        Float(f) => {
+            if f.is_nan() {
+                return "+nan.0".into();
+            }
+            if f.is_infinite() {
+                return if *f < 0.0 { "-inf.0".into() } else { "+inf.0".into() };
+            }
+            if *f == 0.0 && f.is_sign_negative() {
+                return "-0.0".into();
+            }
+            let mut text = js_number(*f);
+            if float32 {
+                for precision in 1..=9 {
+                    let candidate: f64 = format!("{:.*e}", precision - 1, f).parse().unwrap();
+                    if (candidate as f32) as f64 == *f {
+                        text = js_number(candidate);
+                        break;
+                    }
+                }
+            }
+            if text.contains('.') || text.contains('e') { text } else { text + ".0" }
+        }
+    }
+}
+
+pub fn make_polar(radius: &Numeric, angle: &Numeric) -> Result<Numeric> {
+    let (real, other) = (to_real(radius)?, to_real(angle)?);
+    if exact(&other) && is_zero(&other) {
+        return Ok(real);
+    }
+    complex(Float(as_float(&real) * as_float(&other).cos()), Float(as_float(&real) * as_float(&other).sin()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn text() {
+        assert_eq!(js_number(1e21), "1e+21");
+        assert_eq!(js_number(123456789012345680000.0), "123456789012345680000");
+        assert_eq!(js_number(1e-7), "1e-7");
+        assert_eq!(js_number(0.000001), "0.000001");
+        assert_eq!(js_number(1.5), "1.5");
+        assert_eq!(js_number(-2.5e-10), "-2.5e-10");
+        assert_eq!(number_text(&Float(2.0), false), "2.0");
+        assert_eq!(number_text(&Float(0.1 + 0.2), false), "0.30000000000000004");
+        assert_eq!(number_text(&rational(BigInt::from_i64(2), BigInt::from_i64(-4)).unwrap(), false), "-1/2");
+        assert_eq!(as_float(&rational(BigInt::from_i64(1), BigInt::from_i64(3)).unwrap()), 1.0 / 3.0);
+        assert_eq!(number_text(&sqrt(&int(-4)).unwrap(), false), "0+2i");
+        assert_eq!(number_text(&arithmetic("/", &int(1), &int(3)).unwrap(), false), "1/3");
+    }
+}

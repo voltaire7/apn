@@ -34,3 +34,6 @@ TypeScript interpreter does not have (inert free symbols), marked
   one test file per process keeps it within memory.
 - `deno run --allow-read tests/corpus/replay.ts [FILE.jsonl ...]` replays it
   here: every session reproduces, and the planned ones are counted.
+- `deno run --allow-read tests/corpus/ast.ts FILE...` prints each file's
+  parsed program in the canonical form `rust/target/release/apn --ast` prints,
+  to compare the two parsers.
