@@ -187,7 +187,7 @@ impl Engine {
                     }
                 }
                 TopLevel::Def { name, clauses } => last = self.eval_def(name, clauses, env)?,
-                TopLevel::PatDef { pattern, value, eager, .. } => last = self.pattern_binding(pattern, value, *eager, env, true)?,
+                TopLevel::PatDef { pattern, value, eager, update } => last = self.pattern_binding(pattern, value, *eager, env, update.as_ref())?,
                 TopLevel::Expr(e) => {
                     if let Some(opened) = is_use(e) {
                         self.open(opened, env)?;
@@ -593,6 +593,18 @@ impl Engine {
         })
     }
 
+    // A name a pattern repeats takes equal values (f x [x] = x).
+    fn consistent(&mut self, binds: &[(Rc<str>, V)]) -> Result<bool> {
+        for (i, (n, v)) in binds.iter().enumerate() {
+            if let Some((_, w)) = binds[..i].iter().find(|(m, _)| m == n) {
+                if !self.equal(v, w)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     // The clauses in the order they are tried for these arguments: by score,
     // highest first, then as written.
     fn clause_order(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Vec<usize>> {
@@ -622,7 +634,7 @@ impl Engine {
                     break;
                 }
             }
-            if !fits {
+            if !fits || !self.consistent(&binds)? {
                 continue;
             }
             let child = parameters(&cf.env);
@@ -1175,7 +1187,18 @@ impl Engine {
         }
     }
 
-    fn pattern_binding(&mut self, pattern: &Pattern, value: &E, eager: bool, env: &mut Env, _top: bool) -> Result<V> {
+    // pattern = value: a dotted one whose root is bound updates it instead
+    // (v.x = 1 sets v's field), as the parser's update says.
+    fn pattern_binding(&mut self, pattern: &Pattern, value: &E, eager: bool, env: &mut Env, update: Option<&Update>) -> Result<V> {
+        if let Some(u) = update {
+            if env.get(&u.name).is_some() {
+                if let Some(message) = &u.error {
+                    return err(message.clone());
+                }
+                let name: Rc<str> = u.name.as_str().into();
+                return self.pattern_binding(&Pattern::Var(name), &u.value, false, env, None);
+            }
+        }
         let here = env.clone();
         let mut v = self.eval(value, &here)?;
         if eager {
@@ -1187,7 +1210,7 @@ impl Engine {
         }
         let mut binds = vec![];
         if !self.matches(pattern, &v, &here, &mut binds)? {
-            return err("pattern binding failed: the value does not match the pattern");
+            return err("binding pattern did not match its value");
         }
         self.bind_names(env, binds);
         Ok(v)
@@ -1515,9 +1538,9 @@ impl Engine {
                     return Ok(result.unwrap_or_else(nil));
                 }
                 Expr::StmDef { .. } | Expr::TypeDef(_) => return err("internal error: a definition used as an expression"),
-                Expr::PatDef { pattern, value, eager, .. } => {
+                Expr::PatDef { pattern, value, eager, update } => {
                     let mut child = env.clone();
-                    return self.pattern_binding(pattern, value, *eager, &mut child, false);
+                    return self.pattern_binding(pattern, value, *eager, &mut child, update.as_ref());
                 }
                 Expr::SetItem { rec, index, value } => {
                     let (r, k) = (self.eval(rec, &env)?, self.eval(index, &env)?);
@@ -1569,8 +1592,8 @@ impl Engine {
                 let here = env.clone();
                 self.declare(def, &here)?;
             }
-            Expr::PatDef { pattern, value, eager, .. } => {
-                self.pattern_binding(pattern, value, *eager, env, false)?;
+            Expr::PatDef { pattern, value, eager, update } => {
+                self.pattern_binding(pattern, value, *eager, env, update.as_ref())?;
             }
             _ => {
                 if let Some(opened) = is_use(s) {
@@ -2113,6 +2136,21 @@ impl Engine {
                 Ok(self.text_of(v).is_ok_and(|t| *t == **s))
             }
             Pattern::List(ps) => {
+                // (On a record, names take its fields: [x,y] = [x = 1, y = 2].)
+                let x = self.force(v)?;
+                if let Value::Record(fields) = &*x {
+                    if ps.is_empty() {
+                        return Ok(fields.is_empty());
+                    }
+                    for q in ps {
+                        let Pattern::Var(n) = q else { return Ok(false) };
+                        match fields.iter().rev().find(|(k, _)| k == n) {
+                            Some((_, f)) => binds.push((n.clone(), f.clone())),
+                            None => return Ok(false),
+                        }
+                    }
+                    return Ok(true);
+                }
                 let mut cur = v.clone();
                 for q in ps {
                     if !self.is_list(&cur)? {
