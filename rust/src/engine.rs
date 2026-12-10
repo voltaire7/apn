@@ -1155,7 +1155,18 @@ impl Engine {
 
     // ---- evaluation
 
+    // A value read as data: a Mutable cell's contents.
     pub fn force(&mut self, v: &V) -> Result<V> {
+        let mut v = self.reference(v)?;
+        while let Value::Mutable(cell) = &*v {
+            let inner = cell.borrow().clone();
+            v = self.reference(&inner)?;
+        }
+        Ok(v)
+    }
+
+    // A value computed (its thunks), a Mutable cell kept as the cell.
+    pub fn reference(&mut self, v: &V) -> Result<V> {
         let mut v = v.clone();
         loop {
             let Value::Thunk(cell, _) = &*v else { return Ok(v) };
@@ -1173,14 +1184,14 @@ impl Engine {
                     *cell.borrow_mut() = Thunk::Busy;
                     return err("call stack overflow");
                 }
-                Thunk::Pending(e, env) => match self.eval(&e, &env).and_then(|x| self.force(&x)) {
+                Thunk::Pending(e, env) => match self.eval(&e, &env).and_then(|x| self.reference(&x)) {
                     Ok(x) => x,
                     Err(error) => {
                         *cell.borrow_mut() = Thunk::Pending(e, env);
                         return Err(error);
                     }
                 },
-                Thunk::Deferred(f) => match { self.depth += 1; let r = f(self).and_then(|x| self.force(&x)); self.depth -= 1; r } {
+                Thunk::Deferred(f) => match { self.depth += 1; let r = f(self).and_then(|x| self.reference(&x)); self.depth -= 1; r } {
                     Ok(x) => x,
                     Err(error) => {
                         // (A failed deferred value fails again where it is read.)
@@ -1285,7 +1296,12 @@ impl Engine {
                 }
                 Expr::App { f, a, ascribed, .. } => {
                     let head = self.eval(f, &env)?;
-                    let arg = self.argument(a, &env)?;
+                    // (_ given to a type, or a constructor, is any: List _.)
+                    let takes_types = matches!(&**a, Expr::Placeholder) && {
+                        let h = self.force(&head)?;
+                        matches!(&*h, Value::Type(_) | Value::Native(Native { kind: NativeKind::Constructor { .. }, .. }, _))
+                    };
+                    let arg = if takes_types { type_named("_") } else { self.argument(a, &env)? };
                     if *ascribed {
                         Step::Val(self.ascribe(&head, arg)?)
                     } else {
@@ -1605,6 +1621,11 @@ impl Engine {
                         None => Ok(Step::Val(Rc::new(Value::Variant { tag: tag.clone(), fields: args, family: family.clone() }))),
                     },
                 }
+            }
+            // (A Mutable is made from a value: Mutable 0 is a cell holding 0.)
+            Value::Type(t) if &*t.name == "Mutable" && t.family.is_none() => {
+                let v = self.force(&arg)?;
+                Ok(Step::Val(Rc::new(Value::Mutable(std::cell::RefCell::new(v)))))
             }
             Value::Type(t) => {
                 let mut arguments = t.arguments.clone();
@@ -2512,6 +2533,17 @@ impl Engine {
             "intrinsics.get" => {
                 let v = self.force(&args[0])?;
                 self.builtin_get(&v, args[1].clone())?
+            }
+            "set" => {
+                let (target, value) = (args[0].clone(), args[1].clone());
+                return Ok(self.action(move |e| {
+                    let cell = e.reference(&target)?;
+                    let Value::Mutable(c) = &*cell else { return err("set expects a Mutable target") };
+                    // (Read against the old contents before the cell changes.)
+                    let v = e.force(&value)?;
+                    *c.borrow_mut() = v;
+                    Ok(IoStep::Done(nil()))
+                }));
             }
             "intrinsics.seq" => {
                 self.force(&args[0])?;
