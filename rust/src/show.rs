@@ -23,7 +23,7 @@ pub fn kind_name(v: &Value) -> &'static str {
         Value::Native(..) => "native",
         Value::Type(_) => "type",
         Value::Io(_) => "io",
-        Value::Thunk(_) => "thunk",
+        Value::Thunk(..) => "thunk",
         Value::Mutable(_) => "mutable",
     }
 }
@@ -263,22 +263,78 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
         Value::Io(_) => {
             return Err(runtime("an action has no value to show until it runs").hint("run it, then show what it gives: x <- readFile \"f\", then print x"))
         }
-        Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) => function_text(v),
+        Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) => function_text(e, v)?,
         Value::Mutable(cell) => {
             let inner = cell.borrow().clone();
             render_in(e, &inner, raw, ancestors)?
         }
-        Value::Thunk(_) => "...".into(),
+        Value::Thunk(..) => "...".into(),
     })
 }
 
-fn function_text(v: &Value) -> String {
-    match v {
-        Value::Native(Native { kind: NativeKind::Named(n), .. }, _) => n.to_string(),
-        Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _) => tag.to_string(),
-        Value::Clauses(f, _) => f.name.to_string(),
-        _ => "<function>".into(),
+// The operators the prelude binds to intrinsics, shown as the operator.
+const OPERATORS: &[(&str, &str)] = &[
+    ("intrinsics.apply", "$"), ("intrinsics.or", "||"), ("intrinsics.and", "&&"), ("intrinsics.eq", "=="), ("intrinsics.ne", "!="),
+    ("intrinsics.lt", "<"), ("intrinsics.gt", ">"), ("intrinsics.le", "<="), ("intrinsics.ge", ">="), ("intrinsics.cons", "::"),
+    ("intrinsics.add", "+"), ("intrinsics.sub", "-"), ("intrinsics.append", "++"), ("intrinsics.mul", "*"), ("intrinsics.div", "/"),
+    ("intrinsics.mod", "%"), ("intrinsics.pow", "^"), ("intrinsics.compose", "\\"),
+];
+
+// An argument a function was given, as source writes it.
+fn argument_text(e: &mut Engine, v: &V) -> Result<String> {
+    if let Value::Thunk(_, Some(w)) = &**v {
+        return Ok(crate::printer::argument_source(&w.expr));
     }
+    if let Value::Thunk(cell, None) = &**v {
+        if !matches!(&*cell.borrow(), Thunk::Done(_)) {
+            return Ok("...".into());
+        }
+    }
+    let text = render(e, v, false)?;
+    Ok(if compound(e, v)? { format!("({})", text) } else { text })
+}
+
+fn clause_source(c: &crate::ast::Clause) -> String {
+    let params = c.params.iter().map(crate::printer::whole_pattern_source).collect::<Vec<_>>().join(", ");
+    let guard = c.guard.as_ref().map(|g| format!(" | {}", crate::printer::guard_source(g))).unwrap_or_default();
+    format!("{}{} -> {}", params, guard, crate::printer::source(&c.body))
+}
+
+fn function_text(e: &mut Engine, v: &V) -> Result<String> {
+    let mut args = String::new();
+    let applied = match &**v {
+        Value::Closure { applied, .. } | Value::Clauses(_, applied) | Value::Native(_, applied) => applied.clone(),
+        _ => vec![],
+    };
+    for a in &applied {
+        args.push(' ');
+        args.push_str(&argument_text(e, a)?);
+    }
+    Ok(match &**v {
+        Value::Closure { params, body, .. } => {
+            if applied.is_empty() {
+                if let Some(section) = crate::printer::section(params, body) {
+                    return Ok(section);
+                }
+            }
+            let text = format!("{} -> {}", params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "), crate::printer::source(body));
+            if applied.is_empty() { text } else { format!("({}){}", text, args) }
+        }
+        Value::Native(Native { kind: NativeKind::Named(n), .. }, _) => {
+            let op = OPERATORS.iter().find(|(name, _)| name == &&**n).map(|(_, o)| *o);
+            if let (Some(o), 1) = (op, applied.len()) {
+                return Ok(format!("({} {})", argument_text(e, &applied[0])?, o));
+            }
+            let name = match op {
+                Some(o) => format!("({})", o),
+                None => n.to_string(),
+            };
+            name + &args
+        }
+        Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _) => tag.to_string() + &args,
+        Value::Clauses(f, _) => f.clauses.iter().map(|c| if args.is_empty() { clause_source(c) } else { format!("({}){}", clause_source(c), args) }).collect::<Vec<_>>().join("\n"),
+        _ => "<function>".into(),
+    })
 }
 
 pub fn rc_str(s: &str) -> Rc<str> {

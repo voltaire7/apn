@@ -14,6 +14,7 @@ mod json;
 mod lexer;
 mod numbers;
 mod parser;
+mod printer;
 mod show;
 mod value;
 

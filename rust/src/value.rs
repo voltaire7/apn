@@ -105,6 +105,15 @@ pub struct TypeV {
     pub refine: Option<V>,
 }
 
+// How a value was written: its expression, the scope it was written in, and
+// whether it is an item of code (a list's item), which code reads as it is;
+// any other (an argument) is read through the name it is.
+pub struct Written {
+    pub expr: E,
+    pub env: Env,
+    pub item: std::cell::Cell<bool>,
+}
+
 pub type IoFn = Rc<dyn Fn(&mut crate::engine::Engine) -> Result<IoStep>>;
 pub enum IoStep {
     Done(V),
@@ -127,7 +136,9 @@ pub enum Value {
     Native(Native, Vec<V>),
     Type(Rc<TypeV>),
     Io(IoFn),
-    Thunk(RefCell<Thunk>),
+    // A value computed when needed, and how it was written, if it was (kept
+    // after it is computed: code reads it).
+    Thunk(RefCell<Thunk>, Option<Written>),
     Mutable(RefCell<V>),
 }
 
@@ -151,10 +162,18 @@ pub fn cons(h: V, t: V) -> V {
 }
 pub fn thunk(e: &E, env: &Env) -> V {
     // (A literal or a name needs no thunk of its own: it costs nothing.)
-    Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone()))))
+    Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone())), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(false) })))
+}
+// A list's item: written code.
+pub fn item(e: &E, env: &Env) -> V {
+    Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone())), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(true) })))
+}
+// A value already known, as written (an argument naming it).
+pub fn known(v: V, e: &E, env: &Env) -> V {
+    Rc::new(Value::Thunk(RefCell::new(Thunk::Done(v)), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(false) })))
 }
 pub fn deferred(f: impl FnOnce(&mut crate::engine::Engine) -> Result<V> + 'static) -> V {
-    Rc::new(Value::Thunk(RefCell::new(Thunk::Deferred(Box::new(f)))))
+    Rc::new(Value::Thunk(RefCell::new(Thunk::Deferred(Box::new(f))), None))
 }
 pub fn type_named(name: &str) -> V {
     Rc::new(Value::Type(Rc::new(TypeV { name: name.into(), arguments: vec![], family: None, choices: vec![], refine: None })))

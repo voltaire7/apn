@@ -30,7 +30,8 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.eq", 2), ("intrinsics.ne", 2), ("intrinsics.lt", 2), ("intrinsics.gt", 2), ("intrinsics.le", 2), ("intrinsics.ge", 2),
     ("intrinsics.cons", 2), ("intrinsics.add", 2), ("intrinsics.sub", 2), ("intrinsics.append", 2), ("intrinsics.mul", 2),
     ("intrinsics.div", 2), ("intrinsics.mod", 2), ("intrinsics.pow", 2), ("intrinsics.compose", 2),
-    ("intrinsics.import", 1), ("intrinsics.runFile", 1), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
+    ("intrinsics.import", 1), ("intrinsics.runFile", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1),
+    ("intrinsics.eval", 1), ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
     ("realPart", 1), ("imagPart", 1), ("magnitude", 1), ("angle", 1), ("conjugate", 1), ("expt", 2), ("numerator", 1),
     ("denominator", 1), ("exp", 1), ("log", 1), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1), ("acos", 1), ("atan", 1),
     ("atan2", 2), ("isZero", 1), ("isPositive", 1), ("isNegative", 1), ("isInteger", 1), ("isNumber", 1), ("isExact", 1),
@@ -379,7 +380,7 @@ impl Engine {
         } else {
             self.bind_names(env, vec![(name.clone(), held.clone())]);
             // (A rebinding's right side reads the version before it.)
-            if let Value::Thunk(cell) = &*held {
+            if let Value::Thunk(cell, _) = &*held {
                 let pending = match &*cell.borrow() {
                     Thunk::Pending(e, _) => Some(e.clone()),
                     _ => None,
@@ -399,7 +400,7 @@ impl Engine {
         let mut v = v.clone();
         for _ in 0..64 {
             let next = match &*v {
-                Value::Thunk(cell) => {
+                Value::Thunk(cell, _) => {
                     let ready = match &*cell.borrow() {
                         Thunk::Done(x) => Some(Some(x.clone())),
                         Thunk::Pending(e, _) if matches!(&**e, Expr::RecordAccess { .. }) => Some(None),
@@ -532,6 +533,417 @@ impl Engine {
         Ok(None)
     }
 
+    // ---- code as data
+
+    // How an item was written, through the names it was passed by.
+    pub fn written(&self, v: &V) -> Option<(E, Env)> {
+        let mut v = v.clone();
+        for _ in 0..64 {
+            let Value::Thunk(cell, Some(w)) = &*v else { return None };
+            if w.item.get() || !matches!(&*w.expr, Expr::Var(_)) {
+                return w.item.get().then(|| (w.expr.clone(), w.env.clone()));
+            }
+            let next = match &*cell.borrow() {
+                Thunk::Done(x) => Some(x.clone()),
+                _ => None,
+            };
+            let next = match next {
+                Some(x) => x,
+                None => {
+                    let Expr::Var(n) = &*w.expr else { return None };
+                    w.env.get(n)?
+                }
+            };
+            v = next;
+        }
+        None
+    }
+    fn written_list(&mut self, code: &V) -> Result<Option<Vec<(E, Env)>>> {
+        let mut out = vec![];
+        for x in self.elements(code)? {
+            match self.written(&x) {
+                Some(w) => out.push(w),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(out))
+    }
+    pub fn written_text(&mut self, v: &V) -> Result<String> {
+        let value = self.force(v)?;
+        if !matches!(&*value, Value::Nil | Value::Cons(..)) {
+            return show::render(self, &value, false);
+        }
+        let mut items = vec![];
+        for x in self.elements(&value)? {
+            items.push(match self.written(&x) {
+                Some((e, _)) => crate::printer::item_source(&e),
+                None => self.written_text(&x)?,
+            });
+        }
+        Ok(format!("[{}]", show::items_text(&items)))
+    }
+    fn term_text(&mut self, v: &V) -> Result<String> {
+        if let Some((e, _)) = self.written(v) {
+            return Ok(crate::printer::item_source(&e));
+        }
+        if let Value::Thunk(cell, Some(w)) = &**v {
+            if matches!(&*cell.borrow(), Thunk::Pending(..)) {
+                return Ok(crate::printer::item_source(&w.expr));
+            }
+        }
+        self.layer_text(v)
+    }
+    // debug: the outer layer of a value, its parts as the terms that make them.
+    pub fn layer_text(&mut self, v: &V) -> Result<String> {
+        let value = self.force(v)?;
+        let part = |text: String| if text.contains(char::is_whitespace) && !text.starts_with(['[', '(', '{', '"', '\'']) { format!("({})", text) } else { text };
+        if matches!(&*value, Value::Nil | Value::Cons(..)) {
+            let mut heads: Vec<String> = vec![];
+            let mut rest = value.clone();
+            loop {
+                let Some((h, t)) = self.cell(&rest)? else { return Ok(format!("[{}]", show::items_text(&heads))) };
+                heads.push(self.term_text(&h)?);
+                let pending = match &*t {
+                    Value::Thunk(cell, Some(w)) => matches!(&*cell.borrow(), Thunk::Pending(..)) && !matches!(&*w.expr, Expr::List { .. }),
+                    _ => false,
+                };
+                if pending {
+                    let mut parts: Vec<String> = heads.into_iter().map(|h| if h.contains(char::is_whitespace) { format!("({})", h) } else { h }).collect();
+                    let tail = self.term_text(&t)?;
+                    parts.push(part(tail));
+                    return Ok(parts.join(" :: "));
+                }
+                rest = t;
+            }
+        }
+        match &*value {
+            Value::Variant { tag, fields, .. } if !fields.is_empty() => {
+                let mut parts = vec![tag.to_string()];
+                for f in fields.clone() {
+                    let t = self.term_text(&f)?;
+                    parts.push(part(t));
+                }
+                Ok(parts.join(" "))
+            }
+            Value::Record(fields) => {
+                let mut parts = vec![];
+                for (k, x) in fields.clone() {
+                    parts.push(format!("{} = {}", k, self.term_text(&x)?));
+                }
+                Ok(format!("[{}]", parts.join(", ")))
+            }
+            _ => show::render(self, &value, false),
+        }
+    }
+    fn sym(&mut self, name: &str) -> Result<V> {
+        let f = self.prelude.get("Sym").ok_or_else(|| runtime("Sym is not defined"))?;
+        self.apply_value(&f, string(name))
+    }
+    fn applied_term(&mut self, f: V, args: Vec<V>) -> Result<V> {
+        let app = self.prelude.get("App").ok_or_else(|| runtime("App is not defined"))?;
+        let mut g = f;
+        for a in args {
+            let h = self.apply_value(&app, g)?;
+            g = self.apply_value(&h, a)?;
+        }
+        Ok(g)
+    }
+    fn node(&mut self, head: &str, args: Vec<V>) -> Result<V> {
+        let h = self.sym(head)?;
+        self.applied_term(h, args)
+    }
+    // Code as data: a name is Sym name, an application App f a, syntax its
+    // name applied to its parts, a literal itself, a list a list of terms.
+    pub fn term_of(&mut self, e: &E) -> Result<V> {
+        Ok(match &**e {
+            Expr::Numeric(n) => num(n.clone()),
+            Expr::Int(v) => num(Numeric::Int(v.clone())),
+            Expr::Float(v) => num(Numeric::Float(*v)),
+            Expr::Bool(b) => boolean(*b),
+            Expr::Str(s) => Rc::new(Value::Str(s.clone(), 0)),
+            Expr::Char(c) => Rc::new(Value::Char(*c)),
+            Expr::Placeholder => self.sym("_")?,
+            Expr::Var(n) => self.sym(n)?,
+            Expr::Binop { op, l, r, reassociate } => {
+                if *reassociate {
+                    let fixities = self.fixities.clone();
+                    let g = parser::reassociate(e, &|o: &str| fixities.get(o).or_else(|| parser::prelude_fixities().get(o)).copied().unwrap_or(parser::DEFAULT_FIXITY))?;
+                    if let Expr::Binop { op, l, r, .. } = &*g {
+                        let (a, b) = (self.term_of(l)?, self.term_of(r)?);
+                        return self.node(op, vec![a, b]);
+                    }
+                }
+                let (a, b) = (self.term_of(l)?, self.term_of(r)?);
+                self.node(op, vec![a, b])?
+            }
+            Expr::Pipe { f, x } => {
+                let (a, b) = (self.term_of(f)?, self.term_of(x)?);
+                self.node("$", vec![a, b])?
+            }
+            Expr::Unop { op, e: x } => {
+                let a = self.term_of(x)?;
+                self.node(if *op == UnOp::Neg { "negate" } else { "not" }, vec![a])?
+            }
+            Expr::App { f, a, ascribed: true, .. } => {
+                let t = match &**f {
+                    Expr::PatternLambda { params, .. } => match &params[0] {
+                        Pattern::Schema { type_, .. } => type_.clone(),
+                        _ => f.clone(),
+                    },
+                    _ => f.clone(),
+                };
+                let (x, y) = (self.term_of(a)?, self.term_of(&t)?);
+                self.node(":", vec![x, y])?
+            }
+            Expr::App { f, a, .. } => {
+                let (x, y) = (self.term_of(f)?, self.term_of(a)?);
+                self.applied_term(x, vec![y])?
+            }
+            Expr::Lambda { params, body } => {
+                let own = |x: &Expr, p: &str| matches!(x, Expr::Var(n) if &**n == p);
+                let section = match &**body {
+                    Expr::Binop { op, l, r, .. } => Some((op.to_string(), l.clone(), r.clone())),
+                    Expr::Pipe { f, x } => Some(("$".to_string(), f.clone(), x.clone())),
+                    _ => None,
+                };
+                if let Some((op, l, r)) = section.filter(|_| params.len() == 1 && &*params[0] == "$S") {
+                    if own(&l, "$S") {
+                        let o = self.sym(&op)?;
+                        let rt = self.term_of(&r)?;
+                        return self.node("()", vec![o, rt]);
+                    }
+                    if own(&r, "$S") {
+                        let lt = self.term_of(&l)?;
+                        return self.node(&op, vec![lt]);
+                    }
+                }
+                let mut names = vec![];
+                for p in params.iter() {
+                    names.push(self.sym(p)?);
+                }
+                let b = self.term_of(body)?;
+                self.node("->", vec![list_of(names), b])?
+            }
+            Expr::PatternLambda { params, body, guard } => {
+                let b = match guard {
+                    Some(g) => {
+                        let (gt, bt) = (self.term_of(g)?, self.term_of(body)?);
+                        self.node("|", vec![gt, bt])?
+                    }
+                    None => self.term_of(body)?,
+                };
+                let mut ps = vec![];
+                for p in params {
+                    ps.push(self.pattern_term(p)?);
+                }
+                self.node("->", vec![list_of(ps), b])?
+            }
+            Expr::Ternary { cond, then, els } => {
+                let (c, t, f) = (self.term_of(cond)?, self.term_of(then)?, self.term_of(els)?);
+                self.node("?:", vec![c, t, f])?
+            }
+            Expr::List { v, .. } => {
+                let mut items = vec![];
+                for x in v {
+                    items.push(self.term_of(x)?);
+                }
+                list_of(items)
+            }
+            Expr::Record { v, .. } => {
+                let mut items = vec![];
+                for (k, x) in v {
+                    let key = self.sym(&show::key_source(k))?;
+                    let value = self.term_of(x)?;
+                    items.push(self.node("=", vec![key, value])?);
+                }
+                list_of(items)
+            }
+            Expr::RecordAccess { rec, field, argument, scoped } => {
+                let r = self.term_of(rec)?;
+                let k = match argument.as_ref().filter(|_| *scoped) {
+                    Some(a) => {
+                        let stmts: Vec<E> = match &**a {
+                            Expr::Block { stmts, .. } => stmts.clone(),
+                            _ => vec![a.clone()],
+                        };
+                        let mut ts = vec![];
+                        for st in &stmts {
+                            ts.push(self.term_of(st)?);
+                        }
+                        self.node("{}", vec![list_of(ts)])?
+                    }
+                    None => self.sym(&show::key_source(field))?,
+                };
+                self.node(".", vec![r, k])?
+            }
+            Expr::Pluck { rec, entries, values, .. } => {
+                let r = self.term_of(rec)?;
+                let k = match values {
+                    Some(v) => self.term_of(v)?,
+                    None => {
+                        let mut items = vec![];
+                        for x in entries {
+                            items.push(match x {
+                                Entry::Key(k) => self.sym(k)?,
+                                Entry::Renamed(a, b) => {
+                                    let (ka, kb) = (self.sym(&show::key_source(a))?, self.sym(b)?);
+                                    self.node("=", vec![ka, kb])?
+                                }
+                            });
+                        }
+                        list_of(items)
+                    }
+                };
+                self.node(".", vec![r, k])?
+            }
+            Expr::Range { lo, second, hi } => {
+                let l = self.term_of(lo)?;
+                let h = match hi {
+                    Some(h) => self.term_of(h)?,
+                    None => nil(),
+                };
+                let mut args = vec![l, h];
+                if let Some(s) = second {
+                    args.push(self.term_of(s)?);
+                }
+                self.node("..", args)?
+            }
+            Expr::Block { stmts, style } => {
+                if stmts.len() == 1 && *style == '(' {
+                    return self.term_of(&stmts[0]);
+                }
+                let mut ts = vec![];
+                for st in stmts {
+                    match &**st {
+                        Expr::StmDef { name, clauses, .. } => ts.extend(self.clause_terms(name, clauses)?),
+                        _ => ts.push(self.term_of(st)?),
+                    }
+                }
+                self.node("{}", vec![list_of(ts)])?
+            }
+            Expr::StmDef { name, clauses, .. } => {
+                let mut binds = self.clause_terms(name, clauses)?;
+                if binds.len() == 1 { binds.pop().unwrap() } else { self.node("{}", vec![list_of(binds)])? }
+            }
+            Expr::TypeDef(_) => return err("a type declaration has no form as code"),
+            Expr::PatDef { pattern, value, eager, .. } => {
+                if matches!(&**value, Expr::SetItem { .. } | Expr::SetFields { .. }) {
+                    return self.term_of(value);
+                }
+                let (p, v) = (self.pattern_term(pattern)?, self.term_of(value)?);
+                self.node(if *eager { "<-" } else { "=" }, vec![p, v])?
+            }
+            Expr::SetItem { rec, index, value } => {
+                let (r, i, v) = (self.term_of(rec)?, self.term_of(index)?, self.term_of(value)?);
+                let target = self.applied_term(r, vec![i])?;
+                self.node("=", vec![target, v])?
+            }
+            Expr::SetFields { rec, entries, value, path, aliases } => {
+                let mut r = self.term_of(rec)?;
+                for key in path.clone().unwrap_or_default() {
+                    let k = self.sym(&show::key_source(&key))?;
+                    r = self.node(".", vec![r, k])?;
+                }
+                let target = if entries.len() == 1 && aliases.is_none() {
+                    let k = self.sym(&show::key_source(&entries[0]))?;
+                    self.node(".", vec![r, k])?
+                } else {
+                    let mut ks = vec![];
+                    for k in entries {
+                        ks.push(self.sym(k)?);
+                    }
+                    self.node(".", vec![r, list_of(ks)])?
+                };
+                let v = self.term_of(value)?;
+                self.node("=", vec![target, v])?
+            }
+        })
+    }
+    fn clause_terms(&mut self, name: &str, clauses: &[Clause]) -> Result<Vec<V>> {
+        let mut out = vec![];
+        for c in clauses {
+            let head = self.sym(name)?;
+            let mut ps = vec![];
+            for p in &c.params {
+                ps.push(self.pattern_term(p)?);
+            }
+            let left = self.applied_term(head, ps)?;
+            let body = self.term_of(&c.body)?;
+            out.push(self.node("=", vec![left, body])?);
+        }
+        Ok(out)
+    }
+    fn pattern_term(&mut self, p: &Pattern) -> Result<V> {
+        Ok(match p {
+            Pattern::Var(n) => self.sym(n)?,
+            Pattern::Wildcard => self.sym("_")?,
+            Pattern::Int(v) => num(Numeric::Int(v.clone())),
+            Pattern::Float(v) => num(Numeric::Float(*v)),
+            Pattern::Str(s) => Rc::new(Value::Str(s.clone(), 0)),
+            Pattern::Char(c) => Rc::new(Value::Char(*c)),
+            Pattern::Bool(b) => boolean(*b),
+            Pattern::List(v) => {
+                let mut items = vec![];
+                for q in v {
+                    items.push(self.pattern_term(q)?);
+                }
+                list_of(items)
+            }
+            Pattern::Cons { head, tail, op } => {
+                let (h, t) = (self.pattern_term(head)?, self.pattern_term(tail)?);
+                self.node(op.as_deref().unwrap_or("::"), vec![h, t])?
+            }
+            Pattern::Constr { tag, args, typed, .. } => {
+                if !typed {
+                    let head = self.sym(tag)?;
+                    let mut ps = vec![];
+                    for q in args {
+                        ps.push(self.pattern_term(q)?);
+                    }
+                    self.applied_term(head, ps)?
+                } else {
+                    let value = self.pattern_term(&args[args.len() - 1])?;
+                    let head = self.sym(tag)?;
+                    let mut ts = vec![];
+                    for q in &args[..args.len() - 1] {
+                        ts.push(self.pattern_term(q)?);
+                    }
+                    let t = self.applied_term(head, ts)?;
+                    self.node(":", vec![value, t])?
+                }
+            }
+            Pattern::TypeBind { name, value } => {
+                let (v, t) = (self.pattern_term(value)?, self.sym(name)?);
+                self.node(":", vec![v, t])?
+            }
+            Pattern::Schema { type_, value, .. } => {
+                let (v, t) = (self.pattern_term(value)?, self.term_of(type_)?);
+                self.node(":", vec![v, t])?
+            }
+            Pattern::As { left, right } => {
+                let (l, r) = (self.pattern_term(left)?, self.pattern_term(right)?);
+                self.node(".", vec![l, r])?
+            }
+            Pattern::RecPat(v) => {
+                let mut items = vec![];
+                for (k, b) in v {
+                    let bound = self.sym(b)?;
+                    let key = self.sym(&if &**k == "_" { k.to_string() } else { show::key_source(k) })?;
+                    items.push(self.node("=", vec![bound, key])?);
+                }
+                list_of(items)
+            }
+            Pattern::Range { lo, hi } => {
+                let (l, h) = (num(Numeric::Int(lo.clone())), num(Numeric::Int(hi.clone())));
+                self.node("..", vec![l, h])?
+            }
+            Pattern::Guarded { value, guard } => {
+                let (v, g) = (self.pattern_term(value)?, self.term_of(guard)?);
+                self.node("|", vec![v, g])?
+            }
+        })
+    }
+
     fn known_arity(&self, v: &V) -> Option<usize> {
         match &**v {
             Value::Native(n, applied) => Some(n.arity - applied.len()),
@@ -631,7 +1043,7 @@ impl Engine {
     pub fn force(&mut self, v: &V) -> Result<V> {
         let mut v = v.clone();
         loop {
-            let Value::Thunk(cell) = &*v else { return Ok(v) };
+            let Value::Thunk(cell, _) = &*v else { return Ok(v) };
             if self.depth > STACK_LIMIT {
                 return err("call stack overflow");
             }
@@ -692,7 +1104,7 @@ impl Engine {
         Ok(match &**a {
             Expr::Int(_) | Expr::Float(_) | Expr::Numeric(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Char(_) => self.eval(a, env)?,
             Expr::Var(n) => match env.get(n) {
-                Some(v) => v,
+                Some(v) => known(v, a, env),
                 None => thunk(a, env),
             },
             _ => thunk(a, env),
@@ -778,7 +1190,7 @@ impl Engine {
                     }
                     let mut l = nil();
                     for x in v.iter().rev() {
-                        l = cons(self.argument(x, &env)?, l);
+                        l = cons(item(x, &env), l);
                     }
                     return Ok(l);
                 }
@@ -1609,7 +2021,15 @@ impl Engine {
                     (_, Some(o)) => o != Less,
                 })
             }
-            "intrinsics.cons" => cons(args[0].clone(), args[1].clone()),
+            "intrinsics.cons" => {
+                // (A head written as code stays code: x + 1 :: [] is [x + 1].)
+                if let Value::Thunk(_, Some(w)) = &*args[0] {
+                    if !matches!(&*w.expr, Expr::Var(_)) {
+                        w.item.set(true);
+                    }
+                }
+                cons(args[0].clone(), args[1].clone())
+            }
             "intrinsics.append" => {
                 let x = self.force(&args[0])?;
                 // (The right side waits: xs ++ rest may be an endless list.)
@@ -1784,6 +2204,74 @@ impl Engine {
             "isNumber" => {
                 let x = self.force(&a)?;
                 boolean(matches!(&*x, Value::Num(_)))
+            }
+            "intrinsics.syntax" => {
+                if !self.is_list(&a)? {
+                    return Err(runtime("toAST reads code, a list").hint("write toAST [x + 1]"));
+                }
+                let mut terms = vec![];
+                for x in self.elements(&a)? {
+                    let t = match self.written(&x) {
+                        Some((e, _)) => self.term_of(&e)?,
+                        None => {
+                            let text = self.written_text(&x)?;
+                            let program = parser::parse(&text)?;
+                            match program.statements.first() {
+                                Some(TopLevel::Expr(e)) => self.term_of(e)?,
+                                _ => return err("toAST reads code"),
+                            }
+                        }
+                    };
+                    terms.push(t);
+                }
+                list_of(terms)
+            }
+            "intrinsics.written" => string(&self.written_text(&a)?),
+            "intrinsics.yields" => a.clone(),
+            "intrinsics.eval" => {
+                let x = self.force(&a)?;
+                if !matches!(&*x, Value::Str(..)) {
+                    return err("eval needs syntax data, as toAST gives");
+                }
+                let text = self.text_of(&x)?;
+                let program = parser::parse(&text)?;
+                let stmts: Vec<E> = program.statements.into_iter().map(stmt_expr).collect();
+                let block = rc(Expr::Block { stmts, style: '{' });
+                let env = self.program.clone();
+                let v = self.eval(&block, &env)?;
+                self.force(&v)?
+            }
+            "intrinsics.lambda" => {
+                let patterns = self.written_list(&args[0])?;
+                let body = self.written_list(&args[1])?;
+                let (Some(patterns), Some(body)) = (patterns, body) else {
+                    return Err(runtime("Lambda takes its patterns and one body, each written as code").hint("Lambda [x] [x + 1] is x -> x + 1, and Lambda [x,y] [x] is x, y -> x"));
+                };
+                if patterns.is_empty() || body.len() != 1 {
+                    return Err(runtime("Lambda takes its patterns and one body, each written as code").hint("Lambda [x] [x + 1] is x -> x + 1, and Lambda [x,y] [x] is x, y -> x"));
+                }
+                let text = format!("{} -> 0", patterns.iter().map(|(e, _)| format!("({})", crate::printer::source(e))).collect::<Vec<_>>().join(", "));
+                let program = parser::parse(&text)?;
+                let lambda = match program.statements.first() {
+                    Some(TopLevel::Expr(e)) => match &**e {
+                        Expr::Lambda { params, .. } => rc(Expr::Lambda { params: params.clone(), body: body[0].0.clone() }),
+                        Expr::PatternLambda { params, guard, .. } => rc(Expr::PatternLambda { params: params.clone(), body: body[0].0.clone(), guard: guard.clone() }),
+                        _ => return err(format!("Lambda's patterns are patterns, not {}", patterns.iter().map(|(e, _)| crate::printer::source(e)).collect::<Vec<_>>().join(", "))),
+                    },
+                    _ => return err("Lambda's patterns are patterns"),
+                };
+                let env = body[0].1.clone();
+                let v = self.eval(&lambda, &env)?;
+                self.force(&v)?
+            }
+            "debug" => {
+                let x = a.clone();
+                return Ok(self.action(move |e| {
+                    let text = e.layer_text(&x)?;
+                    e.stdout.push_str(&text);
+                    e.stdout.push('\n');
+                    Ok(IoStep::Done(nil()))
+                }));
             }
             "intrinsics.successor" => {
                 let n = self.number(&a)?;
@@ -2198,7 +2686,7 @@ impl Drop for Engine {
                         scopes.push(f.env.clone());
                     }
                 }
-                Value::Thunk(cell) => {
+                Value::Thunk(cell, _) => {
                     if let Ok(state) = cell.try_borrow() {
                         match &*state {
                             Thunk::Done(x) => values.push(x.clone()),
@@ -2216,11 +2704,21 @@ impl Drop for Engine {
             s.vars.borrow_mut().clear();
         }
         for c in cells {
-            if let Value::Thunk(cell) = &*c {
+            if let Value::Thunk(cell, _) = &*c {
                 if let Ok(mut state) = cell.try_borrow_mut() {
                     *state = Thunk::Busy;
                 }
             }
         }
+    }
+}
+
+// A top-level statement as a block's.
+fn stmt_expr(t: TopLevel) -> E {
+    match t {
+        TopLevel::Def { name, clauses } => rc(Expr::StmDef { name, clauses, declared: false }),
+        TopLevel::Expr(e) => e,
+        TopLevel::Type(d) => rc(Expr::TypeDef(d)),
+        TopLevel::PatDef { pattern, value, eager, update } => rc(Expr::PatDef { pattern, value, eager, update }),
     }
 }
