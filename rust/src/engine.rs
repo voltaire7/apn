@@ -1944,6 +1944,33 @@ impl Engine {
     // v as a member of type t (converted losslessly), or None.
     pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
+        // (A record or list of types makes its value: a template.)
+        if matches!(&*t, Value::Record(_) | Value::Nil | Value::Cons(..)) && self.is_type_value(&t)? {
+            return Ok(match self.template(&t, v) {
+                Ok(x) => {
+                    // (A list's items are checked as the pattern reads them.)
+                    let x = self.force(&x)?;
+                    if matches!(&*x, Value::Nil | Value::Cons(..)) {
+                        let items = self.elements(&x);
+                        match items {
+                            Ok(items) => {
+                                for i in &items {
+                                    if self.force(i).is_err() {
+                                        return Ok(None);
+                                    }
+                                }
+                                Some(list_of(items))
+                            }
+                            Err(_) => None,
+                        }
+                    } else {
+                        Some(x)
+                    }
+                }
+                Err(e) if e.kind == Kind::Runtime => None,
+                Err(e) => return Err(e),
+            });
+        }
         let Value::Type(ty) = &*t else {
             return err(format!("{} is not a type", show::kind_name(&t)));
         };
@@ -2020,8 +2047,143 @@ impl Engine {
     }
 
     // e : T: the value as a member of T.
+    // Whether a value is a type: a type, or a record or list of types (a template).
+    pub fn is_type_value(&mut self, v: &V) -> Result<bool> {
+        let v = self.force(v)?;
+        Ok(match &*v {
+            Value::Type(_) => true,
+            Value::Record(fields) => {
+                if fields.is_empty() {
+                    return Ok(false);
+                }
+                for (_, x) in fields.clone() {
+                    if !self.is_type_value(&x)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            Value::Cons(h, _) => {
+                let h = h.clone();
+                self.is_type_value(&h)?
+            }
+            _ => false,
+        })
+    }
+
+    // A template's value: a record of slots made from a list or record of
+    // its fields (the others their type's zero value), or a list of types
+    // given each item.
+    fn template(&mut self, t: &V, v: &V) -> Result<V> {
+        let t = self.force(t)?;
+        match &*t {
+            Value::Record(slots) => {
+                let given = self.force(v)?;
+                let given: Vec<(Rc<str>, V)> = match &*given {
+                    Value::Record(fields) => fields.clone(),
+                    Value::Nil | Value::Cons(..) | Value::Str(..) => {
+                        let items = self.elements(&given)?;
+                        if !items.is_empty() && items.len() != slots.len() {
+                            return err(format!("field count ({}) does not match list size ({})", slots.len(), items.len()));
+                        }
+                        slots.iter().zip(items).map(|((k, _), x)| (k.clone(), x)).collect()
+                    }
+                    _ => {
+                        let t = self.type_of(&given)?;
+                        let kind = show::render(self, &t, false)?;
+                        return err(format!("a record is made from a list or record of its fields, not {}", kind));
+                    }
+                };
+                let mut out: Vec<(Rc<str>, V)> = vec![];
+                for (k, slot) in slots.clone() {
+                    let value = match given.iter().find(|(g, _)| *g == k) {
+                        Some((_, x)) => {
+                            let (slot, x) = (slot.clone(), x.clone());
+                            deferred(move |e| e.fill(&slot, &x))
+                        }
+                        None => {
+                            let slot = slot.clone();
+                            deferred(move |e| e.default_field(&slot))
+                        }
+                    };
+                    out.push((k, value));
+                }
+                for (k, x) in given {
+                    if !out.iter().any(|(o, _)| *o == k) {
+                        out.push((k, x));
+                    }
+                }
+                Ok(Rc::new(Value::Record(out)))
+            }
+            _ => {
+                let given = self.force(v)?;
+                let items = match &*given {
+                    Value::Record(fields) => list_of(fields.iter().map(|(_, x)| x.clone()).collect()),
+                    _ if self.is_list(&given)? => given.clone(),
+                    _ => return err("list template expects a list, record, or string"),
+                };
+                Ok(template_list(t.clone(), items))
+            }
+        }
+    }
+    // A value given to a template's slot, as ascription gives it.
+    fn fill(&mut self, slot: &V, x: &V) -> Result<V> {
+        let s = self.force(slot)?;
+        if self.is_type_value(&s)? {
+            return self.ascribe(&s, x.clone());
+        }
+        self.apply_value(&s, x.clone())
+    }
+    // A slot not given: its type's zero value.
+    fn default_field(&mut self, slot: &V) -> Result<V> {
+        let s = self.force(slot)?;
+        match &*s {
+            Value::Type(t) => Ok(match &*t.name {
+                "Char" => Rc::new(Value::Char('\0')),
+                "Float" | "Float64" | "Float32" | "Inexact" => num(Numeric::Float(0.0)),
+                "Int" | "UInt" | "Number" | "Integer" | "Real" | "Exact" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64" => int(0),
+                "Bool" => boolean(false),
+                "String" => string(""),
+                "List" => nil(),
+                "Record" => Rc::new(Value::Record(vec![])),
+                _ => match &t.family {
+                    Some(f) => {
+                        let def = f.def.clone();
+                        let Some(v) = def.variants.iter().find(|v| v.arity == 0).or(def.variants.first()) else {
+                            return err(format!("{} has no default constructor", t.name));
+                        };
+                        if v.arity == 0 {
+                            f.env.get(&v.tag).ok_or_else(|| runtime("no constructor"))?
+                        } else {
+                            return Err(runtime(format!("{} needs an explicit field value", v.tag)));
+                        }
+                    }
+                    None => return err("this type needs an explicit default value"),
+                },
+            }),
+            Value::Record(fields) => {
+                let mut out = vec![];
+                for (k, x) in fields.clone() {
+                    out.push((k, deferred(move |e| e.default_field(&x))));
+                }
+                Ok(Rc::new(Value::Record(out)))
+            }
+            Value::Nil | Value::Cons(..) => {
+                let mut out = vec![];
+                for x in self.elements(&s)? {
+                    out.push(deferred(move |e| e.default_field(&x)));
+                }
+                Ok(list_of(out))
+            }
+            _ => Ok(s.clone()),
+        }
+    }
+
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
         let tf = self.force(t)?;
+        if matches!(&*tf, Value::Record(_) | Value::Nil | Value::Cons(..)) && self.is_type_value(&tf)? {
+            return self.template(&tf, &v);
+        }
         if !matches!(&*tf, Value::Type(_)) {
             // A function type's check (the parser makes a typed lambda).
             return self.apply_value(&tf, v);
@@ -3049,4 +3211,16 @@ fn select_list(values: V, indices: V) -> V {
 // Whether an item binds names (a definition, a pattern binding, a type, an opening).
 fn item_binds(x: &E) -> bool {
     matches!(&**x, Expr::StmDef { .. } | Expr::TypeDef(_) | Expr::PatDef { eager: false, .. }) || is_use(x).is_some()
+}
+
+// A list of types given a list, slot by slot: a shape error appears when the
+// spine is read.
+fn template_list(templates: V, values: V) -> V {
+    deferred(move |e| {
+        Ok(match (e.cell(&templates)?, e.cell(&values)?) {
+            (None, None) => nil(),
+            (Some((slot, ts)), Some((x, xs))) => cons(deferred(move |e| e.fill(&slot, &x)), template_list(ts, xs)),
+            _ => return err("list template and input must have the same length"),
+        })
+    })
 }
