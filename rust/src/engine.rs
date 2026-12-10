@@ -31,7 +31,8 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.div", 2), ("intrinsics.mod", 2), ("intrinsics.pow", 2), ("intrinsics.compose", 2),
     ("intrinsics.import", 1), ("intrinsics.runFile", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1),
     ("intrinsics.eval", 1), ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("intrinsics.runs", 1),
-    ("intrinsics.binding", 1), ("intrinsics.bound", 2), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
+    ("intrinsics.binding", 1), ("intrinsics.bound", 2), ("to", 2), ("from", 2), ("format", 2), ("pairs", 1),
+    ("parse", 1), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
     ("realPart", 1), ("imagPart", 1), ("magnitude", 1), ("angle", 1), ("conjugate", 1), ("expt", 2), ("numerator", 1),
     ("denominator", 1), ("exp", 1), ("log", 1), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1), ("acos", 1), ("atan", 1),
     ("atan2", 2), ("isZero", 1), ("isPositive", 1), ("isNegative", 1), ("isInteger", 1), ("isNumber", 1), ("isExact", 1),
@@ -2544,6 +2545,98 @@ impl Engine {
                     *c.borrow_mut() = v;
                     Ok(IoStep::Done(nil()))
                 }));
+            }
+            "to" => {
+                let t = self.force(&args[0])?;
+                let value = args[1].clone();
+                match &*t {
+                    Value::Type(ty) if &*ty.name == "String" && ty.family.is_none() => string(&show::render(self, &value, true)?),
+                    Value::Type(ty) if &*ty.name == "Record" && ty.family.is_none() => {
+                        let mut fields: Vec<(Rc<str>, V)> = vec![];
+                        for item in self.elements(&value)? {
+                            let pair = self.elements(&item)?;
+                            let key = pair.first().map(|k| self.text_of(k)).transpose().ok().flatten();
+                            let (Some(key), 2) = (key, pair.len()) else {
+                                return Err(runtime("to Record expects [String,value] pairs").hint("write each field as a pair: to Record [[\"x\", 1]]"));
+                            };
+                            match fields.iter_mut().find(|(k, _)| **k == *key) {
+                                Some(f) => f.1 = pair[1].clone(),
+                                None => fields.push((key.as_str().into(), pair[1].clone())),
+                            }
+                        }
+                        Rc::new(Value::Record(fields))
+                    }
+                    _ if self.is_type_value(&t)? => self.ascribe(&t, value)?,
+                    _ => {
+                        let shown = show::render(self, &t, false)?;
+                        return Err(runtime(format!("no to instance for {}", shown)).hint(format!("define one, such as `to {} x = ...`", shown)));
+                    }
+                }
+            }
+            "from" => {
+                let t = self.force(&args[0])?;
+                match &*t {
+                    Value::Type(ty) if &*ty.name == "String" && ty.family.is_none() => return self.call_native("parse", vec![args[1].clone()]),
+                    _ => {
+                        let shown = show::render(self, &t, false)?;
+                        return Err(runtime(format!("no from instance for {}", shown)).hint(format!("define one, such as `from {} x = ...`", shown)));
+                    }
+                }
+            }
+            "parse" => {
+                let text = self.text_of(&a).map_err(|_| runtime("parse expects a string"))?;
+                match text.trim() {
+                    "True" => boolean(true),
+                    "False" => boolean(false),
+                    t => match numbers::parse_number_text(t) {
+                        Some(n) => num(n),
+                        None => return err(format!("from String: '{}' is not a Bool or number literal", t)),
+                    },
+                }
+            }
+            "pairs" => {
+                let x = self.force(&a)?;
+                match &*x {
+                    Value::Record(fields) => list_of(fields.iter().map(|(k, v)| list_of(vec![string(k), v.clone()])).collect()),
+                    Value::Nil => nil(),
+                    _ => return err("pairs expects a record"),
+                }
+            }
+            "format" => {
+                let fmt = self.text_of(&args[0]).map_err(|_| runtime("format expects a string"))?;
+                if !self.is_list(&args[1])? {
+                    return err("format expects a list of arguments");
+                }
+                let chars: Vec<char> = fmt.chars().collect();
+                let mut expected = 0;
+                let mut i = 0;
+                while i < chars.len() {
+                    if chars[i] == '%' {
+                        if chars.get(i + 1) == Some(&'%') { i += 1; } else { expected += 1; }
+                    }
+                    i += 1;
+                }
+                let vals = self.elements(&args[1])?;
+                if vals.len() != expected {
+                    return err(format!("format expected {} arguments, got {}{}", expected, if vals.len() > expected { "at least " } else { "" }, if vals.len() > expected { expected + 1 } else { vals.len() }));
+                }
+                let mut out = String::new();
+                let (mut i, mut vi) = (0, 0);
+                while i < chars.len() {
+                    if chars[i] == '%' {
+                        if chars.get(i + 1) == Some(&'%') {
+                            out.push('%');
+                            i += 2;
+                            continue;
+                        }
+                        out.push_str(&show::render(self, &vals[vi], true)?);
+                        vi += 1;
+                    } else {
+                        out.push(chars[i]);
+                    }
+                    i += 1;
+                }
+                string(&out)
             }
             "intrinsics.seq" => {
                 self.force(&args[0])?;

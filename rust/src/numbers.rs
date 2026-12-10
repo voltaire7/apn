@@ -441,6 +441,74 @@ pub fn make_polar(radius: &Numeric, angle: &Numeric) -> Result<Numeric> {
     complex(Float(as_float(&real) * as_float(&other).cos()), Float(as_float(&real) * as_float(&other).sin()))
 }
 
+// A number written as text (never evaluated as APN source): an integer
+// (radix too), a ratio, a decimal, +inf.0 and +nan.0, r@a, a+bi.
+pub fn parse_number_text(text: &str) -> Option<Numeric> {
+    let s = text.trim();
+    match s.to_ascii_lowercase().as_str() {
+        "+inf.0" => return Some(Float(f64::INFINITY)),
+        "-inf.0" => return Some(Float(f64::NEG_INFINITY)),
+        "+nan.0" | "-nan.0" => return Some(Float(f64::NAN)),
+        _ => {}
+    }
+    let (sign, body) = match s.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let radix = |b: &str| -> Option<BigInt> {
+        let (r, digits) = if let Some(d) = b.strip_prefix("0x").or(b.strip_prefix("0X")) { (16, d) }
+            else if let Some(d) = b.strip_prefix("0b").or(b.strip_prefix("0B")) { (2, d) }
+            else if let Some(d) = b.strip_prefix("0o").or(b.strip_prefix("0O")) { (8, d) }
+            else { (10, b) };
+        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(r)) {
+            return None;
+        }
+        BigInt::parse_radix(digits, r)
+    };
+    if let Some(n) = radix(body) {
+        return Some(Int(if sign { n.neg() } else { n }));
+    }
+    if let Some((n, d)) = s.split_once('/') {
+        let int = |t: &str| { let t = t.strip_prefix('+').unwrap_or(t); let (neg, t) = match t.strip_prefix('-') { Some(x) => (true, x), None => (false, t) }; if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit()) { None } else { BigInt::parse_radix(t, 10).map(|v| if neg { v.neg() } else { v }) } };
+        return rational(int(n)?, int(d)?).ok();
+    }
+    let decimal = |t: &str| -> bool {
+        let t = t.strip_prefix(['+', '-']).unwrap_or(t);
+        let (mantissa, exp) = match t.find(['e', 'E']) { Some(i) => (&t[..i], Some(&t[i + 1..])), None => (t, None) };
+        let digits = mantissa.replacen('.', "", 1);
+        !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && mantissa.matches('.').count() <= 1
+            && exp.is_none_or(|e| { let e = e.strip_prefix(['+', '-']).unwrap_or(e); !e.is_empty() && e.chars().all(|c| c.is_ascii_digit()) })
+    };
+    if decimal(s) {
+        let t = if s.starts_with('.') || s.starts_with("-.") || s.starts_with("+.") { s.replacen('.', "0.", 1) } else { s.to_string() };
+        let t = t.replace(".e", ".0e").replace(".E", ".0E");
+        let t = if t.ends_with('.') { t + "0" } else { t };
+        return t.parse::<f64>().ok().map(Float);
+    }
+    if let Some((r, a)) = s.split_once('@') {
+        let (r, a) = (parse_number_text(r)?, parse_number_text(a)?);
+        if matches!(r, Complex(..)) || matches!(a, Complex(..)) {
+            return None;
+        }
+        return make_polar(&r, &a).ok();
+    }
+    if let Some(b) = s.strip_suffix('i') {
+        let chars: Vec<char> = b.chars().collect();
+        for i in 1..chars.len() {
+            if !"+-".contains(chars[i]) || "eE/".contains(chars[i - 1]) {
+                continue;
+            }
+            let (re, im): (String, String) = (chars[..i].iter().collect(), chars[i..].iter().collect());
+            if let (Some(re), Some(im)) = (parse_number_text(&re), parse_number_text(&im)) {
+                if !matches!(re, Complex(..)) && !matches!(im, Complex(..)) {
+                    return complex(re, im).ok();
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
