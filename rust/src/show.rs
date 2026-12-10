@@ -8,10 +8,10 @@ use std::rc::Rc;
 
 pub fn kind_name(v: &Value) -> &'static str {
     match v {
-        Value::Num(crate::numbers::Numeric::Int(_)) => "int",
-        Value::Num(crate::numbers::Numeric::Float(_)) => "float",
-        Value::Num(crate::numbers::Numeric::Rat(..)) => "rational",
-        Value::Num(_) => "complex",
+        Value::Num(crate::numbers::Numeric::Int(_), _) => "int",
+        Value::Num(crate::numbers::Numeric::Float(_), _) => "float",
+        Value::Num(crate::numbers::Numeric::Rat(..), _) => "rational",
+        Value::Num(_, _) => "complex",
         Value::Bool(_) => "bool",
         Value::Str(..) => "string",
         Value::Char(_) => "char",
@@ -158,7 +158,7 @@ fn compound(e: &mut Engine, v: &V) -> Result<bool> {
         Value::Variant { fields, .. } => !fields.is_empty(),
         Value::Io(_) | Value::Closure { .. } | Value::Clauses(..) => true,
         Value::Native(_, applied) => !applied.is_empty(),
-        Value::Num(_) => render(e, &v, false)?.contains(char::is_whitespace),
+        Value::Num(_, _) => render(e, &v, false)?.contains(char::is_whitespace),
         Value::Type(t) => !t.arguments.is_empty(),
         _ => false,
     })
@@ -184,7 +184,7 @@ fn render_in(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Re
 
 fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Result<String> {
     Ok(match &**v {
-        Value::Num(n) => number_text(n, false),
+        Value::Num(n, name) => number_text(n, name.as_deref() == Some("Float32")),
         Value::Bool(b) => if *b { "True".into() } else { "False".into() },
         Value::Str(s, at) => if raw { s[*at..].to_string() } else { string_literal(&s[*at..]) },
         Value::Char(c) => if raw { c.to_string() } else { char_literal(*c) },

@@ -509,6 +509,174 @@ pub fn parse_number_text(text: &str) -> Option<Numeric> {
     None
 }
 
+// ---- the numeric types (src/type-system.ts)
+
+pub const NUMERIC_CLASSES: [&str; 5] = ["Number", "Real", "Integer", "Exact", "Inexact"];
+pub fn numeric_type_name(name: &str) -> bool {
+    let sized = |p: &str| name.strip_prefix(p).is_some_and(|b| ["", "8", "16", "32", "64", "128"].contains(&b));
+    sized("Int") || sized("UInt") || ["Char", "Float", "Float32", "Float64", "Fraction", "Complex", "ComplexExact"].contains(&name) || NUMERIC_CLASSES.contains(&name)
+}
+fn canonical(name: &str) -> &str {
+    if name == "Float64" { "Float" } else { name }
+}
+// The type a number has: the one it was made as, else its kind's.
+pub fn numeric_type<'a>(value: &Numeric, name: Option<&'a str>) -> &'a str {
+    name.unwrap_or(match value {
+        Int(_) => "Int",
+        Float(_) => "Float",
+        Rat(..) => "Fraction",
+        Complex(..) => "Complex",
+    })
+}
+pub fn matches_type(name: &str, value: &Numeric, given: Option<&str>) -> bool {
+    match name {
+        "Number" => true,
+        "Real" => match value {
+            Complex(_, im) => is_zero(im),
+            _ => true,
+        },
+        "Integer" => is_integer(value),
+        "Exact" => exact(value),
+        "Inexact" => !exact(value),
+        _ => canonical(name) == canonical(numeric_type(value, given)),
+    }
+}
+fn sized_integer(name: Option<&str>) -> Option<&str> {
+    let n = name?;
+    let sized = |p: &str| n.strip_prefix(p).is_some_and(|b| ["", "8", "16", "32", "64", "128"].contains(&b));
+    (n != "Int" && (sized("Int") || sized("UInt") || n == "Char")).then_some(n)
+}
+fn fixed_width(name: Option<&str>) -> Option<&str> {
+    sized_integer(name).or(name.filter(|n| *n == "Float32" || *n == "Float64"))
+}
+
+// A number as a numeric type: a sized integer in its range (exact, unless
+// explicit, which truncates), a float rounded to its precision (without loss
+// unless explicit), a class it must belong to.
+pub fn cast_numeric(name: &str, value: &Numeric, explicit: bool) -> Result<Numeric> {
+    let canon = canonical(name);
+    if NUMERIC_CLASSES.contains(&canon) {
+        if !matches_type(canon, value, None) {
+            return fail(&format!("value does not belong to {}", canon));
+        }
+        return Ok(value.clone());
+    }
+    let int = if canon == "Char" { Some(("UInt", "")) } else {
+        canon.strip_prefix("UInt").map(|b| ("UInt", b)).or(canon.strip_prefix("Int").map(|b| ("Int", b)))
+            .filter(|(_, b)| ["", "8", "16", "32", "64", "128"].contains(b))
+    };
+    if let Some((kind, bits)) = int {
+        let real = to_real(value)?;
+        if !is_integer(&real) && !explicit {
+            return fail(&format!("lossy conversion to {}; round explicitly before applying the type", canon));
+        }
+        let converted = to_exact(&if explicit { rounding("truncate", &real)? } else { real })?;
+        let Int(n) = converted else { return fail(&format!("{} requires a finite integer", canon)) };
+        let unsigned = kind == "UInt";
+        if unsigned && n.is_negative() {
+            return fail(&format!("{} cannot represent a negative integer", canon));
+        }
+        if !bits.is_empty() {
+            let b: usize = bits.parse().unwrap();
+            let one = BigInt::from_i64(1);
+            let (min, max) = if unsigned { (BigInt::zero(), one.shl(b).sub(&one)) } else { (one.shl(b - 1).neg(), one.shl(b - 1).sub(&one)) };
+            if n < min || n > max {
+                return fail(&format!("value out of range for {}", canon));
+            }
+        }
+        if canon == "Char" && (n > BigInt::from_i64(1114111) || (n >= BigInt::from_i64(55296) && n <= BigInt::from_i64(57343))) {
+            return fail(&format!("{} is no Char: a Char is a Unicode scalar value", n));
+        }
+        return Ok(Int(n));
+    }
+    match canon {
+        "Float" | "Float32" => {
+            let real = to_real(value)?;
+            let v = as_float(&real);
+            let result = Float(if canon == "Float32" { (v as f32) as f64 } else { v });
+            let lossless = (canon == "Float" && matches!(real, Float(_))) || equal(&real, &result) || (v.is_nan());
+            if !explicit && !lossless {
+                return fail(&format!("lossy conversion to {}; round explicitly before applying the type", canon));
+            }
+            Ok(result)
+        }
+        "Fraction" => to_exact(&to_real(value)?),
+        "Complex" => Ok(value.clone()),
+        "ComplexExact" => to_exact(value),
+        _ => fail(&format!("unknown numeric type {}", canon)),
+    }
+}
+
+fn implicit_operands(a: &Numeric, b: &Numeric) -> Result<(Numeric, Numeric)> {
+    if exact(a) == exact(b) {
+        return Ok((a.clone(), b.clone()));
+    }
+    let convert = |v: &Numeric| -> Result<Numeric> {
+        let r = to_inexact(v);
+        if !equal(v, &r) {
+            return fail("lossy implicit numeric conversion; use inexact explicitly");
+        }
+        Ok(r)
+    };
+    Ok(if exact(a) { (convert(a)?, b.clone()) } else { (a.clone(), convert(b)?) })
+}
+
+// Arithmetic of typed numbers: a sized type with itself or a plain number
+// keeps it (its result checked), two fixed widths do not mix, floats take
+// the fixed precision either has.
+pub fn typed_arithmetic(op: &str, a: &Numeric, an: Option<&str>, b: &Numeric, bn: Option<&str>) -> Result<(Numeric, Option<String>)> {
+    if let (Some(l), Some(r)) = (fixed_width(an), fixed_width(bn)) {
+        if l != r {
+            return Err(crate::error::runtime(format!("cannot combine {} and {}", l, r)).hint(format!("convert one explicitly, as in `(x : {})`", r)));
+        }
+    }
+    let calc = |x: &Numeric, y: &Numeric| -> Result<Numeric> {
+        if op == "^" { crate::engine::power(x, y) } else { arithmetic(op, x, y) }
+    };
+    if let (Float(_), Float(_)) = (a, b) {
+        fn fixed(n: Option<&str>) -> Option<&str> {
+            n.filter(|n| *n == "Float32" || *n == "Float64")
+        }
+        let target = fixed(an).or(fixed(bn)).unwrap_or("Float");
+        let r = calc(&cast_numeric(target, a, true)?, &cast_numeric(target, b, true)?)?;
+        return Ok((cast_numeric(target, &r, true)?, (target != "Float" || an.is_some() || bn.is_some()).then(|| target.to_string())));
+    }
+    if let Some(sized) = sized_integer(an).or(sized_integer(bn)) {
+        let (l, r) = implicit_operands(a, b)?;
+        let result = calc(&l, &r)?;
+        if !matches!(a, Int(_)) || !matches!(b, Int(_)) {
+            return Ok((result, None));
+        }
+        return Ok(match result {
+            Int(_) => (cast_numeric(sized, &result, false)?, Some(sized.to_string())),
+            Rat(..) => (result, Some("Fraction".into())),
+            other => (other, Some("Float".into())),
+        });
+    }
+    let target = match (an, bn) {
+        (Some(x), Some(y)) if x == y => Some(x),
+        (Some(x), Some(y)) if canonical(x) == canonical(y) => Some(canonical(x)),
+        (Some(_), Some(_)) => None,
+        (x, y) => x.or(y),
+    }.filter(|t| !NUMERIC_CLASSES.contains(t));
+    let (a2, b2, target) = match target {
+        Some(t) => match (cast_numeric(t, a, false), cast_numeric(t, b, false)) {
+            (Ok(x), Ok(y)) => (x, y, Some(t)),
+            _ => (a.clone(), b.clone(), None),
+        },
+        None => (a.clone(), b.clone(), None),
+    };
+    let (l, r) = implicit_operands(&a2, &b2)?;
+    let result = calc(&l, &r)?;
+    match target {
+        Some(t) if (t.starts_with("Int") || t.starts_with("UInt")) && !matches!(result, Int(_)) => {
+            Ok((result.clone(), Some(if matches!(result, Rat(..)) { "Fraction" } else { "Float" }.into())))
+        }
+        Some(t) => Ok((cast_numeric(t, &result, ["Float", "Float32", "Float64"].contains(&t))?, Some(t.to_string()))),
+        None => Ok((result, None)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

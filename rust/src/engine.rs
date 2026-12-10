@@ -578,12 +578,12 @@ impl Engine {
         let v = self.force(arg)?;
         let integral = |n: &Numeric| matches!(n, Numeric::Int(_));
         Ok(match (&*ty.name, &*v) {
-            ("Int", Value::Num(n)) => if integral(n) { 1 } else if numbers::is_integer(n) { 0 } else { -1000 },
-            ("Float", Value::Num(n)) => if matches!(n, Numeric::Float(_)) { 1 } else if matches!(n, Numeric::Complex(..)) { -1000 } else { 0 },
-            ("Number", Value::Num(_)) => 1,
-            ("Rational", Value::Num(n)) => if matches!(n, Numeric::Rat(..)) { 1 } else if numbers::exact(n) { 0 } else { -1000 },
-            ("Complex", Value::Num(n)) => if matches!(n, Numeric::Complex(..)) { 1 } else { 0 },
-            (name, Value::Num(n)) if name.starts_with("Int") || name.starts_with("UInt") || name.starts_with("Float") => {
+            ("Int", Value::Num(n, _)) => if integral(n) { 1 } else if numbers::is_integer(n) { 0 } else { -1000 },
+            ("Float", Value::Num(n, _)) => if matches!(n, Numeric::Float(_)) { 1 } else if matches!(n, Numeric::Complex(..)) { -1000 } else { 0 },
+            ("Number", Value::Num(_, _)) => 1,
+            ("Rational", Value::Num(n, _)) => if matches!(n, Numeric::Rat(..)) { 1 } else if numbers::exact(n) { 0 } else { -1000 },
+            ("Complex", Value::Num(n, _)) => if matches!(n, Numeric::Complex(..)) { 1 } else { 0 },
+            (name, Value::Num(n, _)) if name.starts_with("Int") || name.starts_with("UInt") || name.starts_with("Float") => {
                 if self.member(&Rc::new(Value::Type(ty.clone())), &v)?.is_some() { 0 } else { let _ = n; -1000 }
             }
             ("String", Value::Str(..)) => 1,
@@ -1858,7 +1858,7 @@ impl Engine {
                 return Ok(select_list(v.clone(), k.clone()));
             }
         }
-        if let (Value::Record(fields), Value::Num(Numeric::Int(i))) = (&**v, &*k) {
+        if let (Value::Record(fields), Value::Num(Numeric::Int(i), _)) = (&**v, &*k) {
             let n = fields.len() as i64;
             let at = i.to_i64().map(|i| if i < 0 { i + n } else { i }).filter(|i| *i >= 0 && *i < n);
             return match at {
@@ -1867,7 +1867,7 @@ impl Engine {
             };
         }
         match (&**v, &*k) {
-            (Value::Num(_), _) => return Err(runtime("cannot apply a number").hint("use a type constructor such as `Int`, or replace a default inside a template")),
+            (Value::Num(_, _), _) => return Err(runtime("cannot apply a number").hint("use a type constructor such as `Int`, or replace a default inside a template")),
             (Value::Char(_), _) => return Err(runtime("cannot apply a char").hint("use a type constructor or replace a default inside a template")),
             _ => {}
         }
@@ -1879,7 +1879,7 @@ impl Engine {
                     None => err(format!("no field '{}'", key)),
                 }
             }
-            (_, Value::Num(n)) => {
+            (_, Value::Num(n, _)) => {
                 let Some(i) = (match n {
                     Numeric::Int(i) => i.to_i64(),
                     _ => None,
@@ -1952,7 +1952,7 @@ impl Engine {
         let text = matches!(&*c, Value::Str(..));
         let mut items = self.elements(&c)?;
         match &*k {
-            Value::Num(Numeric::Int(i)) => {
+            Value::Num(Numeric::Int(i), _) => {
                 let n = items.len() as i64;
                 let at = i.to_i64().map(|i| if i < 0 { i + n } else { i }).filter(|i| *i >= 0 && *i < n);
                 let Some(at) = at else { return err(format!("index {} out of range", i)) };
@@ -1986,7 +1986,7 @@ impl Engine {
                 }
                 let n = items.len() as i64;
                 for (i, v) in indices.iter().zip(values) {
-                    let Value::Num(Numeric::Int(i)) = &*self.force(i)? else { return err("list assignment needs integer indices or enumeration values") };
+                    let Value::Num(Numeric::Int(i), _) = &*self.force(i)? else { return err("list assignment needs integer indices or enumeration values") };
                     let at = i.to_i64().map(|i| if i < 0 { i + n } else { i }).filter(|i| *i >= 0 && *i < n);
                     let Some(at) = at else { return err(format!("index {} out of range", i)) };
                     items[at as usize] = v;
@@ -2073,7 +2073,7 @@ impl Engine {
         let v = self.force(v)?;
         Ok(match &*v {
             Value::Bool(b) => *b,
-            Value::Num(n) => !numbers::is_zero(n),
+            Value::Num(n, _) => !numbers::is_zero(n),
             Value::Nil => false,
             Value::Str(s, at) => *at < s.len(),
             Value::Record(f) => !f.is_empty(),
@@ -2092,11 +2092,11 @@ impl Engine {
             }
             Pattern::Int(k) => {
                 let x = self.force(v)?;
-                Ok(matches!(&*x, Value::Num(n) if numbers::equal(n, &Numeric::Int(k.clone()))))
+                Ok(matches!(&*x, Value::Num(n, _) if numbers::equal(n, &Numeric::Int(k.clone()))))
             }
             Pattern::Float(k) => {
                 let x = self.force(v)?;
-                Ok(matches!(&*x, Value::Num(n) if numbers::equal(n, &Numeric::Float(*k))))
+                Ok(matches!(&*x, Value::Num(n, _) if numbers::equal(n, &Numeric::Float(*k))))
             }
             Pattern::Bool(b) => {
                 let x = self.force(v)?;
@@ -2146,7 +2146,7 @@ impl Engine {
             Pattern::As { left, right } => Ok(self.matches(left, v, env, binds)? && self.matches(right, v, env, binds)?),
             Pattern::Range { lo, hi } => {
                 let x = self.force(v)?;
-                Ok(matches!(&*x, Value::Num(Numeric::Int(n)) if n >= lo && n <= hi))
+                Ok(matches!(&*x, Value::Num(Numeric::Int(n), _) if n >= lo && n <= hi))
             }
             Pattern::RecPat(entries) => {
                 let x = self.force(v)?;
@@ -2210,7 +2210,7 @@ impl Engine {
                 };
                 match bound.as_deref() {
                     // A name bound to a value that is no constructor matches that value.
-                    Some(Value::Type(_)) | Some(Value::Nil) | Some(Value::Num(_)) | Some(Value::Bool(_)) | Some(Value::Str(..)) if args.is_empty() => {
+                    Some(Value::Type(_)) | Some(Value::Nil) | Some(Value::Num(_, _)) | Some(Value::Bool(_)) | Some(Value::Str(..)) if args.is_empty() => {
                         let b = bound.clone().unwrap();
                         self.equal(&b, v)
                     }
@@ -2292,21 +2292,28 @@ impl Engine {
         let x = self.force(v)?;
         let int_of = |x: &Value| -> Option<BigInt> {
             match x {
-                Value::Num(Numeric::Int(n)) => Some(n.clone()),
-                Value::Num(Numeric::Float(f)) => BigInt::from_f64(*f),
+                Value::Num(Numeric::Int(n), _) => Some(n.clone()),
+                Value::Num(Numeric::Float(f), _) => BigInt::from_f64(*f),
                 _ => None,
             }
         };
+        if numbers::numeric_type_name(&ty.name) && !matches!(&*ty.name, "Number" | "Complex") {
+            return Ok(match self.cast(&ty.name, &x) {
+                Ok(v) => Some(v),
+                Err(e) if e.kind == Kind::Runtime => None,
+                Err(e) => return Err(e),
+            });
+        }
         Ok(match &*ty.name {
             "_" | "$any" | "Dynamic" => Some(x),
             "Int" | "Int64" | "Int32" | "Int16" | "Int8" => int_of(&x).map(|n| num(Numeric::Int(n))),
             "UInt" | "UInt64" | "UInt32" | "UInt16" | "UInt8" => int_of(&x).filter(|n| !n.is_negative()).map(|n| num(Numeric::Int(n))),
             "Float" | "Float64" | "Float32" => match &*x {
-                Value::Num(n) if !matches!(n, Numeric::Complex(..)) => Some(num(Numeric::Float(numbers::as_float(n)))),
+                Value::Num(n, _) if !matches!(n, Numeric::Complex(..)) => Some(num(Numeric::Float(numbers::as_float(n)))),
                 _ => None,
             },
-            "Number" | "Complex" => matches!(&*x, Value::Num(_)).then_some(x.clone()),
-            "Rational" => matches!(&*x, Value::Num(n) if numbers::exact(n) && !matches!(n, Numeric::Complex(..))).then_some(x.clone()),
+            "Number" | "Complex" => matches!(&*x, Value::Num(_, _)).then_some(x.clone()),
+            "Rational" => matches!(&*x, Value::Num(n, _) if numbers::exact(n) && !matches!(n, Numeric::Complex(..))).then_some(x.clone()),
             "String" => (matches!(&*x, Value::Str(..)) || (self.is_list(&x)? && self.text_of(&x).is_ok())).then_some(x.clone()),
             "Char" => matches!(&*x, Value::Char(_)).then_some(x.clone()),
             "Bool" => matches!(&*x, Value::Bool(_)).then_some(x.clone()),
@@ -2349,10 +2356,7 @@ impl Engine {
     pub fn type_of(&mut self, v: &V) -> Result<V> {
         let v = self.force(v)?;
         Ok(type_named(match &*v {
-            Value::Num(Numeric::Int(_)) => "Int",
-            Value::Num(Numeric::Float(_)) => "Float",
-            Value::Num(Numeric::Rat(..)) => "Rational",
-            Value::Num(Numeric::Complex(..)) => "Complex",
+            Value::Num(n, t) => return Ok(type_named(numbers::numeric_type(n, t.as_deref()))),
             Value::Bool(_) => "Bool",
             Value::Str(..) => "String",
             Value::Char(_) => "Char",
@@ -2500,6 +2504,30 @@ impl Engine {
         }
     }
 
+    // A value as a numeric type (x : Int8): a number cast to it, a Char's
+    // code made one, a number made a Char.
+    fn cast(&mut self, name: &str, v: &V) -> Result<V> {
+        let x = self.force(v)?;
+        let (n, given) = match &*x {
+            Value::Num(n, t) => (n.clone(), t.clone()),
+            Value::Char(c) => (Numeric::Int(BigInt::from_i64(*c as i64)), Some("Char".into())),
+            _ => return err(format!("{} expects a number", name)),
+        };
+        let explicit = ["Float", "Float32", "Float64"].contains(&name);
+        // (A class keeps the number's own type: (x : Number).)
+        if numbers::NUMERIC_CLASSES.contains(&name) {
+            numbers::cast_numeric(name, &n, false)?;
+            return Ok(x.clone());
+        }
+        let _ = given;
+        let r = numbers::cast_numeric(name, &n, explicit)?;
+        if name == "Char" {
+            let Numeric::Int(code) = &r else { return err("a Char is a Unicode scalar value") };
+            return Ok(Rc::new(Value::Char(char::from_u32(code.to_i64().unwrap_or(0) as u32).unwrap_or('\0'))));
+        }
+        Ok(typed_num(r, Some(name.into())))
+    }
+
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
         let tf = self.force(t)?;
         if matches!(&*tf, Value::Record(_) | Value::Nil | Value::Cons(..)) && self.is_type_value(&tf)? {
@@ -2508,6 +2536,11 @@ impl Engine {
         if !matches!(&*tf, Value::Type(_)) {
             // A function type's check (the parser makes a typed lambda).
             return self.apply_value(&tf, v);
+        }
+        if let Value::Type(ty) = &*tf {
+            if ty.family.is_none() && ty.choices.is_empty() && numbers::numeric_type_name(&ty.name) {
+                return self.cast(&ty.name, &v);
+            }
         }
         match self.member(&tf, &v)? {
             Some(x) => Ok(x),
@@ -2542,7 +2575,8 @@ impl Engine {
             }
         }
         Ok(match (&*a, &*b) {
-            (Value::Num(x), Value::Num(y)) => numbers::equal(x, y),
+            (Value::Num(x, _), Value::Num(y, _)) => numbers::equal(x, y),
+            (Value::Char(c), Value::Num(y, _)) | (Value::Num(y, _), Value::Char(c)) => numbers::equal(&Numeric::Int(BigInt::from_i64(*c as i64)), y),
             (Value::Bool(x), Value::Bool(y)) => x == y,
             (Value::Char(x), Value::Char(y)) => x == y,
             (Value::Record(x), Value::Record(y)) => {
@@ -2594,7 +2628,7 @@ impl Engine {
     fn compare(&mut self, a: &V, b: &V) -> Result<Option<std::cmp::Ordering>> {
         let (a, b) = (self.force(a)?, self.force(b)?);
         match (&*a, &*b) {
-            (Value::Num(x), Value::Num(y)) => numbers::compare(x, y),
+            (Value::Num(x, _), Value::Num(y, _)) => numbers::compare(x, y),
             (Value::Char(x), Value::Char(y)) => Ok(Some(x.cmp(y))),
             (Value::Bool(x), Value::Bool(y)) => Ok(Some(x.cmp(y))),
             _ if self.is_list(&a)? && self.is_list(&b)? => {
@@ -2622,7 +2656,7 @@ impl Engine {
     fn number(&mut self, v: &V) -> Result<Numeric> {
         let v = self.force(v)?;
         match &*v {
-            Value::Num(n) => Ok(n.clone()),
+            Value::Num(n, _) => Ok(n.clone()),
             _ => err(format!("expected a number, not a {}", show::kind_name(&v))),
         }
     }
@@ -2656,8 +2690,22 @@ impl Engine {
 
     fn array_arithmetic(&mut self, op: &str, left: &V, right: &V, broadcast: bool) -> Result<V> {
         let (l, r) = (self.force(left)?, self.force(right)?);
-        if let (Value::Num(x), Value::Num(y)) = (&*l, &*r) {
-            return Ok(num(if op == "^" { power(x, y)? } else { numbers::arithmetic(op, x, y)? }));
+        let as_number = |v: &Value| -> Option<(Numeric, Option<Rc<str>>)> {
+            match v {
+                Value::Num(n, t) => Some((n.clone(), t.clone())),
+                Value::Char(c) => Some((Numeric::Int(BigInt::from_i64(*c as i64)), Some("Char".into()))),
+                _ => None,
+            }
+        };
+        if let (Some((x, xn)), Some((y, yn))) = (as_number(&l), as_number(&r)) {
+            if op == "%" {
+                return Ok(num(numbers::integer_division("remainder", &x, &y)?));
+            }
+            let (result, name) = numbers::typed_arithmetic(op, &x, xn.as_deref(), &y, yn.as_deref())?;
+            return Ok(match (name.as_deref(), &result) {
+                (Some("Char"), Numeric::Int(n)) => Rc::new(Value::Char(char::from_u32(n.to_i64().unwrap_or(0) as u32).unwrap_or('\0'))),
+                _ => typed_num(result, name.map(|n| n.as_str().into())),
+            });
         }
         let listy = |v: &Value| matches!(v, Value::Nil | Value::Cons(..));
         if listy(&l) && listy(&r) {
@@ -2685,7 +2733,7 @@ impl Engine {
             }
             return Ok(Rc::new(Value::Record(out)));
         }
-        let numeric = |v: &Value| matches!(v, Value::Num(_));
+        let numeric = |v: &Value| matches!(v, Value::Num(_, _));
         if broadcast && (numeric(&l) || numeric(&r)) {
             let scalar_left = numeric(&l);
             let (scalar, collection) = if scalar_left { (l.clone(), r.clone()) } else { (r.clone(), l.clone()) };
@@ -2742,7 +2790,7 @@ impl Engine {
                     out.push(self.apply_value(f, pair)?);
                 }
             }
-            Value::Num(Numeric::Int(n)) => {
+            Value::Num(Numeric::Int(n), _) => {
                 let count = n.abs().to_i64().unwrap_or(0);
                 for i in 0..count {
                     out.push(self.apply_value(f, int(if n.is_negative() { -i } else { i }))?);
@@ -3085,7 +3133,7 @@ impl Engine {
             }
             "isNumber" => {
                 let x = self.force(&a)?;
-                boolean(matches!(&*x, Value::Num(_)))
+                boolean(matches!(&*x, Value::Num(_, _)))
             }
             "intrinsics.syntax" => {
                 if !self.is_list(&a)? {
@@ -3399,7 +3447,7 @@ fn composed(f: V, g: V) -> V {
     Rc::new(Value::Closure { params: Rc::from(vec![Rc::<str>::from("$x")]), at: 0, body, env, applied: vec![] })
 }
 
-fn power(x: &Numeric, y: &Numeric) -> Result<Numeric> {
+pub fn power(x: &Numeric, y: &Numeric) -> Result<Numeric> {
     match y {
         Numeric::Int(n) => {
             let mut count = n.abs();

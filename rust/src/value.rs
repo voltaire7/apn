@@ -206,7 +206,8 @@ pub enum IoStep {
 }
 
 pub enum Value {
-    Num(Numeric),
+    // A number, and the numeric type it was made as (Int8, Float32, Char...).
+    Num(Numeric, Option<Rc<str>>),
     Bool(bool),
     // A string from a byte offset on: the rest of a string is a string.
     Str(Rc<str>, usize),
@@ -229,7 +230,10 @@ pub enum Value {
 }
 
 pub fn num(n: Numeric) -> V {
-    Rc::new(Value::Num(n))
+    Rc::new(Value::Num(n, None))
+}
+pub fn typed_num(n: Numeric, name: Option<Rc<str>>) -> V {
+    Rc::new(Value::Num(n, name))
 }
 pub fn int(n: i64) -> V {
     num(Numeric::Int(crate::bigint::BigInt::from_i64(n)))
