@@ -48,6 +48,19 @@ impl Scope {
             self.order.borrow_mut().push(key);
         }
     }
+    // Whether name, seen from here, is a function's parameter.
+    pub fn parameter_scope(self: &Env, name: &str) -> bool {
+        let mut s = self;
+        loop {
+            if s.vars.borrow().contains_key(name) {
+                return s.parameters;
+            }
+            match &s.parent {
+                Some(p) => s = p,
+                None => return false,
+            }
+        }
+    }
     // The scope a version continues: the first that is no version.
     pub fn root(self: &Env) -> Env {
         let mut s = self.clone();

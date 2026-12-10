@@ -30,7 +30,8 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.cons", 2), ("intrinsics.add", 2), ("intrinsics.sub", 2), ("intrinsics.append", 2), ("intrinsics.mul", 2),
     ("intrinsics.div", 2), ("intrinsics.mod", 2), ("intrinsics.pow", 2), ("intrinsics.compose", 2),
     ("intrinsics.import", 1), ("intrinsics.runFile", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1),
-    ("intrinsics.eval", 1), ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
+    ("intrinsics.eval", 1), ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("intrinsics.runs", 1),
+    ("intrinsics.binding", 1), ("intrinsics.bound", 2), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
     ("realPart", 1), ("imagPart", 1), ("magnitude", 1), ("angle", 1), ("conjugate", 1), ("expt", 2), ("numerator", 1),
     ("denominator", 1), ("exp", 1), ("log", 1), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1), ("acos", 1), ("atan", 1),
     ("atan2", 2), ("isZero", 1), ("isPositive", 1), ("isNegative", 1), ("isInteger", 1), ("isNumber", 1), ("isExact", 1),
@@ -533,6 +534,121 @@ impl Engine {
     }
 
     // ---- code as data
+
+    // A list whose items bind: each item runs as written after the bindings
+    // before it, a binding's item is the field it binds ([x = 1, x + 1] is
+    // [["x", 1], 2]), and x <- m is m, which binds x only when do runs it.
+    fn code_list(&mut self, items: &[E], env: &Env) -> Result<V> {
+        let mut values = vec![];
+        let mut here = env.clone();
+        for x in items {
+            values.push(self.code_item(x, &mut here)?);
+        }
+        Ok(list_of(values))
+    }
+    fn code_item(&mut self, x: &E, here: &mut Env) -> Result<V> {
+        if let Expr::PatDef { value, eager: true, .. } = &**x {
+            return Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(value.clone(), here.clone())), Some(Written { expr: x.clone(), env: here.clone(), item: std::cell::Cell::new(true) }))));
+        }
+        if !item_binds(x) {
+            return Ok(item(x, here));
+        }
+        let before = here.clone();
+        let mut scope_after = scope(Some(here), false);
+        self.run_statement(x, &mut scope_after)?;
+        let mut names: Vec<(Rc<str>, V)> = vec![];
+        let mut s = Some(scope_after.clone());
+        while let Some(sc) = s {
+            if Rc::ptr_eq(&sc, here) {
+                break;
+            }
+            for n in sc.order.borrow().iter() {
+                if !names.iter().any(|(m, _)| m == n) {
+                    names.push((n.clone(), scope_after.get(n).unwrap()));
+                }
+            }
+            s = sc.parent.clone();
+        }
+        *here = scope_after;
+        let value = match names.as_slice() {
+            [(n, v)] if matches!(&**x, Expr::StmDef { .. } | Expr::PatDef { .. }) => list_of(vec![string(n), v.clone()]),
+            _ => list_of(names.iter().map(|(n, v)| list_of(vec![string(n), v.clone()])).collect()),
+        };
+        Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written { expr: x.clone(), env: before, item: std::cell::Cell::new(true) }))))
+    }
+    // xs ++ ys where xs is code: the items of ys run again after xs's
+    // bindings, each binding of xs in scope for them (not where it would
+    // reach a function's parameter).
+    fn append_code(&mut self, left: &V, right: &V) -> Result<Option<V>> {
+        // (Code is written items, cell by cell: a list made otherwise is none.)
+        let mut items = vec![];
+        let mut cur = left.clone();
+        loop {
+            let c = self.force(&cur)?;
+            match &*c {
+                Value::Nil => break,
+                Value::Cons(h, t) if self.written(h).is_some() => {
+                    items.push(h.clone());
+                    cur = t.clone();
+                }
+                _ => return Ok(None),
+            }
+        }
+        let mut bindings: Vec<(Rc<str>, V)> = vec![];
+        for x in &items {
+            if let Some((e, env)) = self.written(x) {
+                if item_binds(&e) {
+                    let mut sc = scope(Some(&env), false);
+                    self.run_statement(&e, &mut sc)?;
+                    let mut s = Some(sc.clone());
+                    while let Some(scn) = s {
+                        if Rc::ptr_eq(&scn, &env) {
+                            break;
+                        }
+                        for n in scn.order.borrow().iter() {
+                            bindings.retain(|(m, _)| m != n);
+                            bindings.push((n.clone(), sc.get(n).unwrap()));
+                        }
+                        s = scn.parent.clone();
+                    }
+                }
+            }
+        }
+        if bindings.is_empty() {
+            return Ok(None);
+        }
+        let mut out = items;
+        for x in self.elements(right)? {
+            let Some((e, env)) = self.written(&x) else {
+                out.push(x);
+                continue;
+            };
+            let mut here = scope(Some(&env), false);
+            for (n, v) in &bindings {
+                if env.parameter_scope(n) {
+                    continue;
+                }
+                here.set(n, v.clone());
+            }
+            let before = here.clone();
+            let v = self.code_item(&e, &mut here)?;
+            if item_binds(&e) {
+                let mut s = Some(here.clone());
+                while let Some(sc) = s {
+                    if Rc::ptr_eq(&sc, &before) {
+                        break;
+                    }
+                    for n in sc.order.borrow().iter() {
+                        bindings.retain(|(m, _)| m != n);
+                        bindings.push((n.clone(), here.get(n).unwrap()));
+                    }
+                    s = sc.parent.clone();
+                }
+            }
+            out.push(v);
+        }
+        Ok(Some(list_of(out)))
+    }
 
     // How an item was written, through the names it was passed by.
     pub fn written(&self, v: &V) -> Option<(E, Env)> {
@@ -1184,8 +1300,8 @@ impl Engine {
                     return Ok(Rc::new(Value::Clauses(Rc::new(ClauseFn { name: "<lambda>".into(), clauses: vec![clause], arity: params.len(), env: env.clone(), fallback: None }), vec![])));
                 }
                 Expr::List { v, .. } => {
-                    if v.iter().any(|x| matches!(&**x, Expr::StmDef { .. } | Expr::PatDef { .. } | Expr::TypeDef(_)) || is_use(x).is_some()) {
-                        return err("a list of bindings (code) is not yet supported by the Rust interpreter");
+                    if v.iter().any(|x| item_binds(x) || matches!(&**x, Expr::PatDef { eager: true, .. })) {
+                        return self.code_list(v, &env);
                     }
                     let mut l = nil();
                     for x in v.iter().rev() {
@@ -2209,6 +2325,9 @@ impl Engine {
                     }
                     return Ok(Step::Val(Rc::new(Value::Record(out))));
                 }
+                if let Some(joined) = self.append_code(&x, &args[1])? {
+                    return Ok(Step::Val(joined));
+                }
                 append(self, x, y)?
             }
             "intrinsics.apply" => return self.apply(&args[0], args[1].clone()),
@@ -2391,6 +2510,16 @@ impl Engine {
             }
             "intrinsics.written" => string(&self.written_text(&a)?),
             "intrinsics.yields" => a.clone(),
+            "intrinsics.runs" => boolean(matches!(self.written(&a).as_ref().map(|(e, _)| &**e), Some(Expr::PatDef { eager: true, .. }))),
+            "intrinsics.binding" => boolean(self.written(&a).is_some_and(|(e, _)| item_binds(&e))),
+            "intrinsics.bound" => {
+                let Some((e, env)) = self.written(&a) else { return err("bound needs an x <- m item") };
+                let Expr::PatDef { pattern, eager: true, .. } = &*e else { return err("bound needs an x <- m item") };
+                let here = scope(Some(&env), false);
+                here.set(" result", args[1].clone());
+                let binding = rc(Expr::PatDef { pattern: pattern.clone(), value: var(" result"), eager: false, update: None });
+                self.code_list(&[binding], &here)?
+            }
             "intrinsics.eval" => {
                 let x = self.force(&a)?;
                 if !matches!(&*x, Value::Str(..)) {
@@ -2915,4 +3044,9 @@ fn select_list(values: V, indices: V) -> V {
             }
         })
     })
+}
+
+// Whether an item binds names (a definition, a pattern binding, a type, an opening).
+fn item_binds(x: &E) -> bool {
+    matches!(&**x, Expr::StmDef { .. } | Expr::TypeDef(_) | Expr::PatDef { eager: false, .. }) || is_use(x).is_some()
 }
