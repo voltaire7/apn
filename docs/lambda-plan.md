@@ -513,7 +513,13 @@ green (AGENTS.md, Run / verify):
    `show.rs`). Built: values and scopes with versions, thunks, the
    tail-calling evaluator, clauses with typed patterns, declarations, the
    natives the prelude runs on, rendering; it runs `tests/bench/` with the
-   TypeScript output. Known gaps: code lists (items that bind), assignment,
+   TypeScript output; modules (`import`, `load`), records written as items,
+   clauses joined by type. 2,066 of 4,943 corpus sessions pass (December
+   2026); `apn --corpus --verbose` lists the others, checked ones marked
+   (they wait for step 4). Next, by count: code as data (`intrinsics.lambda`,
+   `syntax`, `runs`, code lists), `to`/`from` conversions, assignment and
+   `set`, list types and `Vect`, printing functions as source, `format`,
+   `pairs`. Known gaps: code lists (items that bind), assignment,
    the monads beyond IO and lists, printing functions as source, cycles
    between values (an engine frees them when it is dropped, not before),
    speed (names are looked up by string). The engine for unchecked programs: the rewriting design of 5b (outermost
