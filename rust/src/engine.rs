@@ -2056,6 +2056,12 @@ impl Engine {
                 }
                 match &n.kind {
                     NativeKind::Named(name) => self.call_native(name, args),
+                    NativeKind::Contract { target, from, to } => {
+                        let (target, from, to) = (target.clone(), from.clone(), to.clone());
+                        let input = self.conform(&from, args[0].clone())?;
+                        let result = self.apply_value(&target, input)?;
+                        Ok(Step::Val(self.conform(&to, result)?))
+                    }
                     // (A constructor given a type for each field is the type
                     // of the values it makes: Box Int.)
                     NativeKind::Constructor { tag, family, .. } if {
@@ -2682,9 +2688,27 @@ impl Engine {
                 Err(e) => return Err(e),
             });
         }
+        if matches!(&*t, Value::Closure { .. } | Value::Clauses(..)) {
+            return match self.function_type(&t)? {
+                Some(ft) => self.member(&ft, v),
+                None => err(format!("{} is not a type", show::kind_name(&t))),
+            };
+        }
         let Value::Type(ty) = &*t else {
             return err(format!("{} is not a type", show::kind_name(&t)));
         };
+        if &*ty.name == "->" && ty.family.is_none() {
+            let x = self.force(v)?;
+            if !Engine::callable(&x) {
+                return Ok(None);
+            }
+            let (from, to) = (ty.arguments[0].clone(), ty.arguments[1].clone());
+            return Ok(Some(Rc::new(Value::Native(Native { kind: NativeKind::Contract { target: x, from, to }, arity: 1 }, vec![]))));
+        }
+        // (A type variable takes any value.)
+        if lower(&ty.name) && ty.family.is_none() && ty.arguments.is_empty() {
+            return Ok(Some(v.clone()));
+        }
         if !ty.choices.is_empty() {
             for c in ty.choices.clone() {
                 if let Some(x) = self.member(&c, v)? {
@@ -2891,6 +2915,81 @@ impl Engine {
     }
 
     // e : T: the value as a member of T.
+    // A function read as a type: a lambda whose parameters name types (or
+    // type variables) and whose body is one, Int -> Int, a -> List a.
+    fn function_type(&mut self, f: &V) -> Result<Option<V>> {
+        let f = self.force(f)?;
+        let (from, body, env) = match &*f {
+            Value::Closure { params, at, body, env, applied } if applied.is_empty() && params.len() == at + 1 => {
+                let p = params[*at].clone();
+                if !lower(&p) {
+                    return Ok(None);
+                }
+                let here = scope(Some(env), false);
+                let variable = type_named(&p);
+                here.set(&p, variable.clone());
+                (variable, body.clone(), here)
+            }
+            Value::Clauses(cf, applied) if applied.is_empty() && cf.arity == 1 && cf.clauses.len() == 1 => {
+                let c = &cf.clauses[0];
+                let here = scope(Some(&cf.env), false);
+                let from = match &c.params[0] {
+                    Pattern::Constr { tag, args, typed: false, .. } => {
+                        let mut t = self.lookup(tag, &cf.env)?;
+                        for a in args {
+                            let x = match a {
+                                Pattern::Var(n) => {
+                                    let v = type_named(n);
+                                    here.set(n, v.clone());
+                                    v
+                                }
+                                Pattern::Constr { tag, args, .. } if args.is_empty() => self.lookup(tag, &cf.env)?,
+                                _ => return Ok(None),
+                            };
+                            t = self.apply_value(&t, x)?;
+                        }
+                        t
+                    }
+                    Pattern::Schema { type_, value, .. } if matches!(**value, Pattern::Wildcard) => self.eval(type_, &cf.env)?,
+                    Pattern::Var(n) if lower(n) => {
+                        let v = type_named(n);
+                        here.set(n, v.clone());
+                        v
+                    }
+                    _ => return Ok(None),
+                };
+                if !self.is_type_value(&from)? && self.function_type(&from)?.is_none() {
+                    return Ok(None);
+                }
+                (from, c.body.clone(), here)
+            }
+            _ => return Ok(None),
+        };
+        let to = match self.eval(&body, &env) {
+            Ok(t) => t,
+            Err(_) => return Ok(None),
+        };
+        let to = match self.function_type(&to)? {
+            Some(t) => t,
+            None if self.is_type_value(&to)? => self.force(&to)?,
+            None => return Ok(None),
+        };
+        let from = self.function_type(&from)?.unwrap_or(from);
+        Ok(Some(Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, to], family: None, choices: vec![], refine: None, counts: None })))))
+    }
+    // A value given to a type where a function's argument or result is: a
+    // function type's contract, a type variable's any value, another type's
+    // member (an error where it is none).
+    fn conform(&mut self, t: &V, v: V) -> Result<V> {
+        let t = self.force(t)?;
+        if let Value::Type(ty) = &*t {
+            if lower(&ty.name) || &*ty.name == "_" {
+                return Ok(v);
+            }
+        }
+        self.ascribe(&t, v)
+    }
+
     // Whether a value is a type: a type, or a record or list of types (a template).
     pub fn is_type_value(&mut self, v: &V) -> Result<bool> {
         let v = self.force(v)?;
@@ -2911,6 +3010,7 @@ impl Engine {
                 let h = h.clone();
                 self.is_type_value(&h)?
             }
+            Value::Closure { .. } | Value::Clauses(..) => self.function_type(&v)?.is_some(),
             _ => false,
         })
     }
@@ -3055,6 +3155,10 @@ impl Engine {
             return self.template(&tf, &v);
         }
         if !matches!(&*tf, Value::Type(_)) {
+            // A lambda read as a type is a function type (x : Int -> Int).
+            if let Some(ft) = self.function_type(&tf)? {
+                return self.ascribe(&ft, v);
+            }
             // A function type's check (the parser makes a typed lambda).
             return self.apply_value(&tf, v);
         }

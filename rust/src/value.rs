@@ -174,6 +174,9 @@ pub enum NativeKind {
     Named(Rc<str>),
     // A constructor of a declared type, with its logic if it has any.
     Constructor { tag: Rc<str>, family: Option<Rc<Family>>, logic: Option<V> },
+    // A function under a function type's contract (f : Int -> Int): its
+    // argument made a from, its result a to.
+    Contract { target: V, from: V, to: V },
 }
 
 #[derive(Clone)]

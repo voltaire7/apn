@@ -253,6 +253,12 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             }
             out
         }
+        Value::Type(t) if &*t.name == "->" && t.family.is_none() && t.arguments.len() == 2 => {
+            let (from, to) = (t.arguments[0].clone(), t.arguments[1].clone());
+            let fun = matches!(&*e.force(&from)?, Value::Type(u) if &*u.name == "->");
+            let left = render_in(e, &from, false, ancestors)?;
+            format!("{} -> {}", if fun { format!("({})", left) } else { left }, render_in(e, &to, false, ancestors)?)
+        }
         Value::Type(t) => {
             let mut out = if &*t.name == "$any" || &*t.name == "_" { "_".to_string() } else { t.name.to_string() };
             for a in t.arguments.clone() {
@@ -342,6 +348,11 @@ fn function_text(e: &mut Engine, v: &V) -> Result<String> {
             name + &args
         }
         Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _) => tag.to_string() + &args,
+        Value::Native(Native { kind: NativeKind::Contract { target, from, to }, .. }, _) => {
+            let (target, from, to) = (target.clone(), from.clone(), to.clone());
+            let t = Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, to], family: None, choices: vec![], refine: None, counts: None })));
+            format!("(({}) ({}))", render(e, &t, false)?, render(e, &target, false)?)
+        }
         Value::Clauses(f, _) => f.clauses.iter().map(|c| if args.is_empty() { clause_source(c) } else { format!("({}){}", clause_source(c), args) }).collect::<Vec<_>>().join("\n"),
         _ => "<function>".into(),
     })
