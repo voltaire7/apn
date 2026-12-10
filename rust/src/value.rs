@@ -10,11 +10,81 @@ use std::rc::Rc;
 
 pub type V = Rc<Value>;
 
+// A fast hash for names (FxHash): scopes are looked up on every name read.
+#[derive(Default, Clone, Copy)]
+pub struct FxHasher(u64);
+impl std::hash::Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut b = [0u8; 8];
+            b[..chunk.len()].copy_from_slice(chunk);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(b)).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        }
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+pub type FastMap<K, T> = HashMap<K, T, std::hash::BuildHasherDefault<FxHasher>>;
+
+// A scope's names in the order first bound; a large scope is also indexed.
+#[derive(Default)]
+pub struct Vars {
+    entries: Vec<(Rc<str>, V)>,
+    index: Option<FastMap<Rc<str>, usize>>,
+}
+impl Vars {
+    pub fn get(&self, name: &str) -> Option<&V> {
+        match &self.index {
+            Some(index) => index.get(name).map(|&i| &self.entries[i].1),
+            None => self.entries.iter().find(|(k, _)| &**k == name).map(|(_, v)| v),
+        }
+    }
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+    // Sets a name: whether it is new here.
+    pub fn insert(&mut self, key: Rc<str>, v: V) -> bool {
+        let at = match &self.index {
+            Some(index) => index.get(&key).copied(),
+            None => self.entries.iter().position(|(k, _)| *k == key),
+        };
+        if let Some(i) = at {
+            self.entries[i].1 = v;
+            return false;
+        }
+        self.entries.push((key.clone(), v));
+        if let Some(index) = &mut self.index {
+            index.insert(key, self.entries.len() - 1);
+        } else if self.entries.len() > 8 {
+            self.index = Some(self.entries.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)).collect());
+        }
+        true
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&Rc<str>, &V)> {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &Rc<str>> {
+        self.entries.iter().map(|(k, _)| k)
+    }
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.iter().map(|(_, v)| v)
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.index = None;
+    }
+}
+
 pub struct Scope {
     pub parent: Option<Env>,
-    pub vars: RefCell<HashMap<Rc<str>, V>>,
-    // The names in the order they were first bound here.
-    pub order: RefCell<Vec<Rc<str>>>,
+    pub vars: RefCell<Vars>,
     // A version continues its parent's scope (a rebinding started it).
     pub version: bool,
     // A scope holding a function's parameters.
@@ -23,10 +93,10 @@ pub struct Scope {
 pub type Env = Rc<Scope>;
 
 pub fn scope(parent: Option<&Env>, version: bool) -> Env {
-    Rc::new(Scope { parent: parent.cloned(), vars: RefCell::new(HashMap::new()), order: RefCell::new(vec![]), version, parameters: false })
+    Rc::new(Scope { parent: parent.cloned(), vars: RefCell::new(Vars::default()), version, parameters: false })
 }
 pub fn parameters(parent: &Env) -> Env {
-    Rc::new(Scope { parent: Some(parent.clone()), vars: RefCell::new(HashMap::new()), order: RefCell::new(vec![]), version: false, parameters: true })
+    Rc::new(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: false, parameters: true })
 }
 
 impl Scope {
@@ -43,10 +113,11 @@ impl Scope {
         }
     }
     pub fn set(&self, name: &str, v: V) {
-        let key: Rc<str> = name.into();
-        if self.vars.borrow_mut().insert(key.clone(), v).is_none() {
-            self.order.borrow_mut().push(key);
-        }
+        self.vars.borrow_mut().insert(name.into(), v);
+    }
+    // The names bound here, in the order first bound.
+    pub fn order(&self) -> Vec<Rc<str>> {
+        self.vars.borrow().keys().cloned().collect()
     }
     // Whether name, seen from here, is a function's parameter.
     pub fn parameter_scope(self: &Env, name: &str) -> bool {

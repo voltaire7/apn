@@ -50,6 +50,14 @@ const TYPE_NAMES: &[&str] = &[
     "HashMap", "Mutable", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64", "UInt",
 ];
 
+// What a function is known by, across its partial applications.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum FnKey {
+    Clauses(usize),
+    Native(Rc<str>),
+    Constructor(Rc<str>),
+}
+
 pub enum Step {
     Val(V),
     Tail(E, Env),
@@ -74,7 +82,7 @@ pub struct Engine {
     // Clauses joined to a function by types declared elsewhere (map f (Some
     // x) = ... beside Option), by the function they join, oldest first, each
     // with the scope it was written in.
-    attachments: HashMap<String, Vec<(V, usize, Rc<str>)>>,
+    attachments: FastMap<FnKey, Vec<(V, usize, Rc<str>)>>,
 }
 
 fn err<T>(message: impl Into<String>) -> Result<T> {
@@ -97,7 +105,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: HashMap::new() };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default() };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let statements: Vec<TopLevel> = prelude.statements.into_iter().filter(|s| !matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name))).collect();
@@ -420,11 +428,11 @@ impl Engine {
         }
         matches!(&*v, Value::Clauses(..) | Value::Native(..)).then_some(v)
     }
-    fn function_key(f: &V) -> Option<String> {
+    fn function_key(f: &V) -> Option<FnKey> {
         match &**f {
-            Value::Clauses(cf, _) => Some(format!("c{:p}", Rc::as_ptr(cf))),
-            Value::Native(Native { kind: NativeKind::Named(n), .. }, _) => Some(format!("n{}", n)),
-            Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _) => Some(format!("k{}", tag)),
+            Value::Clauses(cf, _) => Some(FnKey::Clauses(Rc::as_ptr(cf) as usize)),
+            Value::Native(Native { kind: NativeKind::Named(n), .. }, _) => Some(FnKey::Native(n.clone())),
+            Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _) => Some(FnKey::Constructor(tag.clone())),
             _ => None,
         }
     }
@@ -661,7 +669,7 @@ impl Engine {
             if Rc::ptr_eq(&sc, here) {
                 break;
             }
-            for n in sc.order.borrow().iter() {
+            for n in sc.order().iter() {
                 if !names.iter().any(|(m, _)| m == n) {
                     names.push((n.clone(), scope_after.get(n).unwrap()));
                 }
@@ -704,7 +712,7 @@ impl Engine {
                         if Rc::ptr_eq(&scn, &env) {
                             break;
                         }
-                        for n in scn.order.borrow().iter() {
+                        for n in scn.order().iter() {
                             bindings.retain(|(m, _)| m != n);
                             bindings.push((n.clone(), sc.get(n).unwrap()));
                         }
@@ -737,7 +745,7 @@ impl Engine {
                     if Rc::ptr_eq(&sc, &before) {
                         break;
                     }
-                    for n in sc.order.borrow().iter() {
+                    for n in sc.order().iter() {
                         bindings.retain(|(m, _)| m != n);
                         bindings.push((n.clone(), here.get(n).unwrap()));
                     }
@@ -1328,8 +1336,9 @@ impl Engine {
     fn argument(&mut self, a: &E, env: &Env) -> Result<V> {
         Ok(match &**a {
             Expr::Int(_) | Expr::Float(_) | Expr::Numeric(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Char(_) => self.eval(a, env)?,
+            // (A name passes the value it names: an item it names stays the item.)
             Expr::Var(n) => match env.get(n) {
-                Some(v) => known(v, a, env),
+                Some(v) => v,
                 None => thunk(a, env),
             },
             _ => thunk(a, env),
@@ -1618,7 +1627,7 @@ impl Engine {
                 s = sc.parent.clone();
             }
             for sc in chain.iter().rev() {
-                for name in sc.order.borrow().iter() {
+                for name in sc.order().iter() {
                     if !order.contains(name) {
                         order.push(name.clone());
                     }
