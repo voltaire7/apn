@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 const DO_SOURCE: &str = include_str!("../../lib/std/do.apn");
-const STACK_LIMIT: usize = 100_000;
+const STACK_LIMIT: usize = 20_000;
 
 // The natives: name and arity. Those the prelude also defines (MODELED in
 // src/natives.ts) run as themselves; their definitions are what they mean.
@@ -30,7 +30,7 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.eq", 2), ("intrinsics.ne", 2), ("intrinsics.lt", 2), ("intrinsics.gt", 2), ("intrinsics.le", 2), ("intrinsics.ge", 2),
     ("intrinsics.cons", 2), ("intrinsics.add", 2), ("intrinsics.sub", 2), ("intrinsics.append", 2), ("intrinsics.mul", 2),
     ("intrinsics.div", 2), ("intrinsics.mod", 2), ("intrinsics.pow", 2), ("intrinsics.compose", 2),
-    ("sqrt", 1), ("abs", 1), ("floor", 1), ("ceiling", 1), ("round", 1), ("truncate", 1), ("quotient", 2), ("remainder", 2),
+    ("intrinsics.import", 1), ("sqrt", 1), ("abs", 1), ("floor", 1), ("ceiling", 1), ("round", 1), ("truncate", 1), ("quotient", 2), ("remainder", 2),
     ("modulo", 2), ("min", 2), ("max", 2), ("gcd", 2), ("lcm", 2), ("exact", 1), ("inexact", 1), ("isEven", 1), ("isOdd", 1),
 ];
 const MODELED: &[(&str, &str)] = &[
@@ -58,6 +58,17 @@ pub struct Engine {
     do_blocks: HashMap<*const Expr, E>,
     // Steps left before a run stops (the corpus runner's bound), if any.
     pub budget: Option<u64>,
+    // The prelude's names, the scope a module runs in (never its importer's).
+    prelude: Env,
+    // Modules imported so far, by file or folder, and those being imported.
+    modules: HashMap<String, V>,
+    importing: HashSet<String>,
+    // The folder of the file running (imports and loads resolve from it).
+    pub source_dir: std::path::PathBuf,
+    // Clauses joined to a function by types declared elsewhere (map f (Some
+    // x) = ... beside Option), by the function they join, oldest first, each
+    // with the scope it was written in.
+    attachments: HashMap<String, Vec<(V, usize, Rc<str>)>>,
 }
 
 fn err<T>(message: impl Into<String>) -> Result<T> {
@@ -80,11 +91,13 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: HashMap::new() };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let statements: Vec<TopLevel> = prelude.statements.into_iter().filter(|s| !matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name))).collect();
-        engine.run_statements(&statements, &prelude.fixities)?;
+        let mut env = engine.program.clone();
+        engine.run_in(&statements, &prelude.fixities, &mut env)?;
+        engine.program = env;
         for (name, native) in MODELED {
             if name != native {
                 let field = native.strip_prefix("intrinsics.").unwrap();
@@ -93,7 +106,9 @@ impl Engine {
             }
         }
         let do_program = parser::parse(DO_SOURCE)?;
-        engine.run_statements(&do_program.statements, &do_program.fixities)?;
+        let mut env = engine.program.clone();
+        engine.run_in(&do_program.statements, &do_program.fixities, &mut env)?;
+        engine.program = env;
         // The program's scope: the prelude's names, each of its own (a
         // program's clauses for one extend it).
         let program = scope(Some(&globals), false);
@@ -110,10 +125,13 @@ impl Engine {
             }
             s = sc.parent.clone();
         }
+        let prelude_names = scope(Some(&globals), false);
         for (k, v) in names {
-            program.set(&k, v);
+            program.set(&k, v.clone());
+            prelude_names.set(&k, v);
         }
         engine.program = program;
+        engine.prelude = prelude_names;
         engine.stdout.clear();
         Ok(engine)
     }
@@ -131,15 +149,17 @@ impl Engine {
     // A program run in this engine's scope: its value, its last statement's.
     pub fn run(&mut self, source: &str) -> Result<V> {
         let program = parser::parse(source)?;
-        let saved = self.program.clone();
-        let r = self.run_statements(&program.statements, &program.fixities);
-        if r.is_err() {
-            self.program = saved;
+        let mut env = self.program.clone();
+        let r = self.run_in(&program.statements, &program.fixities, &mut env);
+        if r.is_ok() {
+            self.program = env;
         }
         r
     }
 
-    fn run_statements(&mut self, statements: &[TopLevel], fixities: &Fixities) -> Result<V> {
+    // Statements run in a scope (env, its newest version after them): the
+    // value is the last statement's (a definition's, the value it binds).
+    fn run_in(&mut self, statements: &[TopLevel], fixities: &Fixities, env: &mut Env) -> Result<V> {
         for (k, f) in fixities {
             self.fixities.insert(k.clone(), *f);
         }
@@ -147,35 +167,104 @@ impl Engine {
         for s in statements {
             match s {
                 TopLevel::Type(def) => {
-                    let env = self.program.clone();
-                    if let Some(v) = self.declare(def, &env)? {
+                    let here = env.clone();
+                    if let Some(v) = self.declare(def, &here)? {
                         last = v;
                     }
                 }
-                TopLevel::Def { name, clauses } => {
-                    let mut env = self.program.clone();
-                    last = self.eval_def(name, clauses, &mut env)?;
-                    self.program = env;
-                }
-                TopLevel::PatDef { pattern, value, eager, .. } => {
-                    let mut env = self.program.clone();
-                    last = self.pattern_binding(pattern, value, *eager, &mut env, true)?;
-                    self.program = env;
-                }
+                TopLevel::Def { name, clauses } => last = self.eval_def(name, clauses, env)?,
+                TopLevel::PatDef { pattern, value, eager, .. } => last = self.pattern_binding(pattern, value, *eager, env, true)?,
                 TopLevel::Expr(e) => {
                     if let Some(opened) = is_use(e) {
-                        let mut env = self.program.clone();
-                        self.open(opened, &mut env)?;
-                        self.program = env;
+                        self.open(opened, env)?;
                         continue;
                     }
-                    let env = self.program.clone();
-                    let v = self.eval(e, &env)?;
+                    let here = env.clone();
+                    let v = self.eval(e, &here)?;
                     last = self.run_stmt(v)?;
                 }
             }
         }
         Ok(last)
+    }
+
+    // ---- modules
+
+    fn library() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../lib")
+    }
+
+    // The module a path names from a folder: a file (name.apn), else a
+    // folder's entries; the standard library's are std/name.
+    fn resolve(&self, spec: &str) -> Option<(String, Option<std::path::PathBuf>, Vec<(String, String)>)> {
+        let (base, name, std) = if spec == "std" {
+            (Engine::library().join("std"), String::new(), true)
+        } else if let Some(rest) = spec.strip_prefix("std/") {
+            (Engine::library().join("std"), rest.to_string(), true)
+        } else {
+            (self.source_dir.clone(), spec.to_string(), self.source_dir.starts_with(Engine::library()))
+        };
+        let file = base.join(format!("{}.apn", name));
+        if !name.is_empty() && file.is_file() {
+            let key = std::fs::canonicalize(&file).ok()?.display().to_string();
+            return Some((key, Some(file), vec![]));
+        }
+        let folder = if name.is_empty() { base.clone() } else { base.join(&name) };
+        let mut listed: Vec<String> = std::fs::read_dir(&folder).ok()?.filter_map(|e| {
+            let e = e.ok()?;
+            let n = e.file_name().into_string().ok()?;
+            if e.path().is_dir() { Some(n) } else { n.strip_suffix(".apn").map(str::to_string) }
+        }).collect();
+        listed.sort();
+        listed.dedup();
+        if listed.is_empty() {
+            return None;
+        }
+        let key = std::fs::canonicalize(&folder).ok()?.display().to_string() + "/";
+        let prefix = if std { if spec == "std" { "std/".to_string() } else { format!("{}/", spec) } } else { format!("{}/", spec) };
+        Some((key, None, listed.into_iter().map(|n| (n.clone(), format!("{}{}", prefix, n))).collect()))
+    }
+
+    fn import_module(&mut self, spec: &str) -> Result<V> {
+        let Some((key, file, entries)) = self.resolve(spec) else {
+            return Err(runtime(format!("unknown module '{}'", spec)).hint(match spec.strip_prefix("std/") {
+                Some(rest) => format!("the standard library has no module '{}'", rest),
+                None => format!("no {}.apn or {}/ here or in a parent folder of the program", spec, spec),
+            }));
+        };
+        if let Some(v) = self.modules.get(&key) {
+            return Ok(v.clone());
+        }
+        if self.importing.contains(&key) {
+            return err(format!("cyclic import '{}'", spec));
+        }
+        self.importing.insert(key.clone());
+        let value = match file {
+            Some(path) => self.run_module_file(&path),
+            None => {
+                let fields = entries.into_iter().map(|(name, spec)| {
+                    let v = deferred(move |e| e.import_module(&spec));
+                    (Rc::<str>::from(name.as_str()), v)
+                }).collect();
+                Ok(Rc::new(Value::Record(fields)))
+            }
+        };
+        self.importing.remove(&key);
+        let value = value?;
+        self.modules.insert(key, value.clone());
+        Ok(value)
+    }
+
+    // A module file runs against the prelude only: its value is its last
+    // statement's.
+    fn run_module_file(&mut self, path: &std::path::Path) -> Result<V> {
+        let source = std::fs::read_to_string(path).map_err(|_| runtime(format!("load: cannot read '{}'", path.display())))?;
+        let program = parser::parse(&source)?;
+        let mut env = scope(Some(&self.prelude), false);
+        let saved = std::mem::replace(&mut self.source_dir, path.parent().map(|p| p.to_path_buf()).unwrap_or_default());
+        let r = self.run_in(&program.statements, &program.fixities, &mut env);
+        self.source_dir = saved;
+        r
     }
 
     // A statement's value: an action runs (its result the value).
@@ -241,6 +330,9 @@ impl Engine {
         if clauses.iter().any(|c| c.params.len() != arity) {
             return err(format!("every clause of {} takes {} parameters", name, arity));
         }
+        if let Some(joined) = self.travelling(name, clauses, env)? {
+            return Ok(joined);
+        }
         let previous = env.get(name);
         if arity >= 1 {
             let own = previous.as_ref().filter(|p| Engine::scope_binding(env, name).is_some_and(|b| Rc::ptr_eq(&b, p)));
@@ -296,6 +388,146 @@ impl Engine {
         Ok(held)
     }
 
+    // The function a binding is, through aliases ((+) = intrinsics.add) and
+    // the meanings clauses overload; None for any other value (a thunk not
+    // computed yet is not run, but one reading a field: intrinsics.bind).
+    fn function_root(&mut self, v: &V) -> Option<V> {
+        let mut v = v.clone();
+        for _ in 0..64 {
+            let next = match &*v {
+                Value::Thunk(cell) => {
+                    let ready = match &*cell.borrow() {
+                        Thunk::Done(x) => Some(Some(x.clone())),
+                        Thunk::Pending(e, _) if matches!(&**e, Expr::RecordAccess { .. }) => Some(None),
+                        _ => None,
+                    };
+                    match ready {
+                        Some(Some(x)) => x,
+                        Some(None) => self.force(&v).ok()?,
+                        None => return None,
+                    }
+                }
+                Value::Clauses(f, _) if f.fallback.is_some() => f.fallback.clone().unwrap(),
+                _ => break,
+            };
+            v = next;
+        }
+        matches!(&*v, Value::Clauses(..) | Value::Native(..)).then_some(v)
+    }
+    fn function_key(f: &V) -> Option<String> {
+        match &**f {
+            Value::Clauses(cf, _) => Some(format!("c{:p}", Rc::as_ptr(cf))),
+            Value::Native(Native { kind: NativeKind::Named(n), .. }, _) => Some(format!("n{}", n)),
+            Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _) => Some(format!("k{}", tag)),
+            _ => None,
+        }
+    }
+    // Whether a pattern names a type: a list's, or one declared with constructors.
+    fn names_type(&mut self, p: &Pattern, env: &Env) -> bool {
+        match p {
+            Pattern::List(_) | Pattern::Cons { op: None, .. } => true,
+            Pattern::Constr { tag, args, .. } => {
+                if &**tag == "List" {
+                    return true;
+                }
+                let declared = match env.get(tag) {
+                    Some(b) => match &*b {
+                        Value::Native(Native { kind: NativeKind::Constructor { family: Some(_), .. }, .. }, _) => true,
+                        Value::Variant { family: Some(_), .. } => true,
+                        Value::Type(t) => t.family.is_some(),
+                        _ => false,
+                    },
+                    None => false,
+                };
+                declared || args.iter().any(|q| self.names_type(q, env))
+            }
+            Pattern::As { left, right } => self.names_type(left, env) || self.names_type(right, env),
+            Pattern::Schema { value, .. } | Pattern::TypeBind { value, .. } => self.names_type(value, env),
+            _ => false,
+        }
+    }
+    // Clauses for a function visible here, for types: they join it wherever
+    // it is called (see attachments), and the name keeps its meaning here.
+    fn travelling(&mut self, name: &Rc<str>, clauses: &[Clause], env: &mut Env) -> Result<Option<V>> {
+        let arity = clauses[0].params.len();
+        if arity == 0 {
+            return Ok(None);
+        }
+        let here = env.clone();
+        if !clauses.iter().any(|c| c.params.iter().any(|p| self.names_type(p, &here))) {
+            return Ok(None);
+        }
+        let Some(previous) = env.get(name) else { return Ok(None) };
+        let Some(root) = self.function_root(&previous) else { return Ok(None) };
+        if self.known_arity(&root) != Some(arity) {
+            return Ok(None);
+        }
+        let key = Engine::function_key(&root).unwrap();
+        let written = Rc::as_ptr(&env.root()) as usize;
+        let joined = self.attachments.entry(key).or_default();
+        let mut all: Vec<Clause> = vec![];
+        if let Some((last, at, n)) = joined.last() {
+            if *at == written && n == name {
+                if let Value::Clauses(cf, _) = &**last {
+                    all.extend(cf.clauses.iter().cloned());
+                }
+                joined.pop();
+            }
+        }
+        all.extend(clauses.iter().cloned());
+        let child = scope(Some(env), false);
+        let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: all, arity, env: child, fallback: None }), vec![]));
+        joined.push((f.clone(), written, name.clone()));
+        if Engine::scope_binding(env, name).is_none() {
+            self.bind_names(env, vec![(name.clone(), previous)]);
+        }
+        Ok(Some(f))
+    }
+    // The newest joined clauses that take these arguments, applied.
+    fn joined_call(&mut self, f: &V, args: &[V]) -> Result<Option<Step>> {
+        if self.attachments.is_empty() {
+            return Ok(None);
+        }
+        let Some(key) = Engine::function_key(f) else { return Ok(None) };
+        let Some(joined) = self.attachments.get(&key) else { return Ok(None) };
+        for (g, _, _) in joined.clone().iter().rev() {
+            if let Value::Clauses(cf, _) = &**g {
+                if let Some(step) = self.try_clauses(cf, args)? {
+                    return Ok(Some(step));
+                }
+            }
+        }
+        Ok(None)
+    }
+    // The first clause that takes these arguments, its body to run.
+    fn try_clauses(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Step>> {
+        for c in &cf.clauses {
+            let mut binds = vec![];
+            let mut fits = true;
+            for (p, a) in c.params.iter().zip(args) {
+                if !self.matches(p, a, &cf.env, &mut binds)? {
+                    fits = false;
+                    break;
+                }
+            }
+            if !fits {
+                continue;
+            }
+            let child = parameters(&cf.env);
+            for (n, v) in binds {
+                child.set(&n, v);
+            }
+            if let Some(g) = &c.guard {
+                let t = self.eval(g, &child)?;
+                if !self.truthy(&t)? {
+                    continue;
+                }
+            }
+            return Ok(Some(Step::Tail(c.body.clone(), child)));
+        }
+        Ok(None)
+    }
+
     fn known_arity(&self, v: &V) -> Option<usize> {
         match &**v {
             Value::Native(n, applied) => Some(n.arity - applied.len()),
@@ -327,8 +559,14 @@ impl Engine {
         let here = env.clone();
         let v = self.eval(opened, &here)?;
         let v = self.force(&v)?;
-        let Value::Record(fields) = &*v else { return err("[..] opens a record") };
-        let binds = fields.clone();
+        // (A list of records opens each: [..] = std.[option,text].)
+        let records = if self.is_list(&v)? { self.elements(&v)? } else { vec![v] };
+        let mut binds = vec![];
+        for r in records {
+            let r = self.force(&r)?;
+            let Value::Record(fields) = &*r else { return err("[..] opens a record") };
+            binds.extend(fields.iter().cloned());
+        }
         self.bind_names(env, binds);
         Ok(())
     }
@@ -390,6 +628,9 @@ impl Engine {
         let mut v = v.clone();
         loop {
             let Value::Thunk(cell) = &*v else { return Ok(v) };
+            if self.depth > STACK_LIMIT {
+                return err("call stack overflow");
+            }
             let state = std::mem::replace(&mut *cell.borrow_mut(), Thunk::Busy);
             let computed = match state {
                 Thunk::Done(x) => {
@@ -408,7 +649,7 @@ impl Engine {
                         return Err(error);
                     }
                 },
-                Thunk::Deferred(f) => match f(self).and_then(|x| self.force(&x)) {
+                Thunk::Deferred(f) => match { self.depth += 1; let r = f(self).and_then(|x| self.force(&x)); self.depth -= 1; r } {
                     Ok(x) => x,
                     Err(error) => {
                         // (A failed deferred value fails again where it is read.)
@@ -660,30 +901,58 @@ impl Engine {
         Ok(())
     }
 
-    // A record written as its items: each field in scope for those after it.
-    fn record_block(&mut self, fields: &[(Rc<str>, E)], _items: Option<&[E]>, env: &Env) -> Result<V> {
-        let mut out: Vec<(Rc<str>, V)> = vec![];
-        let mut here = scope(Some(env), false);
-        for (k, x) in fields {
-            if &**k == "_" {
-                let spread = self.eval(x, &here)?;
-                let spread = self.force(&spread)?;
-                let Value::Record(fs) = &*spread else { return err("[..] opens a record") };
-                for (name, v) in fs {
-                    out.retain(|(n, _)| n != name);
-                    out.push((name.clone(), v.clone()));
-                    here = scope(Some(&here), false);
-                    here.set(name, v.clone());
+    // A written record is a block of its items, its fields the names they
+    // bind, each where first bound and its newest value.
+    fn record_block(&mut self, fields: &[(Rc<str>, E)], items: Option<&[E]>, env: &Env) -> Result<V> {
+        let Some(items) = items else {
+            // (Fields an expansion made: each in scope for those after it.)
+            let mut out: Vec<(Rc<str>, V)> = vec![];
+            let mut here = scope(Some(env), false);
+            for (k, x) in fields {
+                if &**k == "_" {
+                    let spread = self.eval(x, &here)?;
+                    let spread = self.force(&spread)?;
+                    let Value::Record(fs) = &*spread else { return err("[..] opens a record") };
+                    for (name, v) in fs {
+                        out.retain(|(n, _)| n != name);
+                        out.push((name.clone(), v.clone()));
+                        here = scope(Some(&here), false);
+                        here.set(name, v.clone());
+                    }
+                    continue;
                 }
-                continue;
+                let v = if literal(x) { self.eval(x, &here)? } else { thunk(x, &here) };
+                out.retain(|(n, _)| n != k);
+                out.push((k.clone(), v.clone()));
+                here = scope(Some(&here), false);
+                here.set(k, v);
             }
-            let v = if literal(x) { self.eval(x, &here)? } else { thunk(x, &here) };
-            out.retain(|(n, _)| n != k);
-            out.push((k.clone(), v.clone()));
-            here = scope(Some(&here), false);
-            here.set(k, v);
+            return Ok(Rc::new(Value::Record(out)));
+        };
+        let outer = env.clone();
+        let mut here = scope(Some(env), false);
+        let mut order: Vec<Rc<str>> = vec![];
+        for item in items {
+            self.run_statement(item, &mut here)?;
+            let mut chain = vec![];
+            let mut s = Some(here.clone());
+            while let Some(sc) = s {
+                if Rc::ptr_eq(&sc, &outer) {
+                    break;
+                }
+                chain.push(sc.clone());
+                s = sc.parent.clone();
+            }
+            for sc in chain.iter().rev() {
+                for name in sc.order.borrow().iter() {
+                    if !order.contains(name) {
+                        order.push(name.clone());
+                    }
+                }
+            }
         }
-        Ok(Rc::new(Value::Record(out)))
+        let fields = order.into_iter().filter_map(|n| here.get(&n).map(|v| (n, v))).collect();
+        Ok(Rc::new(Value::Record(fields)))
     }
 
     // do-block expansion: { s1; e; rest } is { s1; e >>= _ -> { rest } }.
@@ -768,29 +1037,11 @@ impl Engine {
                 if args.len() < cf.arity {
                     return Ok(Step::Val(Rc::new(Value::Clauses(cf.clone(), args))));
                 }
-                for c in &cf.clauses {
-                    let mut binds = vec![];
-                    let mut fits = true;
-                    for (p, a) in c.params.iter().zip(&args) {
-                        if !self.matches(p, a, &cf.env, &mut binds)? {
-                            fits = false;
-                            break;
-                        }
-                    }
-                    if !fits {
-                        continue;
-                    }
-                    let child = parameters(&cf.env);
-                    for (n, v) in binds {
-                        child.set(&n, v);
-                    }
-                    if let Some(g) = &c.guard {
-                        let t = self.eval(g, &child)?;
-                        if !self.truthy(&t)? {
-                            continue;
-                        }
-                    }
-                    return Ok(Step::Tail(c.body.clone(), child));
+                if let Some(step) = self.joined_call(&f, &args)? {
+                    return Ok(step);
+                }
+                if let Some(step) = self.try_clauses(cf, &args)? {
+                    return Ok(step);
                 }
                 if let Some(fallback) = &cf.fallback {
                     let mut g = fallback.clone();
@@ -806,6 +1057,9 @@ impl Engine {
                 args.push(arg);
                 if args.len() < n.arity {
                     return Ok(Step::Val(Rc::new(Value::Native(n.clone(), args))));
+                }
+                if let Some(step) = self.joined_call(&f, &args)? {
+                    return Ok(step);
                 }
                 match &n.kind {
                     NativeKind::Named(name) => self.call_native(name, args),
@@ -1354,7 +1608,8 @@ impl Engine {
             "intrinsics.cons" => cons(args[0].clone(), args[1].clone()),
             "intrinsics.append" => {
                 let x = self.force(&args[0])?;
-                let y = self.force(&args[1])?;
+                // (The right side waits: xs ++ rest may be an endless list.)
+                let y = if matches!(&*x, Value::Str(..) | Value::Record(_)) { self.force(&args[1])? } else { args[1].clone() };
                 if let (Value::Str(..), Value::Str(..)) = (&*x, &*y) {
                     let s = self.text_of(&x)? + &self.text_of(&y)?;
                     return Ok(Step::Val(string(&s)));
@@ -1432,6 +1687,10 @@ impl Engine {
                     fields.push((Rc::<str>::from(key.as_str()), items[1].clone()));
                 }
                 Rc::new(Value::Record(fields))
+            }
+            "intrinsics.import" => {
+                let spec = self.text_of(&a)?;
+                return Ok(self.action(move |e| Ok(IoStep::Done(e.import_module(&spec)?))));
             }
             "intrinsics.successor" => {
                 let n = self.number(&a)?;

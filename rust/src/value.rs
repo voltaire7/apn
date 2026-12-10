@@ -13,6 +13,8 @@ pub type V = Rc<Value>;
 pub struct Scope {
     pub parent: Option<Env>,
     pub vars: RefCell<HashMap<Rc<str>, V>>,
+    // The names in the order they were first bound here.
+    pub order: RefCell<Vec<Rc<str>>>,
     // A version continues its parent's scope (a rebinding started it).
     pub version: bool,
     // A scope holding a function's parameters.
@@ -21,10 +23,10 @@ pub struct Scope {
 pub type Env = Rc<Scope>;
 
 pub fn scope(parent: Option<&Env>, version: bool) -> Env {
-    Rc::new(Scope { parent: parent.cloned(), vars: RefCell::new(HashMap::new()), version, parameters: false })
+    Rc::new(Scope { parent: parent.cloned(), vars: RefCell::new(HashMap::new()), order: RefCell::new(vec![]), version, parameters: false })
 }
 pub fn parameters(parent: &Env) -> Env {
-    Rc::new(Scope { parent: Some(parent.clone()), vars: RefCell::new(HashMap::new()), version: false, parameters: true })
+    Rc::new(Scope { parent: Some(parent.clone()), vars: RefCell::new(HashMap::new()), order: RefCell::new(vec![]), version: false, parameters: true })
 }
 
 impl Scope {
@@ -41,7 +43,10 @@ impl Scope {
         }
     }
     pub fn set(&self, name: &str, v: V) {
-        self.vars.borrow_mut().insert(name.into(), v);
+        let key: Rc<str> = name.into();
+        if self.vars.borrow_mut().insert(key.clone(), v).is_none() {
+            self.order.borrow_mut().push(key);
+        }
     }
     // The scope a version continues: the first that is no version.
     pub fn root(self: &Env) -> Env {

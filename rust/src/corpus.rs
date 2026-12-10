@@ -86,6 +86,8 @@ fn write_passing(path: &Path, passing: &BTreeMap<String, BTreeSet<usize>>) {
 // Returns whether every listed session still passes.
 pub fn run(args: &[String]) -> bool {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // (Programs run from the repository's root, as the tests do.)
+    let _ = std::env::set_current_dir(root.join(".."));
     let corpus = root.join("../tests/corpus");
     let list = root.join("corpus-passing.txt");
     let update = args.iter().any(|a| a == "--update");
