@@ -2211,6 +2211,32 @@ impl Engine {
         }
         Ok(out)
     }
+    // A value's text, when it is text or a list of Chars no longer than a
+    // bound (one longer, or endless, stays a list).
+    fn short_text(&mut self, v: &V) -> Result<Option<String>> {
+        let v = self.force(v)?;
+        if let Value::Str(s, at) = &*v {
+            return Ok(Some(s[*at..].to_string()));
+        }
+        let mut out = String::new();
+        let mut cur = v.clone();
+        for _ in 0..100_000 {
+            let c = self.force(&cur)?;
+            match &*c {
+                Value::Nil => return Ok(Some(out)),
+                Value::Cons(h, t) => match &*self.force(h)? {
+                    Value::Char(ch) => {
+                        out.push(*ch);
+                        cur = t.clone();
+                    }
+                    _ => return Ok(None),
+                },
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
     pub fn text_of(&mut self, v: &V) -> Result<String> {
         let v = self.force(v)?;
         if let Value::Str(s, at) = &*v {
@@ -2561,7 +2587,11 @@ impl Engine {
             },
             "Number" | "Complex" => matches!(&*x, Value::Num(_, _)).then_some(x.clone()),
             "Rational" => matches!(&*x, Value::Num(n, _) if numbers::exact(n) && !matches!(n, Numeric::Complex(..))).then_some(x.clone()),
-            "String" => (matches!(&*x, Value::Str(..)) || (self.is_list(&x)? && self.text_of(&x).is_ok())).then_some(x.clone()),
+            "String" => match &*x {
+                Value::Str(..) => Some(x.clone()),
+                _ if self.is_list(&x)? => self.text_of(&x).ok().map(|t| string(&t)),
+                _ => None,
+            },
             "Char" => matches!(&*x, Value::Char(_)).then_some(x.clone()),
             "Bool" => matches!(&*x, Value::Bool(_)).then_some(x.clone()),
             "Record" => matches!(&*x, Value::Record(_)).then_some(x.clone()),
@@ -3109,9 +3139,13 @@ impl Engine {
                 let x = self.force(&args[0])?;
                 // (The right side waits: xs ++ rest may be an endless list.)
                 let y = if matches!(&*x, Value::Str(..) | Value::Record(_)) { self.force(&args[1])? } else { args[1].clone() };
-                if let (Value::Str(..), Value::Str(..)) = (&*x, &*y) {
-                    let s = self.text_of(&x)? + &self.text_of(&y)?;
-                    return Ok(Step::Val(string(&s)));
+                // (Text joins as text: "ab" ++ ['c'] is "abc", a list of Chars
+                // read so far being text too.)
+                if let Value::Str(..) = &*x {
+                    if let Some(right) = self.short_text(&y)? {
+                        let s = self.text_of(&x)? + &right;
+                        return Ok(Step::Val(string(&s)));
+                    }
                 }
                 if let (Value::Record(f), Value::Record(g)) = (&*x, &*y) {
                     let mut out = f.clone();
