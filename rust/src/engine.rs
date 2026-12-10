@@ -9,7 +9,6 @@ use crate::numbers::{self, Numeric};
 use crate::parser::{self, Fixities, Fixity};
 use crate::show;
 use crate::value::*;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -1529,6 +1528,29 @@ impl Engine {
                 return err(format!("no handler for {}", tag));
             }
         }
+        let listy = matches!(&**v, Value::Nil | Value::Cons(..) | Value::Str(..));
+        if listy {
+            if let Value::Str(..) = &*k {
+                let key = self.text_of(&k)?;
+                return self.association(v, &key);
+            }
+            if matches!(&*k, Value::Nil | Value::Cons(..)) {
+                return Ok(select_list(v.clone(), k.clone()));
+            }
+        }
+        if let (Value::Record(fields), Value::Num(Numeric::Int(i))) = (&**v, &*k) {
+            let n = fields.len() as i64;
+            let at = i.to_i64().map(|i| if i < 0 { i + n } else { i }).filter(|i| *i >= 0 && *i < n);
+            return match at {
+                Some(i) => Ok(list_of(vec![string(&fields[i as usize].0), fields[i as usize].1.clone()])),
+                None => err(format!("index {} out of range (len {})", i, n)),
+            };
+        }
+        match (&**v, &*k) {
+            (Value::Num(_), _) => return Err(runtime("cannot apply a number").hint("use a type constructor such as `Int`, or replace a default inside a template")),
+            (Value::Char(_), _) => return Err(runtime("cannot apply a char").hint("use a type constructor or replace a default inside a template")),
+            _ => {}
+        }
         match (&**v, &*k) {
             (Value::Record(fields), Value::Str(..)) => {
                 let key = self.text_of(&k)?;
@@ -1558,6 +1580,24 @@ impl Engine {
             }
             _ => err(format!("cannot call a non-function ({})", show::kind_name(v))),
         }
+    }
+
+    // The value an association list pairs with a key (the last pair's).
+    fn association(&mut self, entries: &V, key: &str) -> Result<V> {
+        let mut found = None;
+        for entry in self.elements(entries)? {
+            let pair = self.force(&entry)?;
+            let items = if self.is_list(&pair)? { self.elements(&pair)? } else { vec![] };
+            if items.len() != 2 {
+                return Err(runtime(format!("a list has no field {}: association lookup expects [string,value] pairs", crate::json::quote(key)))
+                    .hint("a list's items are its positions (xs 0); apply each function to its value with zipWith ($) fs xs"));
+            }
+            let candidate = self.text_of(&items[0]).map_err(|_| runtime("association lookup expects string keys"))?;
+            if candidate == key {
+                found = Some(items[1].clone());
+            }
+        }
+        found.ok_or_else(|| runtime(format!("association list has no key {}", crate::json::quote(key))))
     }
 
     // ---- lists and text
@@ -1976,6 +2016,145 @@ impl Engine {
         }
     }
 
+    // ---- operators over collections
+
+    fn callable(v: &Value) -> bool {
+        matches!(v, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..))
+    }
+
+    // An arithmetic operator: on numbers, item by item on lists and records
+    // (a number broadcast over one), and f * xs (xs * f) applies f to each.
+    fn operate(&mut self, op: &str, a: &V, b: &V) -> Result<V> {
+        let (l, r) = (self.force(a)?, self.force(b)?);
+        if op == "*" {
+            if Engine::callable(&r) {
+                return self.iterate_over(&l, &r);
+            }
+            if Engine::callable(&l) {
+                return self.iterate_over(&r, &l);
+            }
+            for t in [&l, &r] {
+                if let Value::Type(_) = &**t {
+                    let name = show::render(self, t, false)?;
+                    return Err(runtime(format!("{} is a type, not a function", name)).hint(format!("ascribe a value: (x : {})", name)));
+                }
+            }
+        }
+        self.array_arithmetic(op, &l, &r, true)
+    }
+
+    fn array_arithmetic(&mut self, op: &str, left: &V, right: &V, broadcast: bool) -> Result<V> {
+        let (l, r) = (self.force(left)?, self.force(right)?);
+        if let (Value::Num(x), Value::Num(y)) = (&*l, &*r) {
+            return Ok(num(if op == "^" { power(x, y)? } else { numbers::arithmetic(op, x, y)? }));
+        }
+        let listy = |v: &Value| matches!(v, Value::Nil | Value::Cons(..));
+        if listy(&l) && listy(&r) {
+            let op = op.to_string();
+            return Ok(deferred(move |e| {
+                match (e.cell(&l)?, e.cell(&r)?) {
+                    (None, None) => Ok(nil()),
+                    (Some((h, t)), Some((g, u))) => {
+                        let (o1, o2) = (op.clone(), op.clone());
+                        Ok(cons(deferred(move |e| e.array_arithmetic(&o1, &h, &g, false)), deferred(move |e| e.array_arithmetic(&o2, &t, &u, false))))
+                    }
+                    _ => err("array shape mismatch: list lengths differ"),
+                }
+            }));
+        }
+        if let (Value::Record(f), Value::Record(g)) = (&*l, &*r) {
+            if f.len() != g.len() || f.iter().any(|(k, _)| !g.iter().any(|(j, _)| j == k)) {
+                return err("array shape mismatch: record keys differ");
+            }
+            let mut out = vec![];
+            for (k, x) in f {
+                let y = g.iter().find(|(j, _)| j == k).unwrap().1.clone();
+                let (x, o) = (x.clone(), op.to_string());
+                out.push((k.clone(), deferred(move |e| e.array_arithmetic(&o, &x, &y, false))));
+            }
+            return Ok(Rc::new(Value::Record(out)));
+        }
+        let numeric = |v: &Value| matches!(v, Value::Num(_));
+        if broadcast && (numeric(&l) || numeric(&r)) {
+            let scalar_left = numeric(&l);
+            let (scalar, collection) = if scalar_left { (l.clone(), r.clone()) } else { (r.clone(), l.clone()) };
+            if listy(&collection) {
+                return Ok(broadcast_list(op.to_string(), scalar, collection, scalar_left));
+            }
+            if let Value::Record(fields) = &*collection {
+                let mut out = vec![];
+                for (k, x) in fields {
+                    let (x, sc, o) = (x.clone(), scalar.clone(), op.to_string());
+                    out.push((k.clone(), deferred(move |e| if scalar_left { e.array_arithmetic(&o, &sc, &x, true) } else { e.array_arithmetic(&o, &x, &sc, true) })));
+                }
+                return Ok(Rc::new(Value::Record(out)));
+            }
+        }
+        if listy(&l) || listy(&r) || matches!(&*l, Value::Record(_)) || matches!(&*r, Value::Record(_)) {
+            return err(format!("array arithmetic '{}' expects numeric leaves and matching shapes (got {} and {})", op, show::kind_name(&l), show::kind_name(&r)));
+        }
+        err(format!("cannot apply '{}' to {} and {}", op, show::kind_name(&l), show::kind_name(&r)))
+    }
+
+    // f applied to each item of a list (a string's characters), each field of
+    // a record ([key, value]), or each count below an integer.
+    fn iterate_over(&mut self, seq: &V, f: &V) -> Result<V> {
+        let seq = self.force(seq)?;
+        let mut out = vec![];
+        match &*seq {
+            Value::Nil | Value::Cons(..) | Value::Str(..) => {
+                let mut cur = seq.clone();
+                while let Some((h, t)) = self.cell(&cur)? {
+                    let r = self.apply_value(f, h)?;
+                    let r = self.force(&r)?;
+                    if out.is_empty() && matches!(&*r, Value::Io(_)) {
+                        // Iterating an action streams: each element's action as it is reached.
+                        let (list, f) = (seq.clone(), f.clone());
+                        return Ok(Rc::new(Value::Io(Rc::new(move |e: &mut Engine| {
+                            let mut results = vec![];
+                            let mut cur = list.clone();
+                            while let Some((h, t)) = e.cell(&cur)? {
+                                let a = e.apply_value(&f, h)?;
+                                results.push(e.run_io(a)?);
+                                cur = t;
+                            }
+                            Ok(IoStep::Done(list_of(results)))
+                        }))));
+                    }
+                    out.push(r);
+                    cur = t;
+                }
+            }
+            Value::Record(fields) => {
+                for (k, x) in fields.clone() {
+                    let pair = list_of(vec![string(&k), x]);
+                    out.push(self.apply_value(f, pair)?);
+                }
+            }
+            Value::Num(Numeric::Int(n)) => {
+                let count = n.abs().to_i64().unwrap_or(0);
+                for i in 0..count {
+                    out.push(self.apply_value(f, int(if n.is_negative() { -i } else { i }))?);
+                }
+            }
+            _ => return Err(runtime(format!("cannot iterate a {}", show::kind_name(&seq))).hint("expected a list, a string, a record, a HashMap, or an int count")),
+        }
+        if let Some(first) = out.first() {
+            let first = self.force(first)?;
+            if matches!(&*first, Value::Io(_)) {
+                let actions = out.clone();
+                return Ok(Rc::new(Value::Io(Rc::new(move |e: &mut Engine| {
+                    let mut results = vec![];
+                    for a in &actions {
+                        results.push(e.run_io(a.clone())?);
+                    }
+                    Ok(IoStep::Done(list_of(results)))
+                }))));
+            }
+        }
+        Ok(list_of(out))
+    }
+
     // ---- natives
 
     fn action(&mut self, f: impl Fn(&mut Engine) -> Result<IoStep> + 'static) -> Step {
@@ -1984,29 +2163,13 @@ impl Engine {
 
     fn call_native(&mut self, name: &str, args: Vec<V>) -> Result<Step> {
         let a = args[0].clone();
-        let arith = |e: &mut Engine, op: &str| -> Result<Step> {
-            let (x, y) = (e.number(&args[0])?, e.number(&args[1])?);
-            Ok(Step::Val(num(numbers::arithmetic(op, &x, &y)?)))
-        };
         let v = match name {
-            "intrinsics.add" => {
-                let x = self.force(&args[0])?;
-                if !matches!(&*x, Value::Num(_)) {
-                    return err(format!("cannot add {} and {}", show::kind_name(&x), show::kind_name(&*self.force(&args[1])?)));
-                }
-                return arith(self, "+");
-            }
-            "intrinsics.sub" => return arith(self, "-"),
-            "intrinsics.mul" => return arith(self, "*"),
-            "intrinsics.div" => return arith(self, "/"),
-            "intrinsics.mod" => {
-                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
-                num(numbers::integer_division("modulo", &x, &y)?)
-            }
-            "intrinsics.pow" => {
-                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
-                num(power(&x, &y)?)
-            }
+            "intrinsics.add" => self.operate("+", &args[0], &args[1])?,
+            "intrinsics.sub" => self.operate("-", &args[0], &args[1])?,
+            "intrinsics.mul" => self.operate("*", &args[0], &args[1])?,
+            "intrinsics.div" => self.operate("/", &args[0], &args[1])?,
+            "intrinsics.mod" => self.operate("%", &args[0], &args[1])?,
+            "intrinsics.pow" => self.operate("^", &args[0], &args[1])?,
             "intrinsics.negate" => num(numbers::negate(&self.number(&a)?)),
             "intrinsics.eq" => boolean(self.equal(&args[0], &args[1])?),
             "intrinsics.ne" => boolean(!self.equal(&args[0], &args[1])?),
@@ -2657,7 +2820,12 @@ impl Drop for Engine {
             match &*v {
                 Value::Cons(h, t) => values.extend([h.clone(), t.clone()]),
                 Value::Record(f) => values.extend(f.iter().map(|(_, x)| x.clone())),
-                Value::Variant { fields, .. } => values.extend(fields.iter().cloned()),
+                Value::Variant { fields, family, .. } => {
+                    values.extend(fields.iter().cloned());
+                    if let Some(f) = family {
+                        scopes.push(f.env.clone());
+                    }
+                }
                 Value::Closure { env, applied, .. } => {
                     scopes.push(env.clone());
                     values.extend(applied.iter().cloned());
@@ -2678,7 +2846,6 @@ impl Drop for Engine {
                         }
                     }
                 }
-                Value::Variant { family: Some(f), .. } => scopes.push(f.env.clone()),
                 Value::Type(t) => {
                     values.extend(t.arguments.iter().cloned());
                     values.extend(t.choices.iter().cloned());
@@ -2721,4 +2888,31 @@ fn stmt_expr(t: TopLevel) -> E {
         TopLevel::Type(d) => rc(Expr::TypeDef(d)),
         TopLevel::PatDef { pattern, value, eager, update } => rc(Expr::PatDef { pattern, value, eager, update }),
     }
+}
+
+// A number and each item of a list, combined by op (the number on its side).
+fn broadcast_list(op: String, scalar: V, collection: V, scalar_left: bool) -> V {
+    deferred(move |e| {
+        Ok(match e.cell(&collection)? {
+            None => nil(),
+            Some((h, t)) => {
+                let (o, sc) = (op.clone(), scalar.clone());
+                let head = deferred(move |e| if scalar_left { e.array_arithmetic(&o, &sc, &h, true) } else { e.array_arithmetic(&o, &h, &sc, true) });
+                cons(head, broadcast_list(op, scalar, t, scalar_left))
+            }
+        })
+    })
+}
+
+// The items of a list at a list of indices.
+fn select_list(values: V, indices: V) -> V {
+    deferred(move |e| {
+        Ok(match e.cell(&indices)? {
+            None => nil(),
+            Some((h, t)) => {
+                let vs = values.clone();
+                cons(deferred(move |e| e.builtin_get(&vs, h)), select_list(values, t))
+            }
+        })
+    })
 }
