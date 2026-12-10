@@ -32,7 +32,7 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.import", 1), ("intrinsics.runFile", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1),
     ("intrinsics.eval", 1), ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("intrinsics.runs", 1),
     ("intrinsics.binding", 1), ("intrinsics.bound", 2), ("to", 2), ("from", 2), ("format", 2), ("pairs", 1),
-    ("parse", 1), ("intrinsics.with", 3), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
+    ("parse", 1), ("intrinsics.with", 3), ("intrinsics.parse", 1), ("intrinsics.fixity", 1), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
     ("realPart", 1), ("imagPart", 1), ("magnitude", 1), ("angle", 1), ("conjugate", 1), ("expt", 2), ("numerator", 1),
     ("denominator", 1), ("exp", 1), ("log", 1), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1), ("acos", 1), ("atan", 1),
     ("atan2", 2), ("isZero", 1), ("isPositive", 1), ("isNegative", 1), ("isInteger", 1), ("isNumber", 1), ("isExact", 1),
@@ -572,8 +572,12 @@ impl Engine {
             let made = self.force(arg)?;
             return Ok(matches!(&*made, Value::Variant { tag: t, .. } if t == tag) as i32);
         };
-        if ty.family.is_some() || !ty.choices.is_empty() {
-            return Ok(if self.member(&Rc::new(Value::Type(ty.clone())), arg)?.is_some() { 1 } else { 0 });
+        if ty.family.is_some() || !ty.choices.is_empty() || ty.counts.is_some() {
+            // (A type its arguments cannot make yet ranks as any.)
+            return Ok(match self.member(&Rc::new(Value::Type(ty.clone())), arg) {
+                Ok(Some(_)) => 1,
+                _ => 0,
+            });
         }
         let v = self.force(arg)?;
         let integral = |n: &Numeric| matches!(n, Numeric::Int(_));
@@ -591,6 +595,87 @@ impl Engine {
             ("_" | "$any" | "Dynamic", _) => 0,
             _ => if self.member(&Rc::new(Value::Type(ty.clone())), &v)?.is_some() && !matches!(&*ty.name, "HashMap") || matches!((&*ty.name, &*v), ("HashMap", Value::Map(_))) { 1 } else { -1000 },
         })
+    }
+
+    // (xs : Vect n a): a list of n steps of items, each an a; n and a, where
+    // unbound, are what the list gives. A fixed length reads no further than
+    // one item past it.
+    #[allow(clippy::too_many_arguments)]
+    fn counted_match(&mut self, step: usize, size: &Pattern, element: &Pattern, value: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        if !self.is_list(v)? {
+            return Ok(false);
+        }
+        let known = |p: &Pattern, binds: &Vec<(Rc<str>, V)>| -> Option<V> {
+            match p {
+                Pattern::Int(k) => Some(num(Numeric::Int(k.clone()))),
+                Pattern::Var(n) => binds.iter().rev().find(|(m, _)| m == n).map(|(_, x)| x.clone()).or_else(|| env.get(n)),
+                _ => None,
+            }
+        };
+        let wanted = match known(size, binds) {
+            Some(n) => match &*self.force(&n)? {
+                Value::Num(Numeric::Int(k), _) => Some(k.to_i64().unwrap_or(-1).max(-1) as i128 * step as i128),
+                _ => return Ok(false),
+            },
+            None => None,
+        };
+        let mut items = vec![];
+        let mut cur = v.clone();
+        while let Some((h, t)) = self.cell(&cur)? {
+            items.push(h);
+            if wanted.is_some_and(|w| items.len() as i128 > w) {
+                return Ok(false);
+            }
+            cur = t;
+        }
+        match wanted {
+            Some(w) if items.len() as i128 != w => return Ok(false),
+            None => {
+                if items.len() % step != 0 {
+                    return Ok(false);
+                }
+                if let Pattern::Var(n) = size {
+                    binds.push((n.clone(), int((items.len() / step) as i64)));
+                }
+            }
+            _ => {}
+        }
+        let element_type = match element {
+            Pattern::Var(n) => known(element, binds).or_else(|| {
+                let _ = n;
+                None
+            }),
+            Pattern::Constr { tag, args, .. } if args.is_empty() => Some(self.lookup(tag, env)?),
+            _ => None,
+        };
+        let mut converted = vec![];
+        match element_type {
+            Some(t) => {
+                for x in items {
+                    match self.member(&t, &x)? {
+                        Some(y) => converted.push(y),
+                        None => return Ok(false),
+                    }
+                }
+            }
+            None => {
+                if let Pattern::Var(n) = element {
+                    let t = match items.first() {
+                        Some(x) => self.type_of(x)?,
+                        None => type_named("_"),
+                    };
+                    for x in &items[1.min(items.len())..] {
+                        let u = self.type_of(x)?;
+                        if !self.equal(&u, &t)? {
+                            return Ok(false);
+                        }
+                    }
+                    binds.push((n.clone(), t));
+                }
+                converted = items;
+            }
+        }
+        self.matches(value, &list_of(converted), env, binds)
     }
 
     // A name a pattern repeats takes equal values (f x [x] = x).
@@ -1234,16 +1319,37 @@ impl Engine {
 
     // A type declaration: new constructors, or a union of existing types.
     fn declare(&mut self, def: &DataDef, env: &Env) -> Result<Option<V>> {
-        let fresh = def.variants.iter().all(|v| &*v.tag == "[]" || &*v.tag == "::" || &*v.tag == &*def.name || env.get(&v.tag).is_none());
-        let listed = def.variants.iter().any(|v| &*v.tag == "[]" || &*v.tag == "::");
-        if listed || def.variants.iter().any(|v| v.result.is_some()) {
-            // A family of lists, or a type function: its name a type.
-            env.root().set(&def.name, type_named(&def.name));
+        // (An alternative naming a list's own constructor, by its name or
+        // another bound to it (Nil, Cons), is that constructor.)
+        let mut list_tags = vec![];
+        for v in &def.variants {
+            let own = &*v.tag == "[]" || &*v.tag == "::" || match env.get(&v.tag) {
+                Some(b) => match &*self.force(&b)? {
+                    Value::Nil => v.arity == 0,
+                    Value::Native(Native { kind: NativeKind::Named(n), .. }, a) => &**n == "intrinsics.cons" && a.is_empty() && v.arity == 2,
+                    _ => false,
+                },
+                None => false,
+            };
+            list_tags.push(own);
+        }
+        let fresh = def.variants.iter().zip(&list_tags).all(|(v, own)| *own || &*v.tag == &*def.name || env.get(&v.tag).is_none());
+        if list_tags.iter().any(|x| *x) && def.variants.iter().any(|v| v.result.is_some()) {
+            // A family of lists (Vect n a): its index counts the items, each
+            // step adding as many as its :: holds before its tail.
+            let step = def.variants.iter().map(|v| v.arity.saturating_sub(1)).max().unwrap_or(1).max(1);
+            let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: vec![], refine: None, counts: Some(step) })));
+            env.root().set(&def.name, t);
+            return Ok(None);
+        }
+        if list_tags.iter().any(|x| *x) && list_tags.iter().all(|x| *x) {
+            // A union of list types: a type of lists.
+            env.root().set(&def.name, type_named("List"));
             return Ok(None);
         }
         if def.variants.is_empty() || fresh {
             let family = Rc::new(Family { name: def.name.clone(), def: def.clone(), env: scope(Some(env), false) });
-            let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: Some(family.clone()), choices: vec![], refine: None })));
+            let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: Some(family.clone()), choices: vec![], refine: None, counts: None })));
             env.root().set(&def.name, t.clone());
             family.env.set(&def.name, t);
             for v in &def.variants {
@@ -1277,7 +1383,7 @@ impl Engine {
         let t = if list_parts == def.variants.len() {
             type_named("List")
         } else {
-            Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: members, refine: None })))
+            Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: members, refine: None, counts: None })))
         };
         env.root().set(&def.name, t);
         Ok(None)
@@ -1828,7 +1934,7 @@ impl Engine {
             Value::Type(t) => {
                 let mut arguments = t.arguments.clone();
                 arguments.push(arg);
-                Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: t.name.clone(), arguments, family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone() })))))
+                Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: t.name.clone(), arguments, family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts })))))
             }
             Value::Mutable(cell) => {
                 let inner = cell.borrow().clone();
@@ -2216,6 +2322,10 @@ impl Engine {
                 self.matches(value, v, env, binds)
             }
             Pattern::Schema { type_, value, .. } => {
+                // (A lowercase name the type leaves unbound captures the value's type.)
+                if let Some(ok) = self.capture(type_, v, env, binds)? {
+                    return Ok(ok && self.matches(value, v, env, binds)?);
+                }
                 let t = self.eval(type_, env)?;
                 match self.member(&t, v)? {
                     Some(x) => self.matches(value, &x, env, binds),
@@ -2223,12 +2333,22 @@ impl Engine {
                 }
             }
             Pattern::Constr { tag, args, typed: true, .. } => {
+                let head = self.lookup(tag, env)?;
+                if let Value::Type(ty) = &*self.force(&head)? {
+                    if let (Some(step), 3) = (ty.counts, args.len()) {
+                        return self.counted_match(step, &args[0], &args[1], &args[2], v, env, binds);
+                    }
+                }
                 let mut t = self.lookup(tag, env)?;
                 let (types, value) = args.split_at(args.len() - 1);
                 for a in types {
                     let arg = match a {
                         Pattern::Wildcard => type_named("_"),
-                        Pattern::Var(n) => self.lookup(n, env).unwrap_or_else(|_| type_named("_")),
+                        // (A name an earlier parameter bound is its value: copy n (xs : SizedInts n).)
+                        Pattern::Var(n) => match binds.iter().rev().find(|(m, _)| m == n) {
+                            Some((_, x)) => x.clone(),
+                            None => self.lookup(n, env).unwrap_or_else(|_| type_named("_")),
+                        },
                         Pattern::Constr { tag, args, .. } if args.is_empty() => self.lookup(tag, env)?,
                         Pattern::Int(k) => num(Numeric::Int(k.clone())),
                         _ => type_named("_"),
@@ -2270,6 +2390,43 @@ impl Engine {
                 }
             }
             Pattern::Guarded { .. } => err("a guarded pattern needs a clause"),
+        }
+    }
+
+    // A schema whose type names lowercase names not bound here captures the
+    // value's shape: ([x] : [t]) binds t to x's type. None where the type
+    // captures nothing.
+    fn capture(&mut self, t: &E, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<Option<bool>> {
+        let free = |n: &str| lower(n) && env.get(n).is_none();
+        match &**t {
+            Expr::Var(n) if free(n) => {
+                let ty = self.type_of(v)?;
+                binds.push((n.clone(), ty));
+                Ok(Some(true))
+            }
+            Expr::List { v: items, .. } if items.iter().any(|x| matches!(&**x, Expr::Var(n) if free(n)) || matches!(&**x, Expr::List { .. })) => {
+                if !self.is_list(v)? {
+                    return Ok(Some(false));
+                }
+                let values = self.elements(v)?;
+                if values.len() != items.len() {
+                    return Ok(Some(false));
+                }
+                for (x, value) in items.iter().zip(values) {
+                    match self.capture(x, &value, env, binds)? {
+                        Some(true) => {}
+                        Some(false) => return Ok(Some(false)),
+                        None => {
+                            let ty = self.eval(x, env)?;
+                            if self.member(&ty, &value)?.is_none() {
+                                return Ok(Some(false));
+                            }
+                        }
+                    }
+                }
+                Ok(Some(true))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -2319,6 +2476,29 @@ impl Engine {
                 }
             }
             return Ok(None);
+        }
+        if let (Some(step), 2) = (ty.counts, ty.arguments.len()) {
+            let (size, element) = (ty.arguments[0].clone(), ty.arguments[1].clone());
+            let wanted = match &*self.force(&size)? {
+                Value::Num(Numeric::Int(k), _) => k.to_i64().unwrap_or(-1) * step as i64,
+                _ => return err(format!("{} needs a nonnegative length and an element type", ty.name)),
+            };
+            if !self.is_list(v)? {
+                return Ok(None);
+            }
+            let mut items = vec![];
+            let mut cur = v.clone();
+            while let Some((h, t)) = self.cell(&cur)? {
+                if items.len() as i64 >= wanted {
+                    return Ok(None);
+                }
+                match self.member(&element, &h)? {
+                    Some(x) => items.push(x),
+                    None => return Ok(None),
+                }
+                cur = t;
+            }
+            return Ok((items.len() as i64 == wanted).then(|| list_of(items)));
         }
         if let Some(family) = &ty.family {
             let x = self.force(v)?;
@@ -3037,6 +3217,19 @@ impl Engine {
                 string(&out)
             }
             "intrinsics.with" => self.with(&args[0], &args[1], args[2].clone())?,
+            // Source text as code: its statements as items, in the scope parse runs in.
+            "intrinsics.parse" => {
+                let text = self.text_of(&a).map_err(|_| runtime("parse expects a string"))?;
+                let program = parser::parse(&text)?;
+                let items: Vec<E> = program.statements.into_iter().map(stmt_expr).collect();
+                let env = scope(Some(&self.program), false);
+                self.code_list(&items, &env)?
+            }
+            "intrinsics.fixity" => {
+                let op = self.text_of(&a).map_err(|_| runtime("fixity needs an operator name"))?;
+                let f = self.fixities.get(&op).or_else(|| parser::prelude_fixities().get(&op)).copied().unwrap_or(parser::DEFAULT_FIXITY);
+                list_of(vec![int(f.prec as i64), string(match f.assoc { parser::Assoc::Left => "left", parser::Assoc::Right => "right", parser::Assoc::None => "none" })])
+            }
             "intrinsics.seq" => {
                 self.force(&args[0])?;
                 args[1].clone()
@@ -3257,11 +3450,11 @@ impl Engine {
             }
             "intrinsics.union" => {
                 let members = self.elements(&a)?;
-                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: members, refine: None })))
+                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: members, refine: None, counts: None })))
             }
             "intrinsics.refine" => {
                 let base = self.force(&args[0])?;
-                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: vec![base], refine: Some(args[1].clone()) })))
+                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: vec![base], refine: Some(args[1].clone()), counts: None })))
             }
             "intrinsics.match" => {
                 let value = args[0].clone();
