@@ -25,6 +25,7 @@ pub fn kind_name(v: &Value) -> &'static str {
         Value::Io(_) => "io",
         Value::Thunk(..) => "thunk",
         Value::Mutable(_) => "mutable",
+        Value::Map(_) => "hashmap",
     }
 }
 
@@ -274,6 +275,10 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             render_in(e, &inner, raw, ancestors)?
         }
         Value::Thunk(..) => "...".into(),
+        Value::Map(pairs) => {
+            let items = list_of(pairs.iter().map(|(k, x)| list_of(vec![k.clone(), x.clone()])).collect());
+            render_in(e, &items, false, ancestors)?
+        }
     })
 }
 

@@ -152,6 +152,8 @@ pub enum Value {
     // A value computed when needed, and how it was written, if it was (kept
     // after it is computed: code reads it).
     Thunk(RefCell<Thunk>, Option<Written>),
+    // A HashMap: its pairs, each key once, in the order first inserted.
+    Map(Vec<(V, V)>),
     Mutable(RefCell<V>),
 }
 

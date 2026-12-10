@@ -32,7 +32,7 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.import", 1), ("intrinsics.runFile", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1),
     ("intrinsics.eval", 1), ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("intrinsics.runs", 1),
     ("intrinsics.binding", 1), ("intrinsics.bound", 2), ("to", 2), ("from", 2), ("format", 2), ("pairs", 1),
-    ("parse", 1), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
+    ("parse", 1), ("intrinsics.with", 3), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
     ("realPart", 1), ("imagPart", 1), ("magnitude", 1), ("angle", 1), ("conjugate", 1), ("expt", 2), ("numerator", 1),
     ("denominator", 1), ("exp", 1), ("log", 1), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1), ("acos", 1), ("atan", 1),
     ("atan2", 2), ("isZero", 1), ("isPositive", 1), ("isNegative", 1), ("isInteger", 1), ("isNumber", 1), ("isExact", 1),
@@ -505,9 +505,107 @@ impl Engine {
         }
         Ok(None)
     }
+    // How an argument fits a pattern, what clauses are ordered by first: 1
+    // when it is a value of the type or literal the pattern names, as it is;
+    // 0 when the pattern names none or converts it losslessly; -1000 when it
+    // cannot match (src/interp.ts patternScore).
+    fn pattern_score(&mut self, p: &Pattern, arg: &V, env: &Env) -> Result<i32> {
+        let (tag, typed, args) = match p {
+            Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_) => return Ok(1),
+            Pattern::Constr { tag, typed, args, .. } => (tag, *typed, args),
+            _ => return Ok(0),
+        };
+        let bound = env.get(tag);
+        if !typed {
+            if let Some(b) = &bound {
+                if let Value::Native(Native { kind: NativeKind::Constructor { tag: t, .. }, .. }, _) = &**b {
+                    if t == tag {
+                        return Ok(1);
+                    }
+                }
+            }
+        }
+        let names_type = typed || args.is_empty();
+        let mut ty = match &bound {
+            Some(b) if names_type => match &*self.force(b)? {
+                Value::Type(t) => Some(t.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        // (A bare type name takes the types within it: d Int = ... takes Int.)
+        if !typed {
+            if let Some(t) = &ty {
+                let v = self.force(arg)?;
+                return Ok(match &*v {
+                    Value::Type(u) if u.name == t.name => 1,
+                    _ => -1000,
+                });
+            }
+        }
+        if typed && args.len() > 1 {
+            if let Some(t) = ty.clone() {
+                let mut applied = Rc::new(Value::Type(t));
+                for a in &args[..args.len() - 1] {
+                    let x = match a {
+                        Pattern::Constr { tag, args, .. } if args.is_empty() => env.get(tag).unwrap_or_else(|| type_named("_")),
+                        Pattern::Int(k) => num(Numeric::Int(k.clone())),
+                        _ => type_named("_"),
+                    };
+                    applied = self.apply_value(&applied, x)?;
+                }
+                ty = match &*self.force(&applied)? {
+                    Value::Type(t) => Some(t.clone()),
+                    _ => None,
+                };
+            }
+        }
+        let Some(ty) = ty else {
+            let made = self.force(arg)?;
+            return Ok(matches!(&*made, Value::Variant { tag: t, .. } if t == tag) as i32);
+        };
+        if ty.family.is_some() || !ty.choices.is_empty() {
+            return Ok(if self.member(&Rc::new(Value::Type(ty.clone())), arg)?.is_some() { 1 } else { 0 });
+        }
+        let v = self.force(arg)?;
+        let integral = |n: &Numeric| matches!(n, Numeric::Int(_));
+        Ok(match (&*ty.name, &*v) {
+            ("Int", Value::Num(n)) => if integral(n) { 1 } else if numbers::is_integer(n) { 0 } else { -1000 },
+            ("Float", Value::Num(n)) => if matches!(n, Numeric::Float(_)) { 1 } else if matches!(n, Numeric::Complex(..)) { -1000 } else { 0 },
+            ("Number", Value::Num(_)) => 1,
+            ("Rational", Value::Num(n)) => if matches!(n, Numeric::Rat(..)) { 1 } else if numbers::exact(n) { 0 } else { -1000 },
+            ("Complex", Value::Num(n)) => if matches!(n, Numeric::Complex(..)) { 1 } else { 0 },
+            (name, Value::Num(n)) if name.starts_with("Int") || name.starts_with("UInt") || name.starts_with("Float") => {
+                if self.member(&Rc::new(Value::Type(ty.clone())), &v)?.is_some() { 0 } else { let _ = n; -1000 }
+            }
+            ("String", Value::Str(..)) => 1,
+            ("String", _) if self.is_list(&v)? => if self.text_of(&v).is_ok() { 0 } else { -1000 },
+            ("_" | "$any" | "Dynamic", _) => 0,
+            _ => if self.member(&Rc::new(Value::Type(ty.clone())), &v)?.is_some() && !matches!(&*ty.name, "HashMap") || matches!((&*ty.name, &*v), ("HashMap", Value::Map(_))) { 1 } else { -1000 },
+        })
+    }
+
+    // The clauses in the order they are tried for these arguments: by score,
+    // highest first, then as written.
+    fn clause_order(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Vec<usize>> {
+        let dynamic = cf.clauses.iter().any(|c| c.params.iter().any(|p| matches!(p, Pattern::Constr { .. })));
+        let mut scored = vec![];
+        for (n, c) in cf.clauses.iter().enumerate() {
+            let mut score = 0;
+            for (p, a) in c.params.iter().zip(args) {
+                score += if dynamic { self.pattern_score(p, a, &cf.env)? } else { matches!(p, Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_)) as i32 };
+            }
+            scored.push((score, n));
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        Ok(scored.into_iter().map(|(_, n)| n).collect())
+    }
+
     // The first clause that takes these arguments, its body to run.
     fn try_clauses(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Step>> {
-        for c in &cf.clauses {
+        let order = if cf.clauses.len() > 1 { self.clause_order(cf, args)? } else { vec![0] };
+        for n in order {
+            let c = &cf.clauses[n];
             let mut binds = vec![];
             let mut fits = true;
             for (p, a) in c.params.iter().zip(args) {
@@ -1412,7 +1510,35 @@ impl Engine {
                     let mut child = env.clone();
                     return self.pattern_binding(pattern, value, *eager, &mut child, false);
                 }
-                Expr::SetItem { .. } | Expr::SetFields { .. } => return err("assignment is not yet supported by the Rust interpreter"),
+                Expr::SetItem { rec, index, value } => {
+                    let (r, k) = (self.eval(rec, &env)?, self.eval(index, &env)?);
+                    let v = thunk(value, &env);
+                    return self.with(&r, &k, v);
+                }
+                Expr::SetFields { rec, entries, value, path, aliases } => {
+                    let merge = entries.len() == 1 && entries[0] == "_";
+                    let path = path.clone().unwrap_or_default();
+                    if merge && path.is_empty() {
+                        let r = self.eval(rec, &env)?;
+                        let r = self.force(&r)?;
+                        let spread = match &**value {
+                            Expr::List { v, .. } if v.len() == 1 => self.eval(&v[0], &env)?,
+                            _ => self.eval(value, &env)?,
+                        };
+                        let spread = self.force(&spread)?;
+                        let (Value::Record(base), Value::Record(more)) = (&*r, &*spread) else { return err("record flattening expects a record") };
+                        let mut out = base.clone();
+                        for (k, x) in more {
+                            match out.iter_mut().find(|(f, _)| f == k) {
+                                Some(f) => f.1 = x.clone(),
+                                None => out.push((k.clone(), x.clone())),
+                            }
+                        }
+                        return Ok(Rc::new(Value::Record(out)));
+                    }
+                    e = self.update_expansion(&e, rec, entries, value, &path, aliases.as_deref(), merge);
+                    continue;
+                }
             };
             match step {
                 Step::Val(v) => return Ok(v),
@@ -1550,6 +1676,45 @@ impl Engine {
         Some(done)
     }
 
+    // v.x = y is v "x" = y, v.[x,y] = vs those in turn (vs read once), and a
+    // path's records are updated outward: v.a.x = y is v "a" = (v.a "x" = y).
+    #[allow(clippy::too_many_arguments)]
+    fn update_expansion(&mut self, e: &E, rec: &E, entries: &[String], value: &E, path: &[String], aliases: Option<&[String]>, merge: bool) -> E {
+        if let Some(done) = self.do_blocks.get(&Rc::as_ptr(e)) {
+            return done.clone();
+        }
+        let key = |r: E, name: &str| rc(Expr::App { f: r, a: rc(Expr::Str(name.into())), ascribed: false, types: false, field: true });
+        let literal = match (&**value, aliases) {
+            (Expr::List { v, .. }, None) => Some(v.clone()),
+            _ => None,
+        };
+        let held = var("$assigned");
+        let given = |n: usize| -> E {
+            match (aliases, &literal) {
+                (Some(a), _) => key(held.clone(), &a[n]),
+                (None, Some(l)) => l[n].clone(),
+                (None, None) => app(held.clone(), rc(Expr::Int(BigInt::from_i64(n as i64)))),
+            }
+        };
+        let at = path.iter().fold(rec.clone(), |r, k| key(r, k));
+        let mut updated = if merge {
+            rc(Expr::SetFields { rec: at, entries: vec!["_".into()], value: value.clone(), path: None, aliases: None })
+        } else {
+            entries.iter().enumerate().fold(at, |r, (n, name)| rc(Expr::SetItem { rec: r, index: rc(Expr::Str(name.as_str().into())), value: given(n) }))
+        };
+        for n in (0..path.len()).rev() {
+            let base = path[..n].iter().fold(rec.clone(), |r, k| key(r, k));
+            updated = rc(Expr::SetItem { rec: base, index: rc(Expr::Str(path[n].as_str().into())), value: updated });
+        }
+        let core = if literal.is_some() || merge {
+            updated
+        } else {
+            rc(Expr::Block { stmts: vec![rc(Expr::StmDef { name: "$assigned".into(), clauses: vec![Clause { params: vec![], body: value.clone(), guard: None }], declared: false }), updated], style: '{' })
+        };
+        self.do_blocks.insert(Rc::as_ptr(e), core.clone());
+        core
+    }
+
     fn call2(&mut self, op: &str, l: &E, r: &E, env: &Env) -> Result<Step> {
         let f = self.lookup(op, env)?;
         let a = self.argument(l, env)?;
@@ -1666,6 +1831,14 @@ impl Engine {
                 return err(format!("no handler for {}", tag));
             }
         }
+        if let Value::Map(pairs) = &**v {
+            for (key, x) in pairs.clone() {
+                if self.equal(&key, &k)? {
+                    return Ok(x);
+                }
+            }
+            return err("HashMap key not found");
+        }
         let listy = matches!(&**v, Value::Nil | Value::Cons(..) | Value::Str(..));
         if listy {
             if let Value::Str(..) = &*k {
@@ -1736,6 +1909,96 @@ impl Engine {
             }
         }
         found.ok_or_else(|| runtime(format!("association list has no key {}", crate::json::quote(key))))
+    }
+
+    // A copy of a collection with one key set: a list's item (or several,
+    // given a list of indices), an association list's or a record's field, a
+    // HashMap's key.
+    pub fn with(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
+        let c = self.force(collection)?;
+        let k = self.force(key)?;
+        if let Value::Map(pairs) = &*c {
+            let mut out = pairs.clone();
+            for p in out.iter_mut() {
+                if self.equal(&p.0, &k)? {
+                    p.1 = value;
+                    return Ok(Rc::new(Value::Map(out)));
+                }
+            }
+            out.push((k, value));
+            return Ok(Rc::new(Value::Map(out)));
+        }
+        if let Value::Record(fields) = &*c {
+            let name = self.text_of(&k).map_err(|_| runtime("a record's field is set by its name"))?;
+            let mut out = fields.clone();
+            match out.iter_mut().find(|(f, _)| **f == *name) {
+                Some(f) => f.1 = value,
+                None => out.push((name.as_str().into(), value)),
+            }
+            return Ok(Rc::new(Value::Record(out)));
+        }
+        if !self.is_list(&c)? {
+            return err(format!("cannot set an item of a {}", show::kind_name(&c)));
+        }
+        let text = matches!(&*c, Value::Str(..));
+        let mut items = self.elements(&c)?;
+        match &*k {
+            Value::Num(Numeric::Int(i)) => {
+                let n = items.len() as i64;
+                let at = i.to_i64().map(|i| if i < 0 { i + n } else { i }).filter(|i| *i >= 0 && *i < n);
+                let Some(at) = at else { return err(format!("index {} out of range", i)) };
+                items[at as usize] = value;
+            }
+            Value::Str(..) => {
+                let name = self.text_of(&k)?;
+                if items.is_empty() {
+                    return Ok(Rc::new(Value::Record(vec![(name.as_str().into(), value)])));
+                }
+                let mut last = None;
+                for (n, item) in items.iter().enumerate() {
+                    let pair = self.elements(item)?;
+                    if pair.len() != 2 {
+                        return err("association lookup expects [string,value] pairs");
+                    }
+                    if self.text_of(&pair[0])? == name {
+                        last = Some((n, pair[0].clone()));
+                    }
+                }
+                match last {
+                    Some((n, key)) => items[n] = list_of(vec![key, value]),
+                    None => items.push(list_of(vec![k.clone(), value])),
+                }
+            }
+            Value::Nil | Value::Cons(..) => {
+                let indices = self.elements(&k)?;
+                let values = self.elements(&value)?;
+                if indices.len() != values.len() {
+                    return err(format!("{} indices need {} values (got {})", indices.len(), indices.len(), values.len()));
+                }
+                let n = items.len() as i64;
+                for (i, v) in indices.iter().zip(values) {
+                    let Value::Num(Numeric::Int(i)) = &*self.force(i)? else { return err("list assignment needs integer indices or enumeration values") };
+                    let at = i.to_i64().map(|i| if i < 0 { i + n } else { i }).filter(|i| *i >= 0 && *i < n);
+                    let Some(at) = at else { return err(format!("index {} out of range", i)) };
+                    items[at as usize] = v;
+                }
+            }
+            _ => return err("indexing a list needs an integer, a list of indices or an association string key"),
+        }
+        if text {
+            let mut s = String::new();
+            let mut all = true;
+            for x in &items {
+                match &*self.force(x)? {
+                    Value::Char(ch) => s.push(*ch),
+                    _ => all = false,
+                }
+            }
+            if all {
+                return Ok(string(&s));
+            }
+        }
+        Ok(list_of(items))
     }
 
     // ---- lists and text
@@ -2043,7 +2306,33 @@ impl Engine {
             "Function" => matches!(&*x, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)).then_some(x.clone()),
             "IO" => matches!(&*x, Value::Io(_)).then_some(x.clone()),
             "List" => self.is_list(&x)?.then_some(x.clone()),
-            "HashMap" => None,
+            "HashMap" => match &*x {
+                Value::Map(_) => Some(x.clone()),
+                _ if self.is_list(&x)? => {
+                    let mut pairs: Vec<(V, V)> = vec![];
+                    for item in self.elements(&x)? {
+                        if !self.is_list(&item)? {
+                            return Ok(None);
+                        }
+                        let pair = self.elements(&item)?;
+                        if pair.len() != 2 {
+                            return Ok(None);
+                        }
+                        let mut found = false;
+                        for p in pairs.iter_mut() {
+                            if self.equal(&p.0, &pair[0])? {
+                                p.1 = pair[1].clone();
+                                found = true;
+                            }
+                        }
+                        if !found {
+                            pairs.push((pair[0].clone(), pair[1].clone()));
+                        }
+                    }
+                    Some(Rc::new(Value::Map(pairs)))
+                }
+                _ => None,
+            },
             _ => None,
         })
     }
@@ -2064,6 +2353,7 @@ impl Engine {
             Value::Variant { tag, .. } => return Ok(type_named(tag)),
             Value::Type(_) => "Type",
             Value::Io(_) => "IO",
+            Value::Map(_) => "HashMap",
             _ => "Function",
         }))
     }
@@ -2276,6 +2566,18 @@ impl Engine {
                 true
             }
             (Value::Type(x), Value::Type(y)) => x.name == y.name && x.arguments.len() == y.arguments.len(),
+            (Value::Map(x), Value::Map(y)) => {
+                if x.len() != y.len() {
+                    return Ok(false);
+                }
+                let (x, y) = (x.clone(), y.clone());
+                for ((k, v), (j, w)) in x.iter().zip(&y) {
+                    if !self.equal(k, j)? || !self.equal(v, w)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
             _ => Rc::ptr_eq(&a, &b),
         })
     }
@@ -2598,6 +2900,7 @@ impl Engine {
                 let x = self.force(&a)?;
                 match &*x {
                     Value::Record(fields) => list_of(fields.iter().map(|(k, v)| list_of(vec![string(k), v.clone()])).collect()),
+                    Value::Map(pairs) => list_of(pairs.iter().map(|(k, v)| list_of(vec![k.clone(), v.clone()])).collect()),
                     Value::Nil => nil(),
                     _ => return err("pairs expects a record"),
                 }
@@ -2638,6 +2941,7 @@ impl Engine {
                 }
                 string(&out)
             }
+            "intrinsics.with" => self.with(&args[0], &args[1], args[2].clone())?,
             "intrinsics.seq" => {
                 self.force(&args[0])?;
                 args[1].clone()
@@ -2957,6 +3261,11 @@ impl Engine {
             "tail" => match self.cell(&a)? {
                 Some((_, t)) => t,
                 None => return err("tail of empty list"),
+            },
+            "null" if matches!(&*self.force(&a)?, Value::Map(_)) => boolean(matches!(&*self.force(&a)?, Value::Map(p) if p.is_empty())),
+            "length" if matches!(&*self.force(&a)?, Value::Map(_)) => match &*self.force(&a)? {
+                Value::Map(p) => int(p.len() as i64),
+                _ => unreachable!(),
             },
             "null" => boolean(self.is_list(&a)? && self.cell(&a)?.is_none()),
             "length" => {
@@ -3280,6 +3589,7 @@ impl Drop for Engine {
                     cells.push(v.clone());
                 }
                 Value::Mutable(cell) => values.push(cell.borrow().clone()),
+                Value::Map(pairs) => values.extend(pairs.iter().flat_map(|(k, x)| [k.clone(), x.clone()])),
                 _ => {}
             }
         }
