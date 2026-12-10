@@ -1,0 +1,135 @@
+// Replays the corpus (tests/corpus/README.md) on this engine. The sessions
+// that pass are listed in corpus-passing.txt beside Cargo.toml: a run fails
+// if any listed session no longer passes (so progress only grows), and
+// `--update` writes the list anew.
+use crate::engine::Engine;
+use crate::json::{self, Json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+// A fresh engine's run of the session: None where it reproduces it, else what
+// differs.
+pub fn replay(session: &Json) -> Option<String> {
+    let mut engine = match Engine::new(session.get("checked").is_some_and(|c| c.bool())) {
+        Ok(e) => e,
+        Err(e) => return Some(format!("engine: {}", e)),
+    };
+    for (n, step) in session.get("steps").map(|s| s.arr()).unwrap_or(&[]).iter().enumerate() {
+        let source = step.get("source").and_then(|s| s.str()).unwrap_or("");
+        let wanted_value = step.get("value").and_then(|v| v.str());
+        let raw = step.get("raw").is_some_and(|r| r.bool());
+        engine.stdout.clear();
+        let outcome = engine.run(source).and_then(|v| match wanted_value {
+            Some(_) => engine.render(&v, raw).map(Some),
+            None => Ok(None),
+        });
+        let (value, error) = match outcome {
+            Ok(v) => (v, None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let printed = step.get("stdout").and_then(|s| s.str()).unwrap_or("");
+        if engine.stdout != printed {
+            return Some(format!("step {}: printed {}, not {}", n, json::quote(&engine.stdout), json::quote(printed)));
+        }
+        let wanted_error = step.get("error").and_then(|e| e.str());
+        if error.as_deref() != wanted_error {
+            return Some(format!("step {}: {}, not {}", n, error.as_deref().unwrap_or("no error"), wanted_error.unwrap_or("no error")));
+        }
+        if wanted_value.is_some() && value.as_deref() != wanted_value {
+            return Some(format!("step {}: {}, not {}", n, value.unwrap_or_default(), wanted_value.unwrap()));
+        }
+    }
+    None
+}
+
+fn read_passing(path: &Path) -> BTreeMap<String, BTreeSet<usize>> {
+    let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+        let mut words = line.split_whitespace();
+        let Some(file) = words.next() else { continue };
+        let set = out.entry(file.to_string()).or_default();
+        for w in words {
+            match w.split_once('-') {
+                Some((a, b)) => set.extend(a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap()),
+                None => {
+                    set.insert(w.parse().unwrap());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn write_passing(path: &Path, passing: &BTreeMap<String, BTreeSet<usize>>) {
+    let mut text = String::new();
+    for (file, lines) in passing {
+        if lines.is_empty() {
+            continue;
+        }
+        text.push_str(file);
+        let v: Vec<usize> = lines.iter().copied().collect();
+        let mut i = 0;
+        while i < v.len() {
+            let mut j = i;
+            while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
+                j += 1;
+            }
+            text.push_str(&if j > i { format!(" {}-{}", v[i], v[j]) } else { format!(" {}", v[i]) });
+            i = j + 1;
+        }
+        text.push('\n');
+    }
+    std::fs::write(path, text).unwrap();
+}
+
+// Returns whether every listed session still passes.
+pub fn run(args: &[String]) -> bool {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let corpus = root.join("../tests/corpus");
+    let list = root.join("corpus-passing.txt");
+    let update = args.iter().any(|a| a == "--update");
+    let verbose = args.iter().any(|a| a == "--verbose");
+    let named: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let mut files: Vec<String> = std::fs::read_dir(&corpus).unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".jsonl") && (named.is_empty() || named.iter().any(|m| *m == n)))
+        .collect();
+    files.sort();
+    let listed = read_passing(&list);
+    let mut passing = if named.is_empty() { BTreeMap::new() } else { listed.clone() };
+    let (mut total, mut passed, mut planned, mut regressed) = (0, 0, 0, 0);
+    for file in &files {
+        let set = passing.entry(file.clone()).or_insert_with(BTreeSet::new);
+        set.clear();
+        let text = std::fs::read_to_string(corpus.join(file)).unwrap();
+        for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+            let session = json::parse(line).unwrap_or_else(|e| panic!("{}:{}: {}", file, n + 1, e));
+            total += 1;
+            let wrong = replay(&session);
+            if session.get("planned").is_some_and(|p| p.bool()) {
+                planned += 1;
+            }
+            match wrong {
+                None => {
+                    passed += 1;
+                    set.insert(n + 1);
+                }
+                Some(why) => {
+                    let was = listed.get(file).is_some_and(|s| s.contains(&(n + 1)));
+                    if was {
+                        regressed += 1;
+                    }
+                    if was || verbose {
+                        let test = session.get("test").and_then(|t| t.str()).unwrap_or("");
+                        println!("{}{}:{}: {}: {}", if was { "REGRESSED " } else { "" }, file, n + 1, test, why);
+                    }
+                }
+            }
+        }
+    }
+    println!("{} of {} sessions pass ({} of them planned), {} regressed", passed, total, planned, regressed);
+    if update {
+        write_passing(&list, &passing);
+    }
+    regressed == 0
+}

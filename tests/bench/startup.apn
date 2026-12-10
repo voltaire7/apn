@@ -1,0 +1,2 @@
+# Startup: reading and checking the prelude, then one print.
+print 1

@@ -1,0 +1,4 @@
+# Calls and arithmetic: the naive Fibonacci recursion.
+fib : Int -> Int
+fib n = n < 2 ? n : fib (n - 1) + fib (n - 2)
+print (fib 25)

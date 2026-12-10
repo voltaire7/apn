@@ -496,6 +496,31 @@ step starts; and the one core (step 5), if built first, is what makes the
 port small, since only the core's evaluator and checker would need porting,
 the surface translating to the core as it does now.
 
+Started (December 2026), in `rust/`: a crate with no dependencies, built in
+this order, each part committed when `cargo test` and the corpus run are
+green (AGENTS.md, Run / verify):
+
+1. Done: exact integers (`bigint.rs`), the lexer (`lexer.rs`, token for token
+   the TypeScript one's on every `.apn` file in the repository), and the
+   corpus runner (`corpus.rs`), which keeps `rust/corpus-passing.txt` as a
+   ratchet: a listed session that stops passing fails the run.
+2. The parser, ported faithfully (`src/parser.ts`, `src/ast.ts`): syntax
+   decides what a program means, and its errors are part of the language.
+3. The engine for unchecked programs: the rewriting design of 5b (outermost
+   first, sharing so that a term is rewritten once, inert actions and the
+   runner loop), the numeric tower, the natives, the prelude. The corpus's
+   unchecked sessions without an error (about 3,500 of 4,943) come first,
+   then the errors.
+4. The checker (956 sessions run checked), as one engine with unknowns as
+   free symbols.
+5. The command line, the REPL, the modules and the effects that need the host
+   (files, HTTP, FFI); then `apn` runs the Rust interpreter and `src/` goes.
+
+The free-symbol sessions (`planned.jsonl`) pass only here; corpus sessions
+that expect the TypeScript interpreter's unbound-name error where 5b makes a
+symbol inert are re-extracted when step 3 reaches them. `tests/bench/` times
+both interpreters on the same programs.
+
 **Surface syntax is not the language (decided).** Rules that only reject a
 spelling that would parse to the same thing (comma spacing, unnecessary
 parentheses, line length, style of `{` placement) know nothing about the

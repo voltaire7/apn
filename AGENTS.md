@@ -9,7 +9,8 @@
           deno check main.ts
           deno test --allow-read --parallel tests/*-test.ts
    3. Confirm output matches expectations before declaring done.
-   Do not end a task without completing all steps. Some areas need extra
+   Do not end a task without completing all steps. A change under `rust/`
+   runs that crate's workflow instead (Run / verify). Some areas need extra
    checks; see the index below. A change to docs only runs just the tests
    that read docs (`grep -l docs/ tests/*-test.ts`), not the whole workflow.
 2. **Keep it green.** If a change breaks any existing feature, fix it before
@@ -20,7 +21,8 @@
    only implementation constraints and must not restate it. Do not grow this file into a feature log.
 4. **Layout:** `main.ts`, `apn`, `readme.md`, and `AGENTS.md` stay in the root.
    `src/` interpreter, `lib/` standard library, `examples/` runnable examples,
-   `tests/` regression tests, `docs/` documentation. No dependencies.
+   `tests/` regression tests, `docs/` documentation, `rust/` the Rust
+   interpreter being built to replace `src/`. No dependencies.
    Personal scratch programs (e.g. `~/Desktop/test.apn`) live outside the
    repository; preserve the user's edits to them.
 5. **Commit and push after every task**, once the workflow is green, directly
@@ -38,7 +40,9 @@
 APN — **A**pplicative **P**olish **N**otation — is a lazy, Haskell-like
 scripting language with default static type checking (gradual, with explicit
 `Dynamic` boundaries), implemented as a dependency-free Deno/TypeScript
-interpreter with a REPL.
+interpreter with a REPL. A dependency-free Rust interpreter (`rust/`) is being
+built to replace it (`docs/lambda-plan.md`, step 6); the TypeScript one stays
+the reference until the Rust one passes the corpus (`tests/corpus/`).
 
 Key files:
 - `main.ts` — thin entry point (CLI dispatch); keep logic out of it
@@ -66,6 +70,10 @@ Deno 2.8.0 or newer (the first release that loads the interpreter's
 - Type-check: `deno check main.ts` (plus `src/browser-runtime.ts` and `src/editor.ts` for browser changes)
 - REPL / run a file: `./apn` or `./apn FILE.apn` (adds write/env flags so
   history persists in `~/.apn_history`)
+- Rust (`rust/`, from the repo root): `cargo test --release --manifest-path
+  rust/Cargo.toml`, then `cargo run --release --manifest-path rust/Cargo.toml
+  -- --corpus --update`: no session listed in `rust/corpus-passing.txt` may
+  stop passing; commit the list it writes. `tests/bench/` times both.
 
 ## Conventions
 
@@ -209,6 +217,7 @@ Read the relevant doc and its tests before changing an area:
 | Browser HTML / p5.js | `docs/browser-html.md`, `docs/p5.md` | `tests/html-test.ts`, `tests/p5-test.ts`, `tests/elm-examples-test.ts`, `tests/p5js-examples-test.ts`; also `deno check src/browser-runtime.ts src/editor.ts` |
 | C interop (FFI) | `docs/c-interop.md` | `tests/c-interop-test.ts`; also run `./tests/run-c-interop-tests` |
 | Runtime compilation (`compile`, prototype) | `docs/runtime-compilation.md` | `tests/compile-test.ts`; also run it with `--allow-all` |
+| Rust interpreter (being built) | `docs/lambda-plan.md` (step 6), `tests/corpus/README.md` | `cargo test` and the corpus run (Run / verify) |
 
 Per-feature invariants (record keys, eager `<-` binding, tail calls, `[..]`/
 `import`, resources, dotted patterns, selection assignment, and more)
