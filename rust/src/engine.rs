@@ -1,23 +1,1874 @@
-// The evaluator: being built (docs/lambda-plan.md, step 6). Until it runs a
-// program, every run is an error, and the corpus counts none as passing.
-use crate::error::{runtime, Result};
+// The evaluator (docs/lambda-plan.md, step 6): lazy graph reduction over the
+// parsed program. A value is computed only when something needs it (a
+// thunk, shared once computed); an application in tail position continues
+// the evaluation loop instead of nesting, so loops run in constant stack.
+use crate::ast::*;
+use crate::bigint::BigInt;
+use crate::error::{runtime, Error, Kind, Result};
+use crate::numbers::{self, Numeric};
+use crate::parser::{self, Fixities, Fixity};
+use crate::show;
+use crate::value::*;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+const DO_SOURCE: &str = include_str!("../../lib/std/do.apn");
+const STACK_LIMIT: usize = 100_000;
+
+// The natives: name and arity. Those the prelude also defines (MODELED in
+// src/natives.ts) run as themselves; their definitions are what they mean.
+const NATIVES: &[(&str, usize)] = &[
+    ("intrinsics.match", 2), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2),
+    ("head", 1), ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2),
+    ("foldl", 3), ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
+    ("set", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3),
+    ("intrinsics.bind", 2), ("intrinsics.negate", 1), ("intrinsics.range", 3), ("intrinsics.record", 1), ("intrinsics.ap", 2),
+    ("intrinsics.return", 1), ("intrinsics.throw", 1), ("intrinsics.isFunction", 1), ("intrinsics.successor", 1),
+    ("intrinsics.tag", 3), ("intrinsics.get", 2), ("intrinsics.with", 3), ("intrinsics.union", 1), ("intrinsics.intersection", 1),
+    ("intrinsics.truthy", 1), ("intrinsics.refine", 2), ("intrinsics.apply", 2), ("intrinsics.or", 2), ("intrinsics.and", 2),
+    ("intrinsics.eq", 2), ("intrinsics.ne", 2), ("intrinsics.lt", 2), ("intrinsics.gt", 2), ("intrinsics.le", 2), ("intrinsics.ge", 2),
+    ("intrinsics.cons", 2), ("intrinsics.add", 2), ("intrinsics.sub", 2), ("intrinsics.append", 2), ("intrinsics.mul", 2),
+    ("intrinsics.div", 2), ("intrinsics.mod", 2), ("intrinsics.pow", 2), ("intrinsics.compose", 2),
+    ("sqrt", 1), ("abs", 1), ("floor", 1), ("ceiling", 1), ("round", 1), ("truncate", 1), ("quotient", 2), ("remainder", 2),
+    ("modulo", 2), ("min", 2), ("max", 2), ("gcd", 2), ("lcm", 2), ("exact", 1), ("inexact", 1), ("isEven", 1), ("isOdd", 1),
+];
+const MODELED: &[(&str, &str)] = &[
+    ("head", "head"), ("tail", "tail"), ("null", "null"), ("drop", "drop"), ("filter", "filter"), ("iterate", "iterate"),
+    ("take", "take"), ("foldl", "foldl"), ("foldr", "foldr"), ("length", "length"), ("enumerate", "enumerate"), ("zipWith", "zipWith"),
+    ("$", "intrinsics.apply"), ("\\", "intrinsics.compose"), ("&&", "intrinsics.and"), ("||", "intrinsics.or"),
+];
+// The built-in types (src/type-system.ts TYPE_NAMES, less the prelude's).
+const TYPE_NAMES: &[&str] = &[
+    "Int", "Float", "Number", "Rational", "Complex", "String", "Char", "Bool", "Record", "Type", "Function", "IO", "Dynamic",
+    "HashMap", "Mutable", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64", "UInt",
+];
+
+pub enum Step {
+    Val(V),
+    Tail(E, Env),
+}
 
 pub struct Engine {
     pub checked: bool,
     pub stdout: String,
+    program: Env,
+    fixities: Fixities,
+    depth: usize,
+    do_blocks: HashMap<*const Expr, E>,
+    // Steps left before a run stops (the corpus runner's bound), if any.
+    pub budget: Option<u64>,
 }
 
-pub struct Value;
+fn err<T>(message: impl Into<String>) -> Result<T> {
+    Err(runtime(message))
+}
 
 impl Engine {
     pub fn new(checked: bool) -> Result<Engine> {
-        Ok(Engine { checked, stdout: String::new() })
+        let globals = scope(None, false);
+        for t in TYPE_NAMES {
+            globals.set(t, type_named(t));
+        }
+        let mut intrinsics = vec![];
+        for (name, arity) in NATIVES {
+            let v = Rc::new(Value::Native(Native { kind: NativeKind::Named((*name).into()), arity: *arity }, vec![]));
+            match name.strip_prefix("intrinsics.") {
+                Some(field) => intrinsics.push((Rc::<str>::from(field), v)),
+                None => globals.set(name, v),
+            }
+        }
+        globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
+        let prelude_scope = scope(Some(&globals), false);
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None };
+        let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
+        let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
+        let statements: Vec<TopLevel> = prelude.statements.into_iter().filter(|s| !matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name))).collect();
+        engine.run_statements(&statements, &prelude.fixities)?;
+        for (name, native) in MODELED {
+            if name != native {
+                let field = native.strip_prefix("intrinsics.").unwrap();
+                let v = engine.field_of_intrinsics(field);
+                engine.program.root().set(name, v);
+            }
+        }
+        let do_program = parser::parse(DO_SOURCE)?;
+        engine.run_statements(&do_program.statements, &do_program.fixities)?;
+        // The program's scope: the prelude's names, each of its own (a
+        // program's clauses for one extend it).
+        let program = scope(Some(&globals), false);
+        let mut names: Vec<(Rc<str>, V)> = vec![];
+        let mut s = Some(engine.program.clone());
+        while let Some(sc) = s {
+            if Rc::ptr_eq(&sc, &globals) {
+                break;
+            }
+            for (k, v) in sc.vars.borrow().iter() {
+                if !names.iter().any(|(n, _)| n == k) {
+                    names.push((k.clone(), v.clone()));
+                }
+            }
+            s = sc.parent.clone();
+        }
+        for (k, v) in names {
+            program.set(&k, v);
+        }
+        engine.program = program;
+        engine.stdout.clear();
+        Ok(engine)
     }
-    pub fn run(&mut self, source: &str) -> Result<Value> {
-        crate::lexer::lex_source(source)?;
-        Err(runtime("the evaluator is not built yet"))
+
+    fn field_of_intrinsics(&self, field: &str) -> V {
+        let Some(r) = self.program.get("intrinsics") else { return nil() };
+        if let Value::Record(fields) = &*r {
+            if let Some((_, v)) = fields.iter().find(|(k, _)| &**k == field) {
+                return v.clone();
+            }
+        }
+        nil()
     }
-    pub fn render(&mut self, _value: &Value, _raw: bool) -> Result<String> {
-        Err(runtime("the evaluator is not built yet"))
+
+    // A program run in this engine's scope: its value, its last statement's.
+    pub fn run(&mut self, source: &str) -> Result<V> {
+        let program = parser::parse(source)?;
+        let saved = self.program.clone();
+        let r = self.run_statements(&program.statements, &program.fixities);
+        if r.is_err() {
+            self.program = saved;
+        }
+        r
+    }
+
+    fn run_statements(&mut self, statements: &[TopLevel], fixities: &Fixities) -> Result<V> {
+        for (k, f) in fixities {
+            self.fixities.insert(k.clone(), *f);
+        }
+        let mut last = unit();
+        for s in statements {
+            match s {
+                TopLevel::Type(def) => {
+                    let env = self.program.clone();
+                    if let Some(v) = self.declare(def, &env)? {
+                        last = v;
+                    }
+                }
+                TopLevel::Def { name, clauses } => {
+                    let mut env = self.program.clone();
+                    last = self.eval_def(name, clauses, &mut env)?;
+                    self.program = env;
+                }
+                TopLevel::PatDef { pattern, value, eager, .. } => {
+                    let mut env = self.program.clone();
+                    last = self.pattern_binding(pattern, value, *eager, &mut env, true)?;
+                    self.program = env;
+                }
+                TopLevel::Expr(e) => {
+                    if let Some(opened) = is_use(e) {
+                        let mut env = self.program.clone();
+                        self.open(opened, &mut env)?;
+                        self.program = env;
+                        continue;
+                    }
+                    let env = self.program.clone();
+                    let v = self.eval(e, &env)?;
+                    last = self.run_stmt(v)?;
+                }
+            }
+        }
+        Ok(last)
+    }
+
+    // A statement's value: an action runs (its result the value).
+    fn run_stmt(&mut self, v: V) -> Result<V> {
+        let v = self.force(&v)?;
+        if let Value::Io(_) = &*v {
+            return self.run_io(v);
+        }
+        Ok(v)
+    }
+
+    pub fn run_io(&mut self, v: V) -> Result<V> {
+        let mut current = self.force(&v)?;
+        loop {
+            let Value::Io(f) = &*current else { return Ok(current) };
+            let f = f.clone();
+            match f(self)? {
+                IoStep::Done(v) => return Ok(v),
+                IoStep::Then(next) => current = self.force(&next)?,
+            }
+        }
+    }
+
+    // ---- binding
+
+    // Bind names as Haskell binds values: a name not visible here is defined
+    // for its whole scope; one visible here is rebound, a new version.
+    fn bind_names(&mut self, env: &mut Env, bindings: Vec<(Rc<str>, V)>) {
+        let mut rebound = vec![];
+        for (name, v) in bindings {
+            if env.get(&name).is_none() {
+                env.root().set(&name, v);
+            } else {
+                rebound.push((name, v));
+            }
+        }
+        if rebound.is_empty() {
+            return;
+        }
+        let next = scope(Some(env), true);
+        for (name, v) in rebound {
+            next.set(&name, v);
+        }
+        *env = next;
+    }
+
+    // The binding a name has in this scope (any of its versions).
+    fn scope_binding(env: &Env, name: &str) -> Option<V> {
+        let mut s = env.clone();
+        loop {
+            if let Some(v) = s.vars.borrow().get(name) {
+                return Some(v.clone());
+            }
+            if !s.version {
+                return None;
+            }
+            s = s.parent.clone().unwrap();
+        }
+    }
+
+    fn eval_def(&mut self, name: &Rc<str>, clauses: &[Clause], env: &mut Env) -> Result<V> {
+        let arity = clauses[0].params.len();
+        if clauses.iter().any(|c| c.params.len() != arity) {
+            return err(format!("every clause of {} takes {} parameters", name, arity));
+        }
+        let previous = env.get(name);
+        if arity >= 1 {
+            let own = previous.as_ref().filter(|p| Engine::scope_binding(env, name).is_some_and(|b| Rc::ptr_eq(&b, p)));
+            let own_fn = own.and_then(|p| match &**p {
+                Value::Clauses(f, applied) if applied.is_empty() && f.arity == arity => Some(f.clone()),
+                _ => None,
+            });
+            let mut all: Vec<Clause> = vec![];
+            let fallback = match (&own_fn, own) {
+                (Some(f), _) => {
+                    all.extend(f.clauses.iter().cloned());
+                    f.fallback.clone()
+                }
+                (None, Some(p)) if self.known_arity(p) == Some(arity) => Some(p.clone()),
+                _ => None,
+            };
+            all.extend(clauses.iter().cloned());
+            let child = scope(Some(env), false);
+            let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: all, arity, env: child.clone(), fallback }), vec![]));
+            child.set(name, f.clone());
+            self.bind_names(env, vec![(name.clone(), f.clone())]);
+            return Ok(f);
+        }
+        if upper(name) && clauses.len() > 1 {
+            return err(format!("{} is defined twice", name));
+        }
+        let body = &clauses[0].body;
+        let held = if literal(body) {
+            let child = scope(Some(env), false);
+            let v = self.eval(body, &child)?;
+            if matches!(&**body, Expr::Lambda { .. } | Expr::PatternLambda { .. }) {
+                child.set(name, v.clone());
+            }
+            v
+        } else {
+            thunk(body, env)
+        };
+        if env.get(name).is_none() {
+            env.root().set(name, held.clone());
+        } else {
+            self.bind_names(env, vec![(name.clone(), held.clone())]);
+            // (A rebinding's right side reads the version before it.)
+            if let Value::Thunk(cell) = &*held {
+                let pending = match &*cell.borrow() {
+                    Thunk::Pending(e, _) => Some(e.clone()),
+                    _ => None,
+                };
+                if let Some(e) = pending {
+                    *cell.borrow_mut() = Thunk::Pending(e, env.parent.clone().unwrap());
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    fn known_arity(&self, v: &V) -> Option<usize> {
+        match &**v {
+            Value::Native(n, applied) => Some(n.arity - applied.len()),
+            Value::Clauses(f, applied) => Some(f.arity - applied.len()),
+            Value::Closure { params, at, .. } => Some(params.len() - at),
+            _ => None,
+        }
+    }
+
+    fn pattern_binding(&mut self, pattern: &Pattern, value: &E, eager: bool, env: &mut Env, _top: bool) -> Result<V> {
+        let here = env.clone();
+        let mut v = self.eval(value, &here)?;
+        if eager {
+            v = self.run_stmt(v)?;
+        }
+        if let Pattern::Var(name) = pattern {
+            self.bind_names(env, vec![(name.clone(), v.clone())]);
+            return Ok(v);
+        }
+        let mut binds = vec![];
+        if !self.matches(pattern, &v, &here, &mut binds)? {
+            return err("pattern binding failed: the value does not match the pattern");
+        }
+        self.bind_names(env, binds);
+        Ok(v)
+    }
+
+    fn open(&mut self, opened: &E, env: &mut Env) -> Result<()> {
+        let here = env.clone();
+        let v = self.eval(opened, &here)?;
+        let v = self.force(&v)?;
+        let Value::Record(fields) = &*v else { return err("[..] opens a record") };
+        let binds = fields.clone();
+        self.bind_names(env, binds);
+        Ok(())
+    }
+
+    // A type declaration: new constructors, or a union of existing types.
+    fn declare(&mut self, def: &DataDef, env: &Env) -> Result<Option<V>> {
+        let fresh = def.variants.iter().all(|v| &*v.tag == "[]" || &*v.tag == "::" || &*v.tag == &*def.name || env.get(&v.tag).is_none());
+        let listed = def.variants.iter().any(|v| &*v.tag == "[]" || &*v.tag == "::");
+        if listed || def.variants.iter().any(|v| v.result.is_some()) {
+            // A family of lists, or a type function: its name a type.
+            env.root().set(&def.name, type_named(&def.name));
+            return Ok(None);
+        }
+        if def.variants.is_empty() || fresh {
+            let family = Rc::new(Family { name: def.name.clone(), def: def.clone(), env: scope(Some(env), false) });
+            let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: Some(family.clone()), choices: vec![], refine: None })));
+            env.root().set(&def.name, t.clone());
+            family.env.set(&def.name, t);
+            for v in &def.variants {
+                let value = if v.arity == 0 {
+                    Rc::new(Value::Variant { tag: v.tag.clone(), fields: vec![], family: Some(family.clone()) })
+                } else {
+                    let logic = v.logic.as_ref().map(|l| Rc::new(Value::Clauses(Rc::new(ClauseFn { name: v.tag.clone(), clauses: l.clauses.clone(), arity: v.arity, env: family.env.clone(), fallback: None }), vec![])));
+                    Rc::new(Value::Native(Native { kind: NativeKind::Constructor { tag: v.tag.clone(), family: Some(family.clone()), logic }, arity: v.arity }, vec![]))
+                };
+                env.root().set(&v.tag, value.clone());
+                family.env.set(&v.tag, value);
+            }
+            return Ok(None);
+        }
+        // A union of existing types (List a = Nil | Cons a (List a)): its
+        // alternatives' values; the list's own constructors make the list type.
+        let mut members = vec![];
+        let mut list_parts = 0;
+        for v in &def.variants {
+            let Some(bound) = env.get(&v.tag) else {
+                let typed = def.variants.iter().find(|w| env.get(&w.tag).is_some()).map(|w| w.tag.to_string()).unwrap_or_default();
+                return err(format!("{} mixes a type ({}) and a new constructor ({}): its alternatives are all types (a union) or all new (a declaration)", def.name, typed, v.tag));
+            };
+            let bound = self.force(&bound)?;
+            match &*bound {
+                Value::Nil => list_parts += 1,
+                Value::Native(Native { kind: NativeKind::Named(n), .. }, a) if &**n == "intrinsics.cons" && a.is_empty() => list_parts += 1,
+                _ => members.push(bound.clone()),
+            }
+        }
+        let t = if list_parts == def.variants.len() {
+            type_named("List")
+        } else {
+            Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: members, refine: None })))
+        };
+        env.root().set(&def.name, t);
+        Ok(None)
+    }
+
+    // ---- evaluation
+
+    pub fn force(&mut self, v: &V) -> Result<V> {
+        let mut v = v.clone();
+        loop {
+            let Value::Thunk(cell) = &*v else { return Ok(v) };
+            let state = std::mem::replace(&mut *cell.borrow_mut(), Thunk::Busy);
+            let computed = match state {
+                Thunk::Done(x) => {
+                    *cell.borrow_mut() = Thunk::Done(x.clone());
+                    v = x;
+                    continue;
+                }
+                Thunk::Busy => {
+                    *cell.borrow_mut() = Thunk::Busy;
+                    return err("call stack overflow");
+                }
+                Thunk::Pending(e, env) => match self.eval(&e, &env).and_then(|x| self.force(&x)) {
+                    Ok(x) => x,
+                    Err(error) => {
+                        *cell.borrow_mut() = Thunk::Pending(e, env);
+                        return Err(error);
+                    }
+                },
+                Thunk::Deferred(f) => match f(self).and_then(|x| self.force(&x)) {
+                    Ok(x) => x,
+                    Err(error) => {
+                        // (A failed deferred value fails again where it is read.)
+                        let e2 = error.clone();
+                        *cell.borrow_mut() = Thunk::Deferred(Box::new(move |_| Err(e2)));
+                        return Err(error);
+                    }
+                },
+            };
+            *cell.borrow_mut() = Thunk::Done(computed.clone());
+            return Ok(computed);
+        }
+    }
+
+    fn lookup(&self, name: &str, env: &Env) -> Result<V> {
+        match env.get(name) {
+            Some(v) => Ok(v),
+            None => {
+                let mut names = vec![];
+                let mut s = Some(env.clone());
+                while let Some(sc) = s {
+                    names.extend(sc.vars.borrow().keys().map(|k| k.to_string()));
+                    s = sc.parent.clone();
+                }
+                let e = runtime(format!("unbound variable '{}'", name));
+                Err(match crate::error::did_you_mean(name, &names) {
+                    Some(near) => e.hint(format!("did you mean '{}'?", near)),
+                    None => e,
+                })
+            }
+        }
+    }
+
+    // An argument: held as written, computed when needed.
+    fn argument(&mut self, a: &E, env: &Env) -> Result<V> {
+        Ok(match &**a {
+            Expr::Int(_) | Expr::Float(_) | Expr::Numeric(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Char(_) => self.eval(a, env)?,
+            Expr::Var(n) => match env.get(n) {
+                Some(v) => v,
+                None => thunk(a, env),
+            },
+            _ => thunk(a, env),
+        })
+    }
+
+    pub fn eval(&mut self, e: &E, env: &Env) -> Result<V> {
+        self.depth += 1;
+        if self.depth > STACK_LIMIT {
+            self.depth -= 1;
+            return err("call stack overflow");
+        }
+        let r = self.eval_loop(e.clone(), env.clone());
+        self.depth -= 1;
+        r
+    }
+
+    fn eval_loop(&mut self, mut e: E, mut env: Env) -> Result<V> {
+        loop {
+            self.tick()?;
+            let step = match &*e {
+                Expr::Int(v) => return Ok(num(Numeric::Int(v.clone()))),
+                Expr::Float(v) => return Ok(num(Numeric::Float(*v))),
+                Expr::Numeric(n) => return Ok(num(n.clone())),
+                Expr::Bool(b) => return Ok(boolean(*b)),
+                Expr::Str(s) => return Ok(Rc::new(Value::Str(s.clone(), 0))),
+                Expr::Char(c) => return Ok(Rc::new(Value::Char(*c))),
+                Expr::Placeholder => {
+                    return Err(runtime("_ stands for nothing here: it is data as a definition's body, any as a type's argument, any value in a pattern").hint("code still to write is fail \"todo\""))
+                }
+                Expr::Var(n) => return self.lookup(n, &env),
+                Expr::Binop { op, l, r, reassociate } => {
+                    if *reassociate {
+                        let fixities = self.fixities.clone();
+                        let regrouped = parser::reassociate(&e, &|o: &str| -> Fixity {
+                            fixities.get(o).or_else(|| parser::prelude_fixities().get(o)).copied().unwrap_or(parser::DEFAULT_FIXITY)
+                        })?;
+                        let Expr::Binop { op, l, r, .. } = &*regrouped else { e = regrouped; continue };
+                        self.call2(op, l, r, &env)?
+                    } else {
+                        self.call2(op, l, r, &env)?
+                    }
+                }
+                Expr::Pipe { x, f } => self.call2("$", f, x, &env)?,
+                Expr::Unop { op, e: x } => {
+                    let f = self.lookup(if *op == UnOp::Not { "not" } else { "negate" }, &env)?;
+                    let a = self.argument(x, &env)?;
+                    self.apply(&f, a)?
+                }
+                Expr::Ternary { cond, then, els } => {
+                    let truthy = self.lookup("truthy", &env)?;
+                    let c = self.argument(cond, &env)?;
+                    let t = self.apply_value(&truthy, c)?;
+                    let t = self.force(&t)?;
+                    match &*t {
+                        Value::Bool(true) => Step::Tail(then.clone(), env.clone()),
+                        Value::Bool(false) => Step::Tail(els.clone(), env.clone()),
+                        _ => {
+                            let handlers = Rc::new(Value::Record(vec![("True".into(), thunk(then, &env)), ("False".into(), thunk(els, &env))]));
+                            self.apply(&t, handlers)?
+                        }
+                    }
+                }
+                Expr::App { f, a, ascribed, .. } => {
+                    let head = self.eval(f, &env)?;
+                    let arg = self.argument(a, &env)?;
+                    if *ascribed {
+                        Step::Val(self.ascribe(&head, arg)?)
+                    } else {
+                        self.apply(&head, arg)?
+                    }
+                }
+                Expr::Lambda { params, body } => {
+                    return Ok(Rc::new(Value::Closure { params: params.clone().into(), at: 0, body: body.clone(), env: env.clone(), applied: vec![] }))
+                }
+                Expr::PatternLambda { params, body, guard } => {
+                    let clause = Clause { params: params.clone(), body: body.clone(), guard: guard.clone() };
+                    return Ok(Rc::new(Value::Clauses(Rc::new(ClauseFn { name: "<lambda>".into(), clauses: vec![clause], arity: params.len(), env: env.clone(), fallback: None }), vec![])));
+                }
+                Expr::List { v, .. } => {
+                    if v.iter().any(|x| matches!(&**x, Expr::StmDef { .. } | Expr::PatDef { .. } | Expr::TypeDef(_)) || is_use(x).is_some()) {
+                        return err("a list of bindings (code) is not yet supported by the Rust interpreter");
+                    }
+                    let mut l = nil();
+                    for x in v.iter().rev() {
+                        l = cons(self.argument(x, &env)?, l);
+                    }
+                    return Ok(l);
+                }
+                Expr::Range { lo, second, hi } => {
+                    let name = match (second.is_some(), hi.is_some()) {
+                        (false, false) => "enumFrom",
+                        (true, false) => "enumFromThen",
+                        (false, true) => "enumFromTo",
+                        (true, true) => "enumFromThenTo",
+                    };
+                    let mut f = self.lookup(name, &env)?;
+                    for x in [Some(lo), second.as_ref(), hi.as_ref()].into_iter().flatten() {
+                        let a = self.argument(x, &env)?;
+                        f = self.apply_value(&f, a)?;
+                    }
+                    return Ok(f);
+                }
+                Expr::Record { v, items, declared } => {
+                    if items.is_some() || declared.is_some() || v.iter().any(|(k, _)| &**k == "_") {
+                        return self.record_block(v, items.as_deref(), &env);
+                    }
+                    let mut fields = vec![];
+                    for (k, x) in v {
+                        fields.push((k.clone(), self.argument(x, &env)?));
+                    }
+                    return Ok(Rc::new(Value::Record(fields)));
+                }
+                Expr::RecordAccess { rec, field, argument, scoped } => {
+                    if *scoped {
+                        let block = rc(Expr::Block { stmts: vec![opening(rec.clone()), argument.clone().unwrap()], style: '{' });
+                        e = block;
+                        continue;
+                    }
+                    let r = self.eval(rec, &env)?;
+                    self.apply(&r, string(field))?
+                }
+                Expr::Pluck { rec, entries, quoted, .. } => {
+                    if !quoted {
+                        return err("record selection expects literal field names");
+                    }
+                    let r = self.eval(rec, &env)?;
+                    let all_keys = entries.iter().all(|x| matches!(x, Entry::Key(_)));
+                    if all_keys {
+                        let mut items = vec![];
+                        for x in entries {
+                            if let Entry::Key(k) = x {
+                                items.push(self.apply_value(&r, string(k))?);
+                            }
+                        }
+                        return Ok(list_of(items));
+                    }
+                    let mut fields = vec![];
+                    for x in entries {
+                        if let Entry::Renamed(key, name) = x {
+                            fields.push((Rc::<str>::from(name.as_str()), self.apply_value(&r, string(key))?));
+                        }
+                    }
+                    return Ok(Rc::new(Value::Record(fields)));
+                }
+                Expr::Block { stmts, .. } => {
+                    if let Some(done) = self.do_expansion(&e) {
+                        e = done;
+                        continue;
+                    }
+                    if stmts.is_empty() {
+                        return Ok(nil());
+                    }
+                    if stmts.len() == 1 && !binds(&stmts[0]) {
+                        let v = self.eval(&stmts[0], &env)?;
+                        return self.force(&v);
+                    }
+                    let mut child = scope(Some(&env), false);
+                    let mut result = None;
+                    for (n, s) in stmts.iter().enumerate() {
+                        let last = n == stmts.len() - 1;
+                        if last && !binds(s) {
+                            let v = self.eval(s, &child)?;
+                            result = Some(self.force(&v)?);
+                            break;
+                        }
+                        self.run_statement(s, &mut child)?;
+                    }
+                    return Ok(result.unwrap_or_else(nil));
+                }
+                Expr::StmDef { .. } | Expr::TypeDef(_) => return err("internal error: a definition used as an expression"),
+                Expr::PatDef { pattern, value, eager, .. } => {
+                    let mut child = env.clone();
+                    return self.pattern_binding(pattern, value, *eager, &mut child, false);
+                }
+                Expr::SetItem { .. } | Expr::SetFields { .. } => return err("assignment is not yet supported by the Rust interpreter"),
+            };
+            match step {
+                Step::Val(v) => return Ok(v),
+                Step::Tail(body, scope) => {
+                    e = body;
+                    env = scope;
+                }
+            }
+        }
+    }
+
+    // A block's statement that binds (or runs, in a do-block's expansion).
+    fn run_statement(&mut self, s: &E, env: &mut Env) -> Result<()> {
+        match &**s {
+            Expr::StmDef { name, clauses, .. } => {
+                self.eval_def(name, clauses, env)?;
+            }
+            Expr::TypeDef(def) => {
+                let here = env.clone();
+                self.declare(def, &here)?;
+            }
+            Expr::PatDef { pattern, value, eager, .. } => {
+                self.pattern_binding(pattern, value, *eager, env, false)?;
+            }
+            _ => {
+                if let Some(opened) = is_use(s) {
+                    return self.open(opened, env);
+                }
+                let here = env.clone();
+                let v = self.eval(s, &here)?;
+                self.force(&v)?;
+            }
+        }
+        Ok(())
+    }
+
+    // A record written as its items: each field in scope for those after it.
+    fn record_block(&mut self, fields: &[(Rc<str>, E)], _items: Option<&[E]>, env: &Env) -> Result<V> {
+        let mut out: Vec<(Rc<str>, V)> = vec![];
+        let mut here = scope(Some(env), false);
+        for (k, x) in fields {
+            if &**k == "_" {
+                let spread = self.eval(x, &here)?;
+                let spread = self.force(&spread)?;
+                let Value::Record(fs) = &*spread else { return err("[..] opens a record") };
+                for (name, v) in fs {
+                    out.retain(|(n, _)| n != name);
+                    out.push((name.clone(), v.clone()));
+                    here = scope(Some(&here), false);
+                    here.set(name, v.clone());
+                }
+                continue;
+            }
+            let v = if literal(x) { self.eval(x, &here)? } else { thunk(x, &here) };
+            out.retain(|(n, _)| n != k);
+            out.push((k.clone(), v.clone()));
+            here = scope(Some(&here), false);
+            here.set(k, v);
+        }
+        Ok(Rc::new(Value::Record(out)))
+    }
+
+    // do-block expansion: { s1; e; rest } is { s1; e >>= _ -> { rest } }.
+    fn do_expansion(&mut self, e: &E) -> Option<E> {
+        let Expr::Block { stmts, .. } = &**e else { return None };
+        let runs = |stmts: &[E]| stmts.iter().enumerate().position(|(n, s)| match &**s {
+            Expr::PatDef { eager, .. } => *eager,
+            _ => !binds(s) && n < stmts.len() - 1,
+        });
+        runs(stmts)?;
+        if let Some(done) = self.do_blocks.get(&Rc::as_ptr(e)) {
+            return Some(done.clone());
+        }
+        fn chain(stmts: &[E], runs: &dyn Fn(&[E]) -> Option<usize>) -> E {
+            let Some(first) = runs(stmts) else { return rc(Expr::Block { stmts: stmts.to_vec(), style: '{' }) };
+            let s = &stmts[first];
+            let rest = &stmts[first + 1..];
+            let call = |m: E, k: E| app(app(var(">>="), m), k);
+            let step = match &**s {
+                Expr::PatDef { pattern, value, .. } => {
+                    if rest.is_empty() {
+                        value.clone()
+                    } else {
+                        let k = chain(rest, runs);
+                        let lambda = match pattern {
+                            Pattern::Var(_) | Pattern::Wildcard => rc(Expr::PatternLambda { params: vec![pattern.clone()], body: k, guard: None }),
+                            _ => rc(Expr::PatternLambda {
+                                params: vec![Pattern::Var("$bound".into())],
+                                body: binop("~", var("$bound"), list(vec![
+                                    rc(Expr::PatternLambda { params: vec![pattern.clone()], body: k, guard: None }),
+                                    rc(Expr::PatternLambda { params: vec![Pattern::Wildcard], body: app(var("throw"), rc(Expr::Str("pattern match failure in a do-block's <-".into()))), guard: None }),
+                                ])),
+                                guard: None,
+                            }),
+                        };
+                        call(value.clone(), lambda)
+                    }
+                }
+                _ => call(s.clone(), rc(Expr::PatternLambda { params: vec![Pattern::Wildcard], body: chain(rest, runs), guard: None })),
+            };
+            let mut out = stmts[..first].to_vec();
+            out.push(step);
+            rc(Expr::Block { stmts: out, style: '{' })
+        }
+        let done = chain(stmts, &runs);
+        self.do_blocks.insert(Rc::as_ptr(e), done.clone());
+        Some(done)
+    }
+
+    fn call2(&mut self, op: &str, l: &E, r: &E, env: &Env) -> Result<Step> {
+        let f = self.lookup(op, env)?;
+        let a = self.argument(l, env)?;
+        let g = self.apply_value(&f, a)?;
+        let b = self.argument(r, env)?;
+        self.apply(&g, b)
+    }
+
+    // f applied to arg, computed to a value.
+    pub fn apply_value(&mut self, f: &V, arg: V) -> Result<V> {
+        match self.apply(f, arg)? {
+            Step::Val(v) => Ok(v),
+            Step::Tail(e, env) => self.eval(&e, &env),
+        }
+    }
+
+    pub fn apply(&mut self, f: &V, arg: V) -> Result<Step> {
+        let f = self.force(f)?;
+        match &*f {
+            Value::Closure { params, at, body, env, applied } => {
+                let child = parameters(env);
+                child.set(&params[*at], arg.clone());
+                if at + 1 == params.len() {
+                    return Ok(Step::Tail(body.clone(), child));
+                }
+                let mut applied = applied.clone();
+                applied.push(arg);
+                Ok(Step::Val(Rc::new(Value::Closure { params: params.clone(), at: at + 1, body: body.clone(), env: child, applied })))
+            }
+            Value::Clauses(cf, applied) => {
+                let mut args = applied.clone();
+                args.push(arg);
+                if args.len() < cf.arity {
+                    return Ok(Step::Val(Rc::new(Value::Clauses(cf.clone(), args))));
+                }
+                for c in &cf.clauses {
+                    let mut binds = vec![];
+                    let mut fits = true;
+                    for (p, a) in c.params.iter().zip(&args) {
+                        if !self.matches(p, a, &cf.env, &mut binds)? {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    if !fits {
+                        continue;
+                    }
+                    let child = parameters(&cf.env);
+                    for (n, v) in binds {
+                        child.set(&n, v);
+                    }
+                    if let Some(g) = &c.guard {
+                        let t = self.eval(g, &child)?;
+                        if !self.truthy(&t)? {
+                            continue;
+                        }
+                    }
+                    return Ok(Step::Tail(c.body.clone(), child));
+                }
+                if let Some(fallback) = &cf.fallback {
+                    let mut g = fallback.clone();
+                    for a in args {
+                        g = self.apply_value(&g, a)?;
+                    }
+                    return Ok(Step::Val(g));
+                }
+                Err(runtime(format!("no clause of '{}' matches the given arguments", cf.name)).hint("the definition's patterns don't cover this input"))
+            }
+            Value::Native(n, applied) => {
+                let mut args = applied.clone();
+                args.push(arg);
+                if args.len() < n.arity {
+                    return Ok(Step::Val(Rc::new(Value::Native(n.clone(), args))));
+                }
+                match &n.kind {
+                    NativeKind::Named(name) => self.call_native(name, args),
+                    NativeKind::Constructor { tag, family, logic } => match logic {
+                        Some(l) => {
+                            let mut g = l.clone();
+                            for a in args {
+                                g = self.apply_value(&g, a)?;
+                            }
+                            Ok(Step::Val(g))
+                        }
+                        None => Ok(Step::Val(Rc::new(Value::Variant { tag: tag.clone(), fields: args, family: family.clone() }))),
+                    },
+                }
+            }
+            Value::Type(t) => {
+                let mut arguments = t.arguments.clone();
+                arguments.push(arg);
+                Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: t.name.clone(), arguments, family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone() })))))
+            }
+            Value::Mutable(cell) => {
+                let inner = cell.borrow().clone();
+                self.apply(&inner, arg)
+            }
+            Value::Io(_) => err("cannot call a non-function (io)"),
+            _ => Ok(Step::Val(self.builtin_get(&f, arg)?)),
+        }
+    }
+
+    // A value that is not a function, applied: a Bool or a constructed value
+    // given a record of handlers is taken apart by them; a list, string or
+    // record given an index or key is indexed.
+    fn builtin_get(&mut self, v: &V, arg: V) -> Result<V> {
+        let k = self.force(&arg)?;
+        if let Value::Record(handlers) = &*k {
+            let tag: Option<(Rc<str>, Vec<V>)> = match &**v {
+                Value::Bool(b) => Some((if *b { "True" } else { "False" }.into(), vec![])),
+                Value::Variant { tag, fields, .. } => Some((tag.clone(), fields.clone())),
+                Value::Nil => Some(("Nil".into(), vec![])),
+                Value::Cons(h, t) => Some(("Cons".into(), vec![h.clone(), t.clone()])),
+                _ => None,
+            };
+            if let Some((tag, fields)) = tag {
+                if let Some((_, h)) = handlers.iter().find(|(name, _)| *name == tag) {
+                    let mut g = h.clone();
+                    for f in fields {
+                        g = self.apply_value(&g, f)?;
+                    }
+                    return Ok(g);
+                }
+                return err(format!("no handler for {}", tag));
+            }
+        }
+        match (&**v, &*k) {
+            (Value::Record(fields), Value::Str(..)) => {
+                let key = self.text_of(&k)?;
+                match fields.iter().rev().find(|(name, _)| **name == *key) {
+                    Some((_, x)) => Ok(x.clone()),
+                    None => err(format!("no field '{}'", key)),
+                }
+            }
+            (_, Value::Num(n)) => {
+                let Some(i) = (match n {
+                    Numeric::Int(i) => i.to_i64(),
+                    _ => None,
+                }) else {
+                    return err("an index is an exact integer");
+                };
+                let i = if i < 0 { self.elements(v)?.len() as i64 + i } else { i };
+                let mut cur = v.clone();
+                let mut k = 0;
+                while let Some((h, t)) = if i >= 0 { self.cell(&cur)? } else { None } {
+                    if k == i {
+                        return Ok(h);
+                    }
+                    k += 1;
+                    cur = t;
+                }
+                err(format!("index {} is out of range", n_text(n)))
+            }
+            _ => err(format!("cannot call a non-function ({})", show::kind_name(v))),
+        }
+    }
+
+    // ---- lists and text
+
+    // One step of the run's budget, if it has one.
+    fn tick(&mut self) -> Result<()> {
+        if let Some(b) = &mut self.budget {
+            if *b == 0 || self.stdout.len() > 1 << 22 {
+                return err("the run's step budget is spent");
+            }
+            *b -= 1;
+        }
+        Ok(())
+    }
+
+    // A list's first cell: its head and tail, or None when it is empty.
+    pub fn cell(&mut self, v: &V) -> Result<Option<(V, V)>> {
+        self.tick()?;
+        let v = self.force(v)?;
+        Ok(match &*v {
+            Value::Nil => None,
+            Value::Cons(h, t) => Some((h.clone(), t.clone())),
+            Value::Str(s, at) => {
+                let rest = &s[*at..];
+                match rest.chars().next() {
+                    None => None,
+                    Some(c) => Some((Rc::new(Value::Char(c)), Rc::new(Value::Str(s.clone(), at + c.len_utf8())))),
+                }
+            }
+            _ => return err(format!("expected a list, not {}", show::kind_name(&v))),
+        })
+    }
+    pub fn is_list(&mut self, v: &V) -> Result<bool> {
+        let v = self.force(v)?;
+        Ok(matches!(&*v, Value::Nil | Value::Cons(..) | Value::Str(..)))
+    }
+    pub fn elements(&mut self, v: &V) -> Result<Vec<V>> {
+        let mut out = vec![];
+        let mut cur = v.clone();
+        while let Some((h, t)) = self.cell(&cur)? {
+            out.push(h);
+            cur = t;
+        }
+        Ok(out)
+    }
+    pub fn text_of(&mut self, v: &V) -> Result<String> {
+        let v = self.force(v)?;
+        if let Value::Str(s, at) = &*v {
+            return Ok(s[*at..].to_string());
+        }
+        let mut out = String::new();
+        for x in self.elements(&v)? {
+            let x = self.force(&x)?;
+            match &*x {
+                Value::Char(c) => out.push(*c),
+                _ => return err("expected a String"),
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn truthy(&mut self, v: &V) -> Result<bool> {
+        let v = self.force(v)?;
+        Ok(match &*v {
+            Value::Bool(b) => *b,
+            Value::Num(n) => !numbers::is_zero(n),
+            Value::Nil => false,
+            Value::Str(s, at) => *at < s.len(),
+            Value::Record(f) => !f.is_empty(),
+            _ => true,
+        })
+    }
+
+    // ---- patterns
+
+    pub fn matches(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        match p {
+            Pattern::Wildcard => Ok(true),
+            Pattern::Var(n) => {
+                binds.push((n.clone(), v.clone()));
+                Ok(true)
+            }
+            Pattern::Int(k) => {
+                let x = self.force(v)?;
+                Ok(matches!(&*x, Value::Num(n) if numbers::equal(n, &Numeric::Int(k.clone()))))
+            }
+            Pattern::Float(k) => {
+                let x = self.force(v)?;
+                Ok(matches!(&*x, Value::Num(n) if numbers::equal(n, &Numeric::Float(*k))))
+            }
+            Pattern::Bool(b) => {
+                let x = self.force(v)?;
+                Ok(matches!(&*x, Value::Bool(y) if y == b))
+            }
+            Pattern::Char(c) => {
+                let x = self.force(v)?;
+                Ok(matches!(&*x, Value::Char(y) if y == c))
+            }
+            Pattern::Str(s) => {
+                if !self.is_list(v)? {
+                    return Ok(false);
+                }
+                Ok(self.text_of(v).is_ok_and(|t| *t == **s))
+            }
+            Pattern::List(ps) => {
+                let mut cur = v.clone();
+                for q in ps {
+                    if !self.is_list(&cur)? {
+                        return Ok(false);
+                    }
+                    let Some((h, t)) = self.cell(&cur)? else { return Ok(false) };
+                    if !self.matches(q, &h, env, binds)? {
+                        return Ok(false);
+                    }
+                    cur = t;
+                }
+                Ok(self.is_list(&cur)? && self.cell(&cur)?.is_none())
+            }
+            Pattern::Cons { head, tail, op: None } => {
+                if !self.is_list(v)? {
+                    return Ok(false);
+                }
+                let Some((h, t)) = self.cell(v)? else { return Ok(false) };
+                Ok(self.matches(head, &h, env, binds)? && self.matches(tail, &t, env, binds)?)
+            }
+            Pattern::Cons { head, tail, op: Some(op) } => {
+                let x = self.force(v)?;
+                match &*x {
+                    Value::Variant { tag, fields, .. } if tag == op && fields.len() == 2 => {
+                        let (a, b) = (fields[0].clone(), fields[1].clone());
+                        Ok(self.matches(head, &a, env, binds)? && self.matches(tail, &b, env, binds)?)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            Pattern::As { left, right } => Ok(self.matches(left, v, env, binds)? && self.matches(right, v, env, binds)?),
+            Pattern::Range { lo, hi } => {
+                let x = self.force(v)?;
+                Ok(matches!(&*x, Value::Num(Numeric::Int(n)) if n >= lo && n <= hi))
+            }
+            Pattern::RecPat(entries) => {
+                let x = self.force(v)?;
+                let Value::Record(fields) = &*x else { return Ok(false) };
+                for (key, name) in entries {
+                    if &**key == "_" {
+                        let rest: Vec<(Rc<str>, V)> = fields.iter().filter(|(k, _)| !entries.iter().any(|(e, _)| e == k)).cloned().collect();
+                        if &**name != "_" {
+                            binds.push((name.clone(), Rc::new(Value::Record(rest))));
+                        }
+                        continue;
+                    }
+                    match fields.iter().rev().find(|(k, _)| k == key) {
+                        Some((_, f)) => {
+                            if &**name != "_" {
+                                binds.push((name.clone(), f.clone()));
+                            }
+                        }
+                        None => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::TypeBind { name, value } => {
+                if &**name != "_" {
+                    let t = self.type_of(v)?;
+                    binds.push((name.clone(), t));
+                }
+                self.matches(value, v, env, binds)
+            }
+            Pattern::Schema { type_, value, .. } => {
+                let t = self.eval(type_, env)?;
+                match self.member(&t, v)? {
+                    Some(x) => self.matches(value, &x, env, binds),
+                    None => Ok(false),
+                }
+            }
+            Pattern::Constr { tag, args, typed: true, .. } => {
+                let mut t = self.lookup(tag, env)?;
+                let (types, value) = args.split_at(args.len() - 1);
+                for a in types {
+                    let arg = match a {
+                        Pattern::Wildcard => type_named("_"),
+                        Pattern::Var(n) => self.lookup(n, env).unwrap_or_else(|_| type_named("_")),
+                        Pattern::Constr { tag, args, .. } if args.is_empty() => self.lookup(tag, env)?,
+                        Pattern::Int(k) => num(Numeric::Int(k.clone())),
+                        _ => type_named("_"),
+                    };
+                    t = self.apply_value(&t, arg)?;
+                }
+                match self.member(&t, v)? {
+                    Some(x) => self.matches(&value[0], &x, env, binds),
+                    None => Ok(false),
+                }
+            }
+            Pattern::Constr { tag, args, .. } => {
+                let bound = env.get(tag);
+                let bound = match bound {
+                    Some(b) => Some(self.force(&b)?),
+                    None => None,
+                };
+                match bound.as_deref() {
+                    // A name bound to a value that is no constructor matches that value.
+                    Some(Value::Type(_)) | Some(Value::Nil) | Some(Value::Num(_)) | Some(Value::Bool(_)) | Some(Value::Str(..)) if args.is_empty() => {
+                        let b = bound.clone().unwrap();
+                        self.equal(&b, v)
+                    }
+                    _ => {
+                        let x = self.force(v)?;
+                        match &*x {
+                            Value::Variant { tag: t, fields, .. } if t == tag && fields.len() == args.len() => {
+                                let fields = fields.clone();
+                                for (q, f) in args.iter().zip(&fields) {
+                                    if !self.matches(q, f, env, binds)? {
+                                        return Ok(false);
+                                    }
+                                }
+                                Ok(true)
+                            }
+                            _ => Ok(false),
+                        }
+                    }
+                }
+            }
+            Pattern::Guarded { .. } => err("a guarded pattern needs a clause"),
+        }
+    }
+
+    // v as a member of type t (converted losslessly), or None.
+    pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
+        let t = self.force(t)?;
+        let Value::Type(ty) = &*t else {
+            return err(format!("{} is not a type", show::kind_name(&t)));
+        };
+        if !ty.choices.is_empty() {
+            for c in ty.choices.clone() {
+                if let Some(x) = self.member(&c, v)? {
+                    if let Some(cond) = &ty.refine {
+                        let ok = self.apply_value(cond, x.clone())?;
+                        if !self.truthy(&ok)? {
+                            return Ok(None);
+                        }
+                    }
+                    return Ok(Some(x));
+                }
+            }
+            return Ok(None);
+        }
+        if let Some(family) = &ty.family {
+            let x = self.force(v)?;
+            return Ok(match &*x {
+                Value::Variant { family: Some(f), .. } if Rc::ptr_eq(f, family) => Some(x.clone()),
+                _ => None,
+            });
+        }
+        let x = self.force(v)?;
+        let int_of = |x: &Value| -> Option<BigInt> {
+            match x {
+                Value::Num(Numeric::Int(n)) => Some(n.clone()),
+                Value::Num(Numeric::Float(f)) => BigInt::from_f64(*f),
+                _ => None,
+            }
+        };
+        Ok(match &*ty.name {
+            "_" | "$any" | "Dynamic" => Some(x),
+            "Int" | "Int64" | "Int32" | "Int16" | "Int8" => int_of(&x).map(|n| num(Numeric::Int(n))),
+            "UInt" | "UInt64" | "UInt32" | "UInt16" | "UInt8" => int_of(&x).filter(|n| !n.is_negative()).map(|n| num(Numeric::Int(n))),
+            "Float" | "Float64" | "Float32" => match &*x {
+                Value::Num(n) if !matches!(n, Numeric::Complex(..)) => Some(num(Numeric::Float(numbers::as_float(n)))),
+                _ => None,
+            },
+            "Number" | "Complex" => matches!(&*x, Value::Num(_)).then_some(x.clone()),
+            "Rational" => matches!(&*x, Value::Num(n) if numbers::exact(n) && !matches!(n, Numeric::Complex(..))).then_some(x.clone()),
+            "String" => (matches!(&*x, Value::Str(..)) || (self.is_list(&x)? && self.text_of(&x).is_ok())).then_some(x.clone()),
+            "Char" => matches!(&*x, Value::Char(_)).then_some(x.clone()),
+            "Bool" => matches!(&*x, Value::Bool(_)).then_some(x.clone()),
+            "Record" => matches!(&*x, Value::Record(_)).then_some(x.clone()),
+            "Type" => matches!(&*x, Value::Type(_)).then_some(x.clone()),
+            "Function" => matches!(&*x, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)).then_some(x.clone()),
+            "IO" => matches!(&*x, Value::Io(_)).then_some(x.clone()),
+            "List" => self.is_list(&x)?.then_some(x.clone()),
+            "HashMap" => None,
+            _ => None,
+        })
+    }
+
+    pub fn type_of(&mut self, v: &V) -> Result<V> {
+        let v = self.force(v)?;
+        Ok(type_named(match &*v {
+            Value::Num(Numeric::Int(_)) => "Int",
+            Value::Num(Numeric::Float(_)) => "Float",
+            Value::Num(Numeric::Rat(..)) => "Rational",
+            Value::Num(Numeric::Complex(..)) => "Complex",
+            Value::Bool(_) => "Bool",
+            Value::Str(..) => "String",
+            Value::Char(_) => "Char",
+            Value::Nil | Value::Cons(..) => "List",
+            Value::Record(_) => "Record",
+            Value::Variant { family: Some(f), .. } => return Ok(type_named(&f.name)),
+            Value::Variant { tag, .. } => return Ok(type_named(tag)),
+            Value::Type(_) => "Type",
+            Value::Io(_) => "IO",
+            _ => "Function",
+        }))
+    }
+
+    // e : T: the value as a member of T.
+    fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
+        let tf = self.force(t)?;
+        if !matches!(&*tf, Value::Type(_)) {
+            // A function type's check (the parser makes a typed lambda).
+            return self.apply_value(&tf, v);
+        }
+        match self.member(&tf, &v)? {
+            Some(x) => Ok(x),
+            None => {
+                let v = self.force(&v)?;
+                err(format!("a {} is not a {}", show::kind_name(&v), show::render(self, &tf, false)?))
+            }
+        }
+    }
+
+    // Structural equality: numbers by value, lists and records item by item.
+    pub fn equal(&mut self, a: &V, b: &V) -> Result<bool> {
+        let (a, b) = (self.force(a)?, self.force(b)?);
+        let listy = |x: &Value| matches!(x, Value::Nil | Value::Cons(..) | Value::Str(..));
+        if listy(&a) && listy(&b) {
+            if let (Value::Str(s, i), Value::Str(t, j)) = (&*a, &*b) {
+                return Ok(s[*i..] == t[*j..]);
+            }
+            let (mut x, mut y) = (a.clone(), b.clone());
+            loop {
+                match (self.cell(&x)?, self.cell(&y)?) {
+                    (None, None) => return Ok(true),
+                    (Some((h, t)), Some((g, u))) => {
+                        if !self.equal(&h, &g)? {
+                            return Ok(false);
+                        }
+                        x = t;
+                        y = u;
+                    }
+                    _ => return Ok(false),
+                }
+            }
+        }
+        Ok(match (&*a, &*b) {
+            (Value::Num(x), Value::Num(y)) => numbers::equal(x, y),
+            (Value::Bool(x), Value::Bool(y)) => x == y,
+            (Value::Char(x), Value::Char(y)) => x == y,
+            (Value::Record(x), Value::Record(y)) => {
+                if x.len() != y.len() {
+                    return Ok(false);
+                }
+                let (x, y) = (x.clone(), y.clone());
+                for (k, v) in &x {
+                    match y.iter().find(|(j, _)| j == k) {
+                        Some((_, w)) => {
+                            if !self.equal(v, w)? {
+                                return Ok(false);
+                            }
+                        }
+                        None => return Ok(false),
+                    }
+                }
+                true
+            }
+            (Value::Variant { tag: t, fields: f, .. }, Value::Variant { tag: u, fields: g, .. }) => {
+                if t != u || f.len() != g.len() {
+                    return Ok(false);
+                }
+                let (f, g) = (f.clone(), g.clone());
+                for (x, y) in f.iter().zip(&g) {
+                    if !self.equal(x, y)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Value::Type(x), Value::Type(y)) => x.name == y.name && x.arguments.len() == y.arguments.len(),
+            _ => Rc::ptr_eq(&a, &b),
+        })
+    }
+
+    fn compare(&mut self, a: &V, b: &V) -> Result<Option<std::cmp::Ordering>> {
+        let (a, b) = (self.force(a)?, self.force(b)?);
+        match (&*a, &*b) {
+            (Value::Num(x), Value::Num(y)) => numbers::compare(x, y),
+            (Value::Char(x), Value::Char(y)) => Ok(Some(x.cmp(y))),
+            (Value::Bool(x), Value::Bool(y)) => Ok(Some(x.cmp(y))),
+            _ if self.is_list(&a)? && self.is_list(&b)? => {
+                let (mut x, mut y) = (a.clone(), b.clone());
+                loop {
+                    match (self.cell(&x)?, self.cell(&y)?) {
+                        (None, None) => return Ok(Some(std::cmp::Ordering::Equal)),
+                        (None, Some(_)) => return Ok(Some(std::cmp::Ordering::Less)),
+                        (Some(_), None) => return Ok(Some(std::cmp::Ordering::Greater)),
+                        (Some((h, t)), Some((g, u))) => {
+                            match self.compare(&h, &g)? {
+                                Some(std::cmp::Ordering::Equal) => {}
+                                other => return Ok(other),
+                            }
+                            x = t;
+                            y = u;
+                        }
+                    }
+                }
+            }
+            _ => err(format!("cannot compare {} and {}", show::kind_name(&a), show::kind_name(&b))),
+        }
+    }
+
+    fn number(&mut self, v: &V) -> Result<Numeric> {
+        let v = self.force(v)?;
+        match &*v {
+            Value::Num(n) => Ok(n.clone()),
+            _ => err(format!("expected a number, not a {}", show::kind_name(&v))),
+        }
+    }
+
+    // ---- natives
+
+    fn action(&mut self, f: impl Fn(&mut Engine) -> Result<IoStep> + 'static) -> Step {
+        Step::Val(Rc::new(Value::Io(Rc::new(f))))
+    }
+
+    fn call_native(&mut self, name: &str, args: Vec<V>) -> Result<Step> {
+        let a = args[0].clone();
+        let arith = |e: &mut Engine, op: &str| -> Result<Step> {
+            let (x, y) = (e.number(&args[0])?, e.number(&args[1])?);
+            Ok(Step::Val(num(numbers::arithmetic(op, &x, &y)?)))
+        };
+        let v = match name {
+            "intrinsics.add" => {
+                let x = self.force(&args[0])?;
+                if !matches!(&*x, Value::Num(_)) {
+                    return err(format!("cannot add {} and {}", show::kind_name(&x), show::kind_name(&*self.force(&args[1])?)));
+                }
+                return arith(self, "+");
+            }
+            "intrinsics.sub" => return arith(self, "-"),
+            "intrinsics.mul" => return arith(self, "*"),
+            "intrinsics.div" => return arith(self, "/"),
+            "intrinsics.mod" => {
+                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
+                num(numbers::integer_division("modulo", &x, &y)?)
+            }
+            "intrinsics.pow" => {
+                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
+                num(power(&x, &y)?)
+            }
+            "intrinsics.negate" => num(numbers::negate(&self.number(&a)?)),
+            "intrinsics.eq" => boolean(self.equal(&args[0], &args[1])?),
+            "intrinsics.ne" => boolean(!self.equal(&args[0], &args[1])?),
+            "intrinsics.lt" | "intrinsics.gt" | "intrinsics.le" | "intrinsics.ge" => {
+                use std::cmp::Ordering::*;
+                let o = self.compare(&args[0], &args[1])?;
+                boolean(match (name, o) {
+                    (_, None) => false,
+                    ("intrinsics.lt", Some(o)) => o == Less,
+                    ("intrinsics.gt", Some(o)) => o == Greater,
+                    ("intrinsics.le", Some(o)) => o != Greater,
+                    (_, Some(o)) => o != Less,
+                })
+            }
+            "intrinsics.cons" => cons(args[0].clone(), args[1].clone()),
+            "intrinsics.append" => {
+                let x = self.force(&args[0])?;
+                let y = self.force(&args[1])?;
+                if let (Value::Str(..), Value::Str(..)) = (&*x, &*y) {
+                    let s = self.text_of(&x)? + &self.text_of(&y)?;
+                    return Ok(Step::Val(string(&s)));
+                }
+                if let (Value::Record(f), Value::Record(g)) = (&*x, &*y) {
+                    let mut out = f.clone();
+                    for (k, v) in g {
+                        out.retain(|(n, _)| n != k);
+                        out.push((k.clone(), v.clone()));
+                    }
+                    return Ok(Step::Val(Rc::new(Value::Record(out))));
+                }
+                append(self, x, y)?
+            }
+            "intrinsics.apply" => return self.apply(&args[0], args[1].clone()),
+            "intrinsics.compose" => composed(args[0].clone(), args[1].clone()),
+            "intrinsics.and" => {
+                if !self.truthy(&args[0])? {
+                    boolean(false)
+                } else {
+                    boolean(self.truthy(&args[1])?)
+                }
+            }
+            "intrinsics.or" => {
+                if self.truthy(&args[0])? {
+                    boolean(true)
+                } else {
+                    boolean(self.truthy(&args[1])?)
+                }
+            }
+            "intrinsics.truthy" => boolean(self.truthy(&a)?),
+            "intrinsics.get" => {
+                let v = self.force(&args[0])?;
+                self.builtin_get(&v, args[1].clone())?
+            }
+            "intrinsics.seq" => {
+                self.force(&args[0])?;
+                args[1].clone()
+            }
+            "K" => args[0].clone(),
+            "S" => {
+                let (f, g, x) = (args[0].clone(), args[1].clone(), args[2].clone());
+                let fx = self.apply_value(&f, x.clone())?;
+                let gx = deferred(move |e| e.apply_value(&g, x));
+                return self.apply(&fx, gx);
+            }
+            "intrinsics.range" => {
+                let lo = self.force(&args[0])?;
+                if matches!(&*lo, Value::Type(_)) {
+                    return err("a range of a type repeats it, without a step or bound: [Int..]");
+                }
+                let lo = self.number(&lo)?;
+                let second = self.force(&args[1])?;
+                let step = match &*second {
+                    Value::Nil => None,
+                    _ => Some(numbers::arithmetic("-", &self.number(&second)?, &lo)?),
+                };
+                let hi = self.force(&args[2])?;
+                let hi = match &*hi {
+                    Value::Nil => None,
+                    _ => Some(self.number(&hi)?),
+                };
+                let step = match (step, &hi) {
+                    (Some(s), _) => s,
+                    (None, Some(h)) if numbers::compare(h, &lo)? == Some(std::cmp::Ordering::Less) => Numeric::Int(BigInt::from_i64(-1)),
+                    _ => Numeric::Int(BigInt::from_i64(1)),
+                };
+                range(lo, step, hi)
+            }
+            "intrinsics.record" => {
+                let mut fields = vec![];
+                for pair in self.elements(&a)? {
+                    let items = self.elements(&pair)?;
+                    let key = self.text_of(&items[0])?;
+                    fields.push((Rc::<str>::from(key.as_str()), items[1].clone()));
+                }
+                Rc::new(Value::Record(fields))
+            }
+            "intrinsics.successor" => {
+                let n = self.number(&a)?;
+                num(numbers::arithmetic("+", &n, &Numeric::Int(BigInt::from_i64(1)))?)
+            }
+            "intrinsics.union" => {
+                let members = self.elements(&a)?;
+                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: members, refine: None })))
+            }
+            "intrinsics.refine" => {
+                let base = self.force(&args[0])?;
+                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: vec![base], refine: Some(args[1].clone()) })))
+            }
+            "intrinsics.match" => {
+                let value = args[0].clone();
+                for alt in self.elements(&args[1])? {
+                    let f = self.force(&alt)?;
+                    if let Value::Clauses(cf, applied) = &*f {
+                        if applied.is_empty() && cf.arity == 1 {
+                            for c in &cf.clauses {
+                                let mut binds = vec![];
+                                if !self.matches(&c.params[0], &value, &cf.env, &mut binds)? {
+                                    continue;
+                                }
+                                let child = parameters(&cf.env);
+                                for (n, v) in binds {
+                                    child.set(&n, v);
+                                }
+                                if let Some(g) = &c.guard {
+                                    let t = self.eval(g, &child)?;
+                                    if !self.truthy(&t)? {
+                                        continue;
+                                    }
+                                }
+                                return Ok(Step::Tail(c.body.clone(), child));
+                            }
+                            continue;
+                        }
+                    }
+                    return self.apply(&f, value);
+                }
+                return err("no alternative matches the value");
+            }
+            "intrinsics.return" => {
+                let x = a.clone();
+                return Ok(self.action(move |_| Ok(IoStep::Done(x.clone()))));
+            }
+            "intrinsics.throw" => {
+                let x = a.clone();
+                return Ok(self.action(move |e| {
+                    let text = show::render(e, &x, true)?;
+                    err(text)
+                }));
+            }
+            "intrinsics.bind" => {
+                let m = self.force(&args[0])?;
+                let f = args[1].clone();
+                match &*m {
+                    Value::Io(_) => {
+                        return Ok(self.action(move |e| {
+                            let r = e.run_io(m.clone())?;
+                            let next = e.apply_value(&f, r)?;
+                            Ok(IoStep::Then(next))
+                        }));
+                    }
+                    _ if self.is_list(&m)? => {
+                        let mut out = vec![];
+                        for x in self.elements(&m)? {
+                            let ys = self.apply_value(&f, x)?;
+                            out.extend(self.elements(&ys)?);
+                        }
+                        list_of(out)
+                    }
+                    _ => return err(format!(">>= needs a monadic value, not {}", show::kind_name(&m))),
+                }
+            }
+            "print" | "emit" => {
+                let x = a.clone();
+                let newline = name == "print";
+                return Ok(self.action(move |e| {
+                    let text = show::render(e, &x, true)?;
+                    e.stdout.push_str(&text);
+                    if newline {
+                        e.stdout.push('\n');
+                    }
+                    Ok(IoStep::Done(nil()))
+                }));
+            }
+            "toString" => string(&show::render(self, &a, true)?),
+            "intToString" => string(&show::render(self, &a, true)?),
+            "fail" => {
+                let text = show::render(self, &a, true)?;
+                return err(text);
+            }
+            "typeOf" => self.type_of(&a)?,
+            "isType" => {
+                let t = args[0].clone();
+                boolean(self.member(&t, &args[1])?.is_some())
+            }
+            "head" => match self.cell(&a)? {
+                Some((h, _)) => return Ok(Step::Val(self.force(&h)?)),
+                None => return err("head of empty list"),
+            },
+            "tail" => match self.cell(&a)? {
+                Some((_, t)) => t,
+                None => return err("tail of empty list"),
+            },
+            "null" => boolean(self.is_list(&a)? && self.cell(&a)?.is_none()),
+            "length" => {
+                let mut n = 0i64;
+                let mut cur = a.clone();
+                while let Some((_, t)) = self.cell(&cur)? {
+                    n += 1;
+                    cur = t;
+                }
+                int(n)
+            }
+            "take" => {
+                let n = self.number(&args[0])?;
+                let Numeric::Int(n) = n else { return err("take expects an exact integer") };
+                take(n.to_i64().unwrap_or(i64::MAX), args[1].clone())
+            }
+            "drop" => {
+                let n = self.number(&args[0])?;
+                let Numeric::Int(n) = n else { return err("drop expects an exact integer") };
+                let mut cur = args[1].clone();
+                for _ in 0..n.to_i64().unwrap_or(0) {
+                    match self.cell(&cur)? {
+                        Some((_, t)) => cur = t,
+                        None => break,
+                    }
+                }
+                cur
+            }
+            "map" => {
+                let (f, xs) = (args[0].clone(), args[1].clone());
+                map_list(f, xs)
+            }
+            "filter" => {
+                let (f, xs) = (args[0].clone(), args[1].clone());
+                return Ok(Step::Val(filter_list(self, f, xs)?));
+            }
+            "foldl" => {
+                let (f, mut acc) = (args[0].clone(), args[1].clone());
+                let mut cur = args[2].clone();
+                while let Some((h, t)) = self.cell(&cur)? {
+                    let g = self.apply_value(&f, acc)?;
+                    acc = self.apply_value(&g, h)?;
+                    acc = self.force(&acc)?;
+                    cur = t;
+                }
+                acc
+            }
+            "foldr" => {
+                let (f, z, xs) = (args[0].clone(), args[1].clone(), args[2].clone());
+                return Ok(Step::Val(foldr(self, f, z, xs)?));
+            }
+            "iterate" => {
+                let (f, x) = (args[0].clone(), args[1].clone());
+                iterate(f, x)
+            }
+            "zipWith" => {
+                let (f, xs, ys) = (args[0].clone(), args[1].clone(), args[2].clone());
+                zip_with(f, xs, ys)
+            }
+            "enumerate" => {
+                let xs = args[0].clone();
+                zip_with(Rc::new(Value::Native(Native { kind: NativeKind::Named("$pair".into()), arity: 2 }, vec![])), range(Numeric::Int(BigInt::zero()), Numeric::Int(BigInt::from_i64(1)), None), xs)
+            }
+            "$pair" => list_of(vec![args[0].clone(), args[1].clone()]),
+            "sqrt" => num(numbers::sqrt(&self.number(&a)?)?),
+            "abs" => {
+                let n = self.number(&a)?;
+                num(if numbers::compare(&n, &Numeric::Int(BigInt::zero()))? == Some(std::cmp::Ordering::Less) { numbers::negate(&n) } else { n })
+            }
+            "floor" | "ceiling" | "round" | "truncate" => num(numbers::rounding(name, &self.number(&a)?)?),
+            "quotient" | "remainder" | "modulo" => {
+                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
+                num(numbers::integer_division(name, &x, &y)?)
+            }
+            "min" | "max" => {
+                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
+                let less = numbers::compare(&x, &y)? != Some(std::cmp::Ordering::Greater);
+                num(if (name == "min") == less { x } else { y })
+            }
+            "isEven" | "isOdd" => {
+                let x = self.number(&a)?;
+                let r = numbers::integer_division("remainder", &x, &Numeric::Int(BigInt::from_i64(2)))?;
+                boolean(numbers::is_zero(&r) == (name == "isEven"))
+            }
+            "exact" => num(numbers::to_exact(&self.number(&a)?)?),
+            "inexact" => num(numbers::to_inexact(&self.number(&a)?)),
+            "intrinsics.tag" => {
+                let fields = self.elements(&args[2])?;
+                let owner = self.force(&args[0])?;
+                let tag = self.force(&args[1])?;
+                let family = match &*owner {
+                    Value::Type(t) => t.family.clone(),
+                    _ => None,
+                };
+                let tag_name: Rc<str> = match &*tag {
+                    Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _) => tag.clone(),
+                    Value::Variant { tag, .. } => tag.clone(),
+                    _ => return err("intrinsics.tag needs a constructor"),
+                };
+                Rc::new(Value::Variant { tag: tag_name, fields, family })
+            }
+            _ => return err(format!("the Rust interpreter has no native '{}' yet", name)),
+        };
+        Ok(Step::Val(v))
+    }
+}
+
+fn n_text(n: &Numeric) -> String {
+    numbers::number_text(n, false)
+}
+
+fn binds(s: &E) -> bool {
+    matches!(&**s, Expr::StmDef { .. } | Expr::TypeDef(_)) || matches!(&**s, Expr::PatDef { eager: false, .. }) || is_use(s).is_some()
+}
+
+// f \ g: x -> f (g x).
+fn composed(f: V, g: V) -> V {
+    let body = app(var("$f"), app(var("$g"), var("$x")));
+    let env = scope(None, false);
+    env.set("$f", f);
+    env.set("$g", g);
+    Rc::new(Value::Closure { params: Rc::from(vec![Rc::<str>::from("$x")]), at: 0, body, env, applied: vec![] })
+}
+
+fn power(x: &Numeric, y: &Numeric) -> Result<Numeric> {
+    match y {
+        Numeric::Int(n) => {
+            let mut count = n.abs();
+            let mut base = x.clone();
+            let mut result = Numeric::Int(BigInt::from_i64(1));
+            let two = BigInt::from_i64(2);
+            while !count.is_zero() {
+                let (q, r) = count.divrem_trunc(&two).unwrap();
+                if !r.is_zero() {
+                    result = numbers::arithmetic("*", &result, &base)?;
+                }
+                count = q;
+                if !count.is_zero() {
+                    base = numbers::arithmetic("*", &base, &base)?;
+                }
+            }
+            if n.is_negative() {
+                numbers::arithmetic("/", &Numeric::Int(BigInt::from_i64(1)), &result)
+            } else {
+                Ok(result)
+            }
+        }
+        _ => Ok(Numeric::Float(numbers::as_float(x).powf(numbers::as_float(y)))),
+    }
+}
+
+fn range(lo: Numeric, step: Numeric, hi: Option<Numeric>) -> V {
+    if let Some(h) = &hi {
+        let past = match numbers::compare(&step, &Numeric::Int(BigInt::zero())) {
+            Ok(Some(std::cmp::Ordering::Less)) => numbers::compare(&lo, h).ok().flatten() == Some(std::cmp::Ordering::Less),
+            _ => numbers::compare(&lo, h).ok().flatten() == Some(std::cmp::Ordering::Greater),
+        };
+        if past {
+            return nil();
+        }
+    }
+    let next = numbers::arithmetic("+", &lo, &step).unwrap_or(lo.clone());
+    let tail = deferred(move |_| Ok(range(next, step, hi)));
+    cons(num(lo), tail)
+}
+
+fn append(e: &mut Engine, x: V, y: V) -> Result<V> {
+    match e.cell(&x)? {
+        None => Ok(y),
+        Some((h, t)) => Ok(cons(h, deferred(move |e| append(e, t, y)))),
+    }
+}
+fn take(n: i64, xs: V) -> V {
+    if n <= 0 {
+        return nil();
+    }
+    deferred(move |e| {
+        Ok(match e.cell(&xs)? {
+            None => nil(),
+            Some((h, t)) => cons(h, take(n - 1, t)),
+        })
+    })
+}
+fn map_list(f: V, xs: V) -> V {
+    deferred(move |e| {
+        Ok(match e.cell(&xs)? {
+            None => nil(),
+            Some((h, t)) => {
+                let g = f.clone();
+                cons(deferred(move |e| e.apply_value(&g, h)), map_list(f, t))
+            }
+        })
+    })
+}
+fn filter_list(e: &mut Engine, f: V, xs: V) -> Result<V> {
+    let mut cur = xs;
+    loop {
+        match e.cell(&cur)? {
+            None => return Ok(nil()),
+            Some((h, t)) => {
+                let keep = e.apply_value(&f, h.clone())?;
+                if e.truthy(&keep)? {
+                    let g = f.clone();
+                    return Ok(cons(h, deferred(move |e| filter_list(e, g, t))));
+                }
+                cur = t;
+            }
+        }
+    }
+}
+fn foldr(e: &mut Engine, f: V, z: V, xs: V) -> Result<V> {
+    match e.cell(&xs)? {
+        None => Ok(z),
+        Some((h, t)) => {
+            let g = f.clone();
+            let rest = deferred(move |e| foldr(e, g, z, t));
+            let fh = e.apply_value(&f, h)?;
+            e.apply_value(&fh, rest)
+        }
+    }
+}
+fn iterate(f: V, x: V) -> V {
+    let g = f.clone();
+    let x2 = x.clone();
+    cons(x, deferred(move |e| {
+        let next = deferred(move |e| e.apply_value(&g, x2));
+        let _ = e;
+        Ok(iterate(f, next))
+    }))
+}
+fn zip_with(f: V, xs: V, ys: V) -> V {
+    deferred(move |e| {
+        Ok(match (e.cell(&xs)?, e.cell(&ys)?) {
+            (Some((x, xt)), Some((y, yt))) => {
+                let g = f.clone();
+                let item = deferred(move |e| {
+                    let gx = e.apply_value(&g, x)?;
+                    e.apply_value(&gx, y)
+                });
+                cons(item, zip_with(f, xt, yt))
+            }
+            _ => nil(),
+        })
+    })
+}
+
+pub fn error_kind(e: &Error) -> Kind {
+    e.kind
+}
+
+// Values and scopes refer to each other in cycles (a recursive function's
+// scope holds the function): dropping an engine empties every scope and
+// thunk it reaches, so the cycles let go.
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut scopes: Vec<Env> = vec![self.program.clone()];
+        let mut values: Vec<V> = vec![];
+        let mut cells: Vec<V> = vec![];
+        let mut all_scopes: Vec<Env> = vec![];
+        loop {
+            if let Some(s) = scopes.pop() {
+                if !seen.insert(Rc::as_ptr(&s) as usize) {
+                    continue;
+                }
+                values.extend(s.vars.borrow().values().cloned());
+                if let Some(p) = &s.parent {
+                    scopes.push(p.clone());
+                }
+                all_scopes.push(s);
+                continue;
+            }
+            let Some(v) = values.pop() else { break };
+            if !seen.insert(Rc::as_ptr(&v) as usize) {
+                continue;
+            }
+            match &*v {
+                Value::Cons(h, t) => values.extend([h.clone(), t.clone()]),
+                Value::Record(f) => values.extend(f.iter().map(|(_, x)| x.clone())),
+                Value::Variant { fields, .. } => values.extend(fields.iter().cloned()),
+                Value::Closure { env, applied, .. } => {
+                    scopes.push(env.clone());
+                    values.extend(applied.iter().cloned());
+                }
+                Value::Clauses(f, applied) => {
+                    scopes.push(f.env.clone());
+                    values.extend(applied.iter().cloned());
+                    if let Some(x) = &f.fallback {
+                        values.push(x.clone());
+                    }
+                }
+                Value::Native(n, applied) => {
+                    values.extend(applied.iter().cloned());
+                    if let NativeKind::Constructor { logic: Some(l), family, .. } = &n.kind {
+                        values.push(l.clone());
+                        if let Some(f) = family {
+                            scopes.push(f.env.clone());
+                        }
+                    }
+                }
+                Value::Variant { family: Some(f), .. } => scopes.push(f.env.clone()),
+                Value::Type(t) => {
+                    values.extend(t.arguments.iter().cloned());
+                    values.extend(t.choices.iter().cloned());
+                    if let Some(f) = &t.family {
+                        scopes.push(f.env.clone());
+                    }
+                }
+                Value::Thunk(cell) => {
+                    if let Ok(state) = cell.try_borrow() {
+                        match &*state {
+                            Thunk::Done(x) => values.push(x.clone()),
+                            Thunk::Pending(_, env) => scopes.push(env.clone()),
+                            _ => {}
+                        }
+                    }
+                    cells.push(v.clone());
+                }
+                Value::Mutable(cell) => values.push(cell.borrow().clone()),
+                _ => {}
+            }
+        }
+        for s in all_scopes {
+            s.vars.borrow_mut().clear();
+        }
+        for c in cells {
+            if let Value::Thunk(cell) = &*c {
+                if let Ok(mut state) = cell.try_borrow_mut() {
+                    *state = Thunk::Busy;
+                }
+            }
+        }
     }
 }

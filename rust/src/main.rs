@@ -14,8 +14,16 @@ mod json;
 mod lexer;
 mod numbers;
 mod parser;
+mod show;
+mod value;
 
 fn main() {
+    // (Deep recursion is a program's right: the evaluator runs on a large stack.)
+    let worker = std::thread::Builder::new().stack_size(4 << 30).spawn(run).expect("a thread for the interpreter");
+    std::process::exit(worker.join().unwrap_or(101));
+}
+
+fn run() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--ast") {
         for file in &args[1..] {
@@ -25,27 +33,34 @@ fn main() {
                 Err(e) => println!("error {}", e),
             }
         }
-        return;
+        return 0;
     }
     if args.first().map(String::as_str) == Some("--corpus") {
-        std::process::exit(if corpus::run(&args[1..]) { 0 } else { 1 });
+        return if corpus::run(&args[1..]) { 0 } else { 1 };
     }
     let Some(file) = args.first() else {
         eprintln!("usage: apn FILE.apn | apn --corpus [--update] [--verbose] [NAME.jsonl ...]");
-        std::process::exit(2);
+        return 2;
     };
-    let source = std::fs::read_to_string(file).unwrap_or_else(|e| {
-        eprintln!("{}: {}", file, e);
-        std::process::exit(1);
-    });
-    let mut engine = engine::Engine::new(true).unwrap_or_else(|e| {
-        eprintln!("{}", e);
-        std::process::exit(1);
-    });
+    let source = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{}: {}", file, e);
+            return 1;
+        }
+    };
+    let mut engine = match engine::Engine::new(false) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("{}", e);
+            return 1;
+        }
+    };
     let result = engine.run(&source);
     print!("{}", engine.stdout);
     if let Err(e) = result {
         eprintln!("{}", e);
-        std::process::exit(1);
+        return 1;
     }
+    0
 }

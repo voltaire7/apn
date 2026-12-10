@@ -53,3 +53,35 @@ pub fn parse(message: impl Into<String>, pos: usize) -> Error {
 pub fn runtime(message: impl Into<String>) -> Error {
     Error::new(Kind::Runtime, message, None)
 }
+
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d: Vec<Vec<usize>> = (0..=a.len()).map(|i| { let mut row = vec![0; b.len() + 1]; row[0] = i; row }).collect();
+    for j in 1..=b.len() {
+        d[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]));
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+// The closest candidate within a small edit distance, for "did you mean".
+pub fn did_you_mean(name: &str, candidates: &[String]) -> Option<String> {
+    let mut best: Option<String> = None;
+    let mut best_d = usize::MAX;
+    for c in candidates {
+        if c == name {
+            continue;
+        }
+        let d = edit_distance(name, c);
+        let cap = if name.chars().count().max(c.chars().count()) >= 4 { 2 } else { 1 };
+        if d <= cap && d < best_d {
+            best = Some(c.clone());
+            best_d = d;
+        }
+    }
+    best
+}

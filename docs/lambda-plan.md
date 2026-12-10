@@ -509,7 +509,14 @@ green (AGENTS.md, Run / verify):
    the linter. `apn --ast` and `tests/corpus/ast.ts` print the two parsers'
    trees in one canonical form; they agree on every `.apn` file in the
    repository and every program in the corpus.
-3. The engine for unchecked programs: the rewriting design of 5b (outermost
+3. Started: the engine for unchecked programs (`engine.rs`, `value.rs`,
+   `show.rs`). Built: values and scopes with versions, thunks, the
+   tail-calling evaluator, clauses with typed patterns, declarations, the
+   natives the prelude runs on, rendering; it runs `tests/bench/` with the
+   TypeScript output. Known gaps: code lists (items that bind), assignment,
+   the monads beyond IO and lists, printing functions as source, cycles
+   between values (an engine frees them when it is dropped, not before),
+   speed (names are looked up by string). The engine for unchecked programs: the rewriting design of 5b (outermost
    first, sharing so that a term is rewritten once, inert actions and the
    runner loop), the numeric tower, the natives, the prelude. The corpus's
    unchecked sessions without an error (about 3,500 of 4,943) come first,

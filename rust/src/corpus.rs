@@ -14,13 +14,14 @@ pub fn replay(session: &Json) -> Option<String> {
         Ok(e) => e,
         Err(e) => return Some(format!("engine: {}", e)),
     };
+    engine.budget = Some(20_000_000);
     for (n, step) in session.get("steps").map(|s| s.arr()).unwrap_or(&[]).iter().enumerate() {
         let source = step.get("source").and_then(|s| s.str()).unwrap_or("");
         let wanted_value = step.get("value").and_then(|v| v.str());
         let raw = step.get("raw").is_some_and(|r| r.bool());
         engine.stdout.clear();
         let outcome = engine.run(source).and_then(|v| match wanted_value {
-            Some(_) => engine.render(&v, raw).map(Some),
+            Some(_) => crate::show::render(&mut engine, &v, raw).map(Some),
             None => Ok(None),
         });
         let (value, error) = match outcome {
@@ -105,6 +106,7 @@ pub fn run(args: &[String]) -> bool {
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
             let session = json::parse(line).unwrap_or_else(|e| panic!("{}:{}: {}", file, n + 1, e));
             total += 1;
+            if std::env::var("APN_TRACE").is_ok() { eprintln!("{}:{}", file, n + 1); }
             let wrong = replay(&session);
             if session.get("planned").is_some_and(|p| p.bool()) {
                 planned += 1;
