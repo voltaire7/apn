@@ -372,7 +372,7 @@ impl Engine {
                 }
             }
             let child = scope(Some(env), false);
-            let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: all, arity, env: child.clone(), fallback }), vec![]));
+            let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: all, arity, env: child.clone(), fallback, shape: Default::default() }), vec![]));
             child.set(name, f.clone());
             self.bind_names(env, vec![(name.clone(), f.clone())]);
             return Ok(f);
@@ -497,7 +497,7 @@ impl Engine {
         }
         all.extend(clauses.iter().cloned());
         let child = scope(Some(env), false);
-        let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: all, arity, env: child, fallback: None }), vec![]));
+        let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: all, arity, env: child, fallback: None, shape: Default::default() }), vec![]));
         joined.push((f.clone(), written, name.clone()));
         if Engine::scope_binding(env, name).is_none() {
             self.bind_names(env, vec![(name.clone(), previous)]);
@@ -715,9 +715,26 @@ impl Engine {
 
     // The first clause that takes these arguments, its body to run.
     fn try_clauses(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Step>> {
-        let order = if cf.clauses.len() > 1 { self.clause_order(cf, args)? } else { vec![0] };
+        let shape = cf.shape.get_or_init(|| {
+            let names: Vec<Vec<Rc<str>>> = cf.clauses.iter().map(|c| c.params.iter().flat_map(pattern_names).collect()).collect();
+            let self_named = names.iter().flatten().any(|n| *n == cf.name);
+            let dynamic = cf.clauses.iter().any(|c| c.params.iter().any(|p| matches!(p, Pattern::Constr { .. })));
+            let fixed_order = (!dynamic).then(|| {
+                let mut scored: Vec<(i32, usize)> = cf.clauses.iter().enumerate().map(|(n, c)| {
+                    (c.params.iter().filter(|p| matches!(p, Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_))).count() as i32, n)
+                }).collect();
+                scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                scored.into_iter().map(|(_, n)| n).collect()
+            });
+            Shape { self_named, fixed_order }
+        });
+        let order = match &shape.fixed_order {
+            Some(o) => o.clone(),
+            None => self.clause_order(cf, args)?,
+        };
+        let self_named = shape.self_named;
         // (A parameter named as the function is equal to it: x x = 1.)
-        let own = if &*cf.name != "<lambda>" { cf.env.vars.borrow().get(&cf.name).cloned() } else { None };
+        let own = if self_named { cf.env.vars.borrow().get(&cf.name).cloned() } else { None };
         for n in order {
             let c = &cf.clauses[n];
             let mut binds = match &own {
@@ -1368,7 +1385,7 @@ impl Engine {
                 let value = if v.arity == 0 {
                     Rc::new(Value::Variant { tag: v.tag.clone(), fields: vec![], family: Some(family.clone()) })
                 } else {
-                    let logic = v.logic.as_ref().map(|l| Rc::new(Value::Clauses(Rc::new(ClauseFn { name: v.tag.clone(), clauses: l.clauses.clone(), arity: v.arity, env: family.env.clone(), fallback: None }), vec![])));
+                    let logic = v.logic.as_ref().map(|l| Rc::new(Value::Clauses(Rc::new(ClauseFn { name: v.tag.clone(), clauses: l.clauses.clone(), arity: v.arity, env: family.env.clone(), fallback: None, shape: Default::default() }), vec![])));
                     Rc::new(Value::Native(Native { kind: NativeKind::Constructor { tag: v.tag.clone(), family: Some(family.clone()), logic }, arity: v.arity }, vec![]))
                 };
                 env.root().set(&v.tag, value.clone());
@@ -1562,7 +1579,7 @@ impl Engine {
                 }
                 Expr::PatternLambda { params, body, guard } => {
                     let clause = Clause { params: params.clone(), body: body.clone(), guard: guard.clone() };
-                    return Ok(Rc::new(Value::Clauses(Rc::new(ClauseFn { name: "<lambda>".into(), clauses: vec![clause], arity: params.len(), env: env.clone(), fallback: None }), vec![])));
+                    return Ok(Rc::new(Value::Clauses(Rc::new(ClauseFn { name: "<lambda>".into(), clauses: vec![clause], arity: params.len(), env: env.clone(), fallback: None, shape: Default::default() }), vec![])));
                 }
                 Expr::List { v, .. } => {
                     if v.iter().any(|x| item_binds(x) || matches!(&**x, Expr::PatDef { eager: true, .. })) {
@@ -2755,7 +2772,9 @@ impl Engine {
             let Numeric::Int(code) = &r else { return err("a Char is a Unicode scalar value") };
             return Ok(Rc::new(Value::Char(char::from_u32(code.to_i64().unwrap_or(0) as u32).unwrap_or('\0'))));
         }
-        Ok(typed_num(r, Some(name.into())))
+        // (A number's own type needs no name: (5 : Int) is the plain 5.)
+        let own = matches!((name, &r), ("Int", Numeric::Int(_)) | ("Float", Numeric::Float(_)));
+        Ok(typed_num(r, if own { None } else { Some(name.into()) }))
     }
 
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
@@ -2930,6 +2949,10 @@ impl Engine {
         if let (Some((x, xn)), Some((y, yn))) = (as_number(&l), as_number(&r)) {
             if op == "%" {
                 return Ok(num(numbers::integer_division("remainder", &x, &y)?));
+            }
+            // (Plain numbers need no type's rules.)
+            if xn.is_none() && yn.is_none() && op != "^" && numbers::exact(&x) == numbers::exact(&y) {
+                return Ok(num(numbers::arithmetic(op, &x, &y)?));
             }
             let (result, name) = numbers::typed_arithmetic(op, &x, xn.as_deref(), &y, yn.as_deref())?;
             return Ok(match (name.as_deref(), &result) {

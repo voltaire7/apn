@@ -156,6 +156,16 @@ pub struct ClauseFn {
     pub env: Env,
     // An overloaded name's previous meaning, applied when no clause matches.
     pub fallback: Option<V>,
+    // What its clauses are, read once (see Shape).
+    pub shape: std::cell::OnceCell<Shape>,
+}
+
+// Facts about a function's clauses that do not change: whether a parameter
+// is named as the function, and the order they are tried in when it does
+// not depend on the arguments.
+pub struct Shape {
+    pub self_named: bool,
+    pub fixed_order: Option<Vec<usize>>,
 }
 
 #[derive(Clone)]
