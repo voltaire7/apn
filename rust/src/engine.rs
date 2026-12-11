@@ -1215,38 +1215,223 @@ impl Engine {
 
     // The clauses in the order they are tried for these arguments: by score,
     // highest first, then as written.
-    fn clause_order(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Vec<usize>> {
-        let dynamic = cf.clauses.iter().any(|c| c.params.iter().any(|p| matches!(p, Pattern::Constr { .. })));
+    fn clause_order(&mut self, cf: &Rc<ClauseFn>, args: &[V], places: &[usize]) -> Result<Vec<usize>> {
         let mut scored = vec![];
         for (n, c) in cf.clauses.iter().enumerate() {
             let mut score = 0;
             for (p, a) in c.params.iter().zip(args) {
-                score += if dynamic { self.pattern_score(p, a, &cf.env)? } else { matches!(p, Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_)) as i32 };
+                score += self.pattern_score(p, a, &cf.env)?;
             }
-            scored.push((score, n));
+            scored.push((score, places[n], n));
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        Ok(scored.into_iter().map(|(_, n)| n).collect())
+        Ok(scored.into_iter().map(|(_, _, n)| n).collect())
+    }
+
+    // Clauses are tried most specific first: one whose patterns match only
+    // values another's match goes before it, wherever either was written;
+    // patterns neither of which contains the other keep their order
+    // (src/ast.ts clausePlaces). Each clause's place.
+    fn clause_places(&mut self, clauses: &[Clause], env: &Env) -> Result<Vec<usize>> {
+        let mut places = vec![0; clauses.len()];
+        let mut left: Vec<usize> = (0..clauses.len()).collect();
+        let mut place = 0;
+        while !left.is_empty() {
+            let mut next = None;
+            for &i in &left {
+                let mut beaten = false;
+                for &j in &left {
+                    if j != i && self.more_specific(&clauses[j], &clauses[i], env)? {
+                        beaten = true;
+                        break;
+                    }
+                }
+                if !beaten {
+                    next = Some(i);
+                    break;
+                }
+            }
+            let next = next.unwrap_or(left[0]);
+            places[next] = place;
+            place += 1;
+            left.retain(|&i| i != next);
+        }
+        Ok(places)
+    }
+    fn more_specific(&mut self, a: &Clause, b: &Clause, env: &Env) -> Result<bool> {
+        Ok(self.takes_all(b, a, env)? && (!self.takes_all(a, b, env)? || a.guard.is_some() && b.guard.is_none()))
+    }
+    // Whether clause b's patterns take every argument clause a's do.
+    fn takes_all(&mut self, b: &Clause, a: &Clause, env: &Env) -> Result<bool> {
+        if a.params.len() != b.params.len() {
+            return Ok(false);
+        }
+        // (A name a clause repeats tests, so takes less: x x.)
+        let tests = |c: &Clause| -> Vec<Rc<str>> {
+            let all: Vec<Rc<str>> = c.params.iter().flat_map(pattern_names).collect();
+            all.iter().enumerate().filter(|(n, x)| all[..*n].contains(x)).map(|(_, x)| x.clone()).collect()
+        };
+        let (at, bt) = (tests(a), tests(b));
+        for (q, p) in b.params.iter().zip(&a.params) {
+            if !self.covers(q, p, &bt, &at, env)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    // q matches every value p matches; a pattern naming a type takes what
+    // the type holds (see contains_pattern).
+    fn covers(&mut self, q: &Pattern, p: &Pattern, qt: &[Rc<str>], pt: &[Rc<str>], env: &Env) -> Result<bool> {
+        if let Pattern::As { left, right } = p {
+            return Ok(self.covers(q, left, qt, pt, env)? || self.covers(q, right, qt, pt, env)?);
+        }
+        if let Some(typed) = self.contains_pattern(q, p, env)? {
+            let inner = |x: &Pattern| -> Pattern {
+                match x {
+                    Pattern::Constr { args, .. } if !args.is_empty() => args[args.len() - 1].clone(),
+                    _ => x.clone(),
+                }
+            };
+            let q_args = matches!(q, Pattern::Constr { args, .. } if !args.is_empty());
+            return Ok(typed && (!q_args || self.covers(&inner(q), &inner(p), qt, pt, env)?));
+        }
+        Ok(match q {
+            Pattern::Wildcard => true,
+            Pattern::Var(n) => !qt.contains(n),
+            Pattern::As { left, right } => self.covers(left, p, qt, pt, env)? && self.covers(right, p, qt, pt, env)?,
+            Pattern::TypeBind { name, value } => {
+                let pv = match p {
+                    Pattern::TypeBind { value: v, .. } => (**v).clone(),
+                    _ => p.clone(),
+                };
+                !qt.contains(name) && self.covers(value, &pv, qt, pt, env)?
+            }
+            Pattern::Int(a) => matches!(p, Pattern::Int(b) if a == b),
+            Pattern::Float(a) => matches!(p, Pattern::Float(b) if a == b),
+            Pattern::Bool(a) => matches!(p, Pattern::Bool(b) if a == b),
+            Pattern::Str(a) => matches!(p, Pattern::Str(b) if a == b),
+            Pattern::Char(a) => matches!(p, Pattern::Char(b) if a == b),
+            Pattern::Range { lo, hi } => match p {
+                Pattern::Int(v) => v >= lo && v <= hi,
+                Pattern::Range { lo: l, hi: h } => l >= lo && h <= hi,
+                _ => false,
+            },
+            Pattern::List(qs) => match p {
+                Pattern::List(ps) if ps.len() == qs.len() => {
+                    for (x, y) in qs.iter().zip(ps) {
+                        if !self.covers(x, y, qt, pt, env)? {
+                            return Ok(false);
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            },
+            Pattern::Cons { head, tail, op } => match p {
+                Pattern::Cons { head: h, tail: t, op: o } => o.as_deref().unwrap_or("::") == op.as_deref().unwrap_or("::") && self.covers(head, h, qt, pt, env)? && self.covers(tail, t, qt, pt, env)?,
+                Pattern::List(ps) if op.is_none() && !ps.is_empty() => self.covers(head, &ps[0], qt, pt, env)? && self.covers(tail, &Pattern::List(ps[1..].to_vec()), qt, pt, env)?,
+                _ => false,
+            },
+            Pattern::Constr { tag, args, typed, .. } => match p {
+                Pattern::Constr { tag: t, args: a, typed: ty, .. } if t == tag && ty == typed && a.len() == args.len() => {
+                    for (x, y) in args.iter().zip(a) {
+                        if !self.covers(x, y, qt, pt, env)? {
+                            return Ok(false);
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            },
+            Pattern::RecPat(qs) => matches!(p, Pattern::RecPat(ps) if qs.iter().all(|(k, _)| ps.iter().any(|(o, _)| o == k))),
+            _ => false,
+        })
+    }
+    // The run's reading of a pattern naming a type: q takes what p takes
+    // when p's type is within q's (Int within Number, a named type within
+    // its base), p's literal is one of q's values, or p's constructor makes
+    // q's type; undefined when q names no type.
+    fn contains_pattern(&mut self, q: &Pattern, p: &Pattern, env: &Env) -> Result<Option<bool>> {
+        let type_of = |e: &mut Engine, x: &Pattern| -> Result<Option<V>> {
+            let Pattern::Constr { tag, args, typed, .. } = x else { return Ok(None) };
+            if !(*typed && args.len() == 1 || args.is_empty()) {
+                return Ok(None);
+            }
+            let Some(bound) = env.get(tag) else { return Ok(None) };
+            let t = e.force(&bound)?;
+            Ok((!matches!(&*t, Value::Variant { .. }) && e.is_type_value(&t)?).then_some(t))
+        };
+        let Some(t) = type_of(self, q)? else { return Ok(None) };
+        let holds = matches!(q, Pattern::Constr { args, .. } if !args.is_empty());
+        let literal = match p {
+            Pattern::Int(k) => Some(num(Numeric::Int(k.clone()))),
+            Pattern::Float(f) => Some(num(Numeric::Float(*f))),
+            Pattern::Str(x) => Some(string(x)),
+            Pattern::Char(c) => Some(Rc::new(Value::Char(*c))),
+            Pattern::Bool(b) => Some(boolean(*b)),
+            _ => None,
+        };
+        if let Some(l) = literal {
+            return Ok(Some(holds && matches!(self.member(&t, &l), Ok(Some(_)))));
+        }
+        // (A constructor's pattern, Circle r or None, is within its type's.)
+        if let Pattern::Constr { tag, typed: false, .. } = p {
+            if let Some(bound) = env.get(tag) {
+                let made = self.force(&bound)?;
+                let family = match &*made {
+                    Value::Native(Native { kind: NativeKind::Constructor { family, .. }, .. }, _) => family.clone(),
+                    Value::Variant { family, .. } => family.clone(),
+                    _ => None,
+                };
+                if let Some(f) = family {
+                    return Ok(Some(holds && matches!(&*t, Value::Type(u) if u.family.as_ref().is_some_and(|g| Rc::ptr_eq(g, &f)))));
+                }
+            }
+        }
+        let Some(s) = type_of(self, p)? else { return Ok(Some(false)) };
+        if holds != matches!(p, Pattern::Constr { args, .. } if !args.is_empty()) {
+            return Ok(Some(false));
+        }
+        // (A named type's pattern is within its base's: Money within Float.)
+        let mut x = Some(s);
+        for _ in 0..32 {
+            let Some(cur) = x else { break };
+            if self.equal(&cur, &t)? || self.within(&cur, &t)? {
+                return Ok(Some(true));
+            }
+            x = match &*self.force(&cur)? {
+                Value::Type(u) => u.family.as_ref().and_then(|f| f.base.clone()),
+                _ => None,
+            };
+        }
+        Ok(Some(false))
     }
 
     // The first clause that takes these arguments, its body to run.
     fn try_clauses(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Step>> {
-        let shape = cf.shape.get_or_init(|| {
+        if cf.shape.get().is_none() {
             let names: Vec<Vec<Rc<str>>> = cf.clauses.iter().map(|c| c.params.iter().flat_map(pattern_names).collect()).collect();
             let self_named = names.iter().flatten().any(|n| *n == cf.name);
+            let places = if cf.clauses.len() > 1 { self.clause_places(&cf.clauses, &cf.env)? } else { vec![0] };
+            // (Only a constructor pattern's rank depends on the value: clauses
+            // without one rank the same for every call, once.)
             let dynamic = cf.clauses.iter().any(|c| c.params.iter().any(|p| matches!(p, Pattern::Constr { .. })));
             let fixed_order = (!dynamic).then(|| {
-                let mut scored: Vec<(i32, usize)> = cf.clauses.iter().enumerate().map(|(n, c)| {
-                    (c.params.iter().filter(|p| matches!(p, Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_))).count() as i32, n)
+                let mut scored: Vec<(i32, usize, usize)> = cf.clauses.iter().enumerate().map(|(n, c)| {
+                    (c.params.iter().filter(|p| matches!(p, Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_))).count() as i32, places[n], n)
                 }).collect();
                 scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-                scored.into_iter().map(|(_, n)| n).collect()
+                scored.into_iter().map(|(_, _, n)| n).collect()
             });
-            Shape { self_named, fixed_order }
-        });
+            let _ = cf.shape.set(Shape { self_named, fixed_order, places });
+        }
+        let shape = cf.shape.get().unwrap();
         let order = match &shape.fixed_order {
             Some(o) => o.clone(),
-            None => self.clause_order(cf, args)?,
+            None => {
+                let places = shape.places.clone();
+                self.clause_order(cf, args, &places)?
+            }
         };
         let self_named = shape.self_named;
         // (A parameter named as the function is equal to it: x x = 1.)

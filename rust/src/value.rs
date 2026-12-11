@@ -169,6 +169,8 @@ pub struct ClauseFn {
 pub struct Shape {
     pub self_named: bool,
     pub fixed_order: Option<Vec<usize>>,
+    // Each clause's place among them, most specific first (see clause_places).
+    pub places: Vec<usize>,
 }
 
 #[derive(Clone)]
