@@ -6317,6 +6317,15 @@ impl Engine {
             Value::Str(..) => "String",
             Value::Char(_) => "Char",
             Value::Nil | Value::Cons(..) => "List",
+            // (A record's type is the record of its fields' types, each read
+            // when it is: typeOf [x = 1] is [x : Int].)
+            Value::Record(fields) if !fields.is_empty() => {
+                let out: Vec<(Rc<str>, V)> = fields.iter().map(|(k, x)| {
+                    let x = x.clone();
+                    (k.clone(), deferred(move |e| e.type_of(&x)))
+                }).collect();
+                return Ok(Rc::new(Value::Record(out)));
+            }
             Value::Record(_) => "Record",
             // (A named subtype's value is of its name: (5 : Count) is a Count.)
             Value::Variant { family: Some(f), .. } if f.base.is_some() => {
@@ -6826,6 +6835,12 @@ impl Engine {
                     let given = self.type_of(&v)?;
                     let given = show::render(self, &given, false)?;
                     let union = matches!(&*tf, Value::Type(u) if u.choices.len() > 1 && u.refine.is_none());
+                    // (A built-in type's constructor names what it expects.)
+                    if let Value::Type(u) = &*tf {
+                        if self.checking.is_none() && u.family.is_none() && u.arguments.is_empty() && u.choices.is_empty() && u.refine.is_none() && u.counts.is_none() && upper(&u.name) && &*u.name != "Bool" && TYPE_NAMES.contains(&&*u.name) {
+                            return err(format!("{0} constructor expects a {0} value", u.name));
+                        }
+                    }
                     if self.checking.is_some() && !union {
                         return err(format!("cannot use {} where {} is required", given, show::render(self, &tf, false)?));
                     }
