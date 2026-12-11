@@ -738,7 +738,14 @@ impl Engine {
         let x = self.force(v)?;
         let Value::Variant { tag, fields, family: Some(f) } = &*x else { return Ok(None) };
         let Some(variant) = f.def.variants.iter().find(|w| w.tag == *tag).cloned() else { return Ok(None) };
-        let Some(result) = variant.result.clone() else { return Ok(None) };
+        // (A family without results: the arguments its type has, Box Int
+        // for Box 2.)
+        let Some(result) = variant.result.clone() else {
+            return Ok(match &*self.type_of(&x)? {
+                Value::Type(t) => Some(t.arguments.clone()),
+                _ => None,
+            });
+        };
         let here = scope(Some(&f.env), false);
         for (t, value) in variant.fields.iter().zip(fields.clone()) {
             let t = &parser::bare_type(t);
@@ -2749,13 +2756,61 @@ impl Engine {
                 if let Some(ok) = self.capture(type_, shaped.as_ref().unwrap_or(v), env, binds)? {
                     return Ok(ok && self.matches(value, v, env, binds)?);
                 }
-                let t = self.eval(type_, env)?;
+                let mut args = vec![];
+                let mut head = parser::bare_type(type_);
+                while let Expr::App { f, a, .. } = &*head.clone() {
+                    args.insert(0, parser::bare_type(a));
+                    head = f.clone();
+                }
+                if let Expr::Var(name) = &*head {
+                    if let Some(ok) = self.type_binding(name, &args, value, v, env, binds)? {
+                        return Ok(ok);
+                    }
+                }
+                // (A free name within the type, (List (List a)) xs, is a type
+                // variable, which takes any value, bound for the clause.)
+                let here = scope(Some(env), false);
+                for (n, x) in binds.iter() {
+                    here.set(n, x.clone());
+                }
+                let mut free = vec![];
+                type_variables(type_, false, &mut free);
+                for n in free {
+                    if here.get(&n).is_none() {
+                        let variable = type_named(&n);
+                        binds.push((n.clone(), variable.clone()));
+                        here.set(&n, variable);
+                    }
+                }
+                let t = self.eval(type_, &here)?;
                 match self.member(&t, v)? {
                     Some(x) => self.matches(value, &x, env, binds),
                     None => Ok(false),
                 }
             }
             Pattern::Constr { tag, args, typed: true, .. } => {
+                // ((Box t) x: as the typed pattern (x : Box t).)
+                let (types, last) = args.split_at(args.len() - 1);
+                let written: Option<Vec<E>> = types.iter().map(|p| match p {
+                    Pattern::Wildcard => Some(rc(Expr::Placeholder)),
+                    _ => assignment_key(p).ok(),
+                }).collect();
+                if let Some(written) = written {
+                    if let Some(ok) = self.type_binding(tag, &written, &last[0], v, env, binds)? {
+                        return Ok(ok);
+                    }
+                    // (A free name within an argument, List (List a), is a type
+                    // variable, which takes any value, bound for the clause.)
+                    for w in written.iter().filter(|w| !matches!(&***w, Expr::Var(_))) {
+                        let mut free = vec![];
+                        type_variables(w, false, &mut free);
+                        for n in free {
+                            if !binds.iter().any(|(m, _)| *m == n) && env.get(&n).is_none() {
+                                binds.push((n.clone(), type_named(&n)));
+                            }
+                        }
+                    }
+                }
                 let head = self.lookup(tag, env)?;
                 if let Value::Type(ty) = &*self.force(&head)? {
                     if let (Some(step), 3) = (ty.counts, args.len()) {
@@ -2892,6 +2947,134 @@ impl Engine {
         }
     }
 
+    // (t a b) x where t's arguments hold free names: they bind what the value
+    // gives (a family's arguments, a map's keys' and values' types, a list's
+    // items' type), the rest compared; None for any other typed pattern.
+    fn type_binding(&mut self, name: &Rc<str>, args: &[E], value: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<Option<bool>> {
+        let known = |n: &str, binds: &Vec<(Rc<str>, V)>| binds.iter().rev().find(|(m, _)| &**m == n).map(|(_, x)| x.clone()).or_else(|| env.get(n));
+        let free = |e: &E, binds: &Vec<(Rc<str>, V)>| matches!(&**e, Expr::Placeholder) || matches!(&**e, Expr::Var(n) if lower(n) && known(n, binds).is_none());
+        if args.is_empty() || !args.iter().any(|a| free(a, binds)) {
+            return Ok(None);
+        }
+        let Some(bound) = env.get(name) else { return Ok(None) };
+        let bound = self.force(&bound)?;
+        // (A type named as its constructor is bound to the constructor.)
+        let ty = match &*bound {
+            Value::Type(ty) => ty.clone(),
+            Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), .. }, .. }, applied) if applied.is_empty() && f.name == *name => {
+                Rc::new(TypeV { name: name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None })
+            }
+            _ => return Ok(None),
+        };
+        // Each part: a free name binds it, another is compared.
+        let take = |e: &mut Engine, a: &E, found: V, binds: &mut Vec<(Rc<str>, V)>| -> Result<bool> {
+            match &**a {
+                Expr::Placeholder => Ok(true),
+                Expr::Var(n) if lower(n) && known(n, binds).is_none() => {
+                    binds.push((n.clone(), found));
+                    Ok(true)
+                }
+                _ => {
+                    let here = scope(Some(env), false);
+                    for (n, x) in binds.iter() {
+                        here.set(n, x.clone());
+                    }
+                    let wanted = e.eval(a, &here)?;
+                    e.equal(&wanted, &found)
+                }
+            }
+        };
+        if let Some(f) = &ty.family {
+            if !ty.arguments.is_empty() {
+                return Ok(None);
+            }
+            let x = self.force(v)?;
+            if !matches!(&*x, Value::Variant { family: Some(g), .. } if Rc::ptr_eq(g, f)) {
+                return Ok(Some(false));
+            }
+            // (Each argument read only where it is used: _ reads none.)
+            for (n, a) in args.iter().enumerate() {
+                if matches!(&**a, Expr::Placeholder) {
+                    continue;
+                }
+                let held = x.clone();
+                let found = deferred(move |e| Ok(e.indices(&held)?.and_then(|i| i.get(n).cloned()).unwrap_or_else(|| type_named("_"))));
+                if !take(self, a, found, binds)? {
+                    return Ok(Some(false));
+                }
+            }
+            return Ok(Some(self.matches(value, v, env, binds)?));
+        }
+        if ty.family.is_some() || !ty.arguments.is_empty() || !ty.choices.is_empty() || ty.counts.is_some() {
+            return Ok(None);
+        }
+        match (&*ty.name, args.len()) {
+            ("HashMap", 2) => {
+                let x = self.force(v)?;
+                let Value::Map(pairs) = &*x else { return Ok(Some(false)) };
+                let pairs = pairs.clone();
+                for (n, a) in args.iter().enumerate() {
+                    let parts: Vec<V> = pairs.iter().map(|(k, w)| if n == 0 { k.clone() } else { w.clone() }).collect();
+                    if free(a, binds) {
+                        let found = self.union_of_types(&parts)?;
+                        take(self, a, found, binds)?;
+                        continue;
+                    }
+                    let here = scope(Some(env), false);
+                    for (m, y) in binds.iter() {
+                        here.set(m, y.clone());
+                    }
+                    let wanted = self.eval(a, &here)?;
+                    for part in &parts {
+                        if self.member(&wanted, part)?.is_none() {
+                            return Ok(Some(false));
+                        }
+                    }
+                }
+                Ok(Some(self.matches(value, v, env, binds)?))
+            }
+            ("List", 1) => {
+                if !self.is_list(v)? {
+                    return Ok(Some(false));
+                }
+                if let Expr::Var(n) = &*args[0] {
+                    let list = v.clone();
+                    binds.push((n.clone(), deferred(move |e| {
+                        if matches!(&*e.force(&list)?, Value::Str(..)) {
+                            return Ok(type_named("Char"));
+                        }
+                        let items = e.elements(&list)?;
+                        e.union_of_types(&items)
+                    })));
+                }
+                Ok(Some(self.matches(value, v, env, binds)?))
+            }
+            _ => Ok(None),
+        }
+    }
+    // The one type of these values: theirs when they share one, else the
+    // union of theirs.
+    fn union_of_types(&mut self, values: &[V]) -> Result<V> {
+        let mut types: Vec<V> = vec![];
+        for x in values {
+            let t = self.type_of(x)?;
+            let mut seen = false;
+            for u in &types {
+                if self.equal(u, &t)? {
+                    seen = true;
+                    break;
+                }
+            }
+            if !seen {
+                types.push(t);
+            }
+        }
+        if types.len() == 1 {
+            return Ok(types.pop().unwrap());
+        }
+        let union = Rc::new(Value::Native(Native { kind: NativeKind::Named("intrinsics.union".into()), arity: 1 }, vec![]));
+        self.apply_value(&union, list_of(types))
+    }
     // A schema whose type names lowercase names not bound here captures the
     // value's shape: ([x] : [t]) binds t to x's type. None where the type
     // captures nothing.
@@ -3078,13 +3261,6 @@ impl Engine {
             return Ok(Some(Rc::new(Value::Variant { tag: tag.clone(), fields: checked, family: Some(f.clone()) })));
         }
         let x = self.force(v)?;
-        let int_of = |x: &Value| -> Option<BigInt> {
-            match x {
-                Value::Num(Numeric::Int(n), _) => Some(n.clone()),
-                Value::Num(Numeric::Float(f), _) => BigInt::from_f64(*f),
-                _ => None,
-            }
-        };
         if numbers::numeric_type_name(&ty.name) && !matches!(&*ty.name, "Number" | "Complex") {
             return Ok(match self.cast(&ty.name, &x) {
                 Ok(v) => Some(v),
@@ -3093,20 +3269,15 @@ impl Engine {
             });
         }
         Ok(match &*ty.name {
+            // (A type variable, a, takes any value.)
             "_" | "$any" | "Dynamic" => Some(x),
-            "Int" | "Int64" | "Int32" | "Int16" | "Int8" => int_of(&x).map(|n| num(Numeric::Int(n))),
-            "UInt" | "UInt64" | "UInt32" | "UInt16" | "UInt8" => int_of(&x).filter(|n| !n.is_negative()).map(|n| num(Numeric::Int(n))),
-            "Float" | "Float64" | "Float32" => match &*x {
-                Value::Num(n, _) if !matches!(n, Numeric::Complex(..)) => Some(num(Numeric::Float(numbers::as_float(n)))),
-                _ => None,
-            },
+            n if lower(n) => Some(x),
             "Number" | "Complex" => matches!(&*x, Value::Num(_, _)).then_some(x.clone()),
             "String" => match &*x {
                 Value::Str(..) => Some(x.clone()),
                 _ if self.is_list(&x)? => self.text_of(&x).ok().map(|t| string(&t)),
                 _ => None,
             },
-            "Char" => matches!(&*x, Value::Char(_)).then_some(x.clone()),
             "Bool" => matches!(&*x, Value::Bool(_)).then_some(x.clone()),
             "Record" => matches!(&*x, Value::Record(_)).then_some(x.clone()),
             "Type" => matches!(&*x, Value::Type(_)).then_some(x.clone()),
@@ -5143,4 +5314,23 @@ fn assignment_key(p: &Pattern) -> Result<E> {
         }
         _ => return err("collection assignment needs an index expression, not a destructuring pattern"),
     })
+}
+
+// The free lowercase names within a type's arguments ((List (List a)) has a),
+// each a type variable.
+fn type_variables(t: &E, inner: bool, out: &mut Vec<Rc<str>>) {
+    match &**t {
+        Expr::Var(n) if inner && lower(n) => {
+            if !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+        Expr::App { f, a, .. } => {
+            type_variables(a, true, out);
+            type_variables(f, inner, out);
+        }
+        Expr::List { v, .. } => v.iter().for_each(|x| type_variables(x, true, out)),
+        Expr::Block { stmts, .. } if stmts.len() == 1 => type_variables(&stmts[0], inner, out),
+        _ => {}
+    }
 }
