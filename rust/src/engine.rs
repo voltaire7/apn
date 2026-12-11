@@ -76,6 +76,8 @@ pub enum Step {
 pub struct Engine {
     pub checked: bool,
     pub stdout: String,
+    // What native actions yield, as types (see yields).
+    io_types: HashMap<usize, (std::rc::Weak<Value>, V)>,
     // Whether a conversion is implicit (a pattern's, a slot's): exact only.
     implicit: bool,
     // While a checked program is run statically before its run (see check):
@@ -167,7 +169,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -5008,11 +5010,28 @@ impl Engine {
             return err(format!("a statement in a do-block, or the left of '>>=' or '>>', must be an action or a monadic value, not {}", show::render(self, &t, false)?));
         };
         if let Value::Io(_) = &*m {
-            return Ok(io_value(move |e| {
+            // (What it yields is its last step's: found, when asked, from a
+            // continuation that ignores what m yields; else some a.)
+            let (g, n) = (f.clone(), m.clone());
+            let result = deferred(move |e| {
+                let ignores = matches!(&*e.force(&g)?, Value::Clauses(cf, a) if a.is_empty() && cf.clauses.len() == 1 && matches!(cf.clauses[0].params.as_slice(), [Pattern::Wildcard]));
+                let _ = &n;
+                let given = if ignores { Some(nil()) } else { None };
+                let found = match given {
+                    Some(x) => {
+                        let next = e.apply_value(&g, x)?;
+                        e.yields(&next, 0)?
+                    }
+                    None => None,
+                };
+                Ok(found.unwrap_or_else(|| type_named("a")))
+            });
+            let Step::Val(v) = self.typed_action(result, move |e| {
                 let r = e.run_io(m.clone())?;
                 let next = e.apply_value(&f, r)?;
                 Ok(IoStep::Then(e.in_monad(&next, "IO")?))
-            }));
+            }) else { unreachable!() };
+            return Ok(v);
         }
         let k = Rc::new(Value::Native(Native { kind: NativeKind::Named("$in_monad".into()), arity: 3 }, vec![f, string(&target)]));
         if &*target == "List" {
@@ -6246,6 +6265,27 @@ impl Engine {
         let v = self.force(v)?;
         if self.is_named_string(&v) && matches!(&*v, Value::Cons(h, _) if matches!(&*self.force(&h.clone())?, Value::Char(_))) {
             return Ok(type_named("String"));
+        }
+        // (An action's type names what it yields, where that is known
+        // without running it; an undecided return is in some monad m.)
+        match &*v {
+            Value::Pending(p) if matches!(&**p, Pending::Bind(..)) => {
+                if let Some(t) = self.yields(&v, 0)? {
+                    return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "IO".into(), arguments: vec![t], family: None, choices: vec![], refine: None, counts: None, description: None, read: false }))));
+                }
+            }
+            Value::Io(_) => {
+                if let Some(t) = self.yields(&v, 0)? {
+                    return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "IO".into(), arguments: vec![t], family: None, choices: vec![], refine: None, counts: None, description: None, read: false }))));
+                }
+            }
+            Value::Pending(p) => {
+                if let Pending::Return(x) = &**p {
+                    let t = self.type_of(&x.clone())?;
+                    return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "m".into(), arguments: vec![t], family: None, choices: vec![], refine: None, counts: None, description: None, read: false }))));
+                }
+            }
+            _ => {}
         }
         // (A value made by ascription is of the type it was made as.)
         let key = Rc::as_ptr(&v) as *const u8 as usize;
@@ -7581,6 +7621,53 @@ impl Engine {
             self.stdout.push('\n');
         }
     }
+    // What an action yields, as a type, found without running it: a native
+    // action's own result, a chain's last step (a continuation that ignores
+    // its argument, or is given a return's value), a return's value; a
+    // chain whose step needs what an action yields yields some a.
+    fn yields(&mut self, v: &V, depth: usize) -> Result<Option<V>> {
+        if depth > 64 {
+            return Ok(None);
+        }
+        let v = self.force(v)?;
+        Ok(match &*v {
+            Value::Io(_) => self.io_types.get(&(Rc::as_ptr(&v) as *const u8 as usize)).filter(|(w, _)| w.upgrade().is_some_and(|h| Rc::ptr_eq(&h, &v))).map(|(_, t)| t.clone()),
+            Value::Pending(p) => match &**p {
+                // (A function's argument is any a: its body is typed for all.)
+                Pending::Return(x) if matches!(&**x, Value::Thunk(_, Some(w)) if w.call) => Some(type_named("a")),
+                Pending::Return(x) => Some(self.type_of(&x.clone())?),
+                Pending::Throw(_) => None,
+                Pending::Bind(m, f) => {
+                    let (m, f) = (self.force(m)?, self.force(f)?);
+                    let ignores = matches!(&*f, Value::Clauses(cf, a) if a.is_empty() && cf.clauses.len() == 1 && matches!(cf.clauses[0].params.as_slice(), [Pattern::Wildcard]));
+                    let given = match &*m {
+                        Value::Pending(p) => match &**p {
+                            Pending::Return(x) => Some(x.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let next = match (ignores, given) {
+                        (true, _) => Some(self.apply_value(&f, nil())?),
+                        (false, Some(x)) => Some(self.apply_value(&f, x)?),
+                        _ => None,
+                    };
+                    match next {
+                        Some(n) => self.yields(&n, depth + 1)?,
+                        None => Some(type_named("a")),
+                    }
+                }
+            },
+            _ => None,
+        })
+    }
+    // An action that yields a value of a known type.
+    fn typed_action(&mut self, result: V, f: impl Fn(&mut Engine) -> Result<IoStep> + 'static) -> Step {
+        let v = Rc::new(Value::Io(Rc::new(f)));
+        self.io_types.retain(|_, (w, _)| w.strong_count() > 0);
+        self.io_types.insert(Rc::as_ptr(&v) as *const u8 as usize, (Rc::downgrade(&v), result));
+        Step::Val(v)
+    }
     // A function taking one more argument, as a resource's callbacks are.
     fn unary(&mut self, f: &V, role: &str) -> Result<V> {
         let g = self.force(f)?;
@@ -8199,7 +8286,7 @@ impl Engine {
             }
             "debug" => {
                 let x = a.clone();
-                return Ok(self.action(move |e| {
+                return Ok(self.typed_action(nil(), move |e| {
                     let text = e.layer_text(&x)?;
                     if e.checking.is_none() {
                         e.write(&text, true);
@@ -8569,7 +8656,7 @@ impl Engine {
             "print" | "emit" => {
                 let x = a.clone();
                 let newline = name == "print";
-                return Ok(self.action(move |e| {
+                return Ok(self.typed_action(nil(), move |e| {
                     let text = show::render(e, &fresh(&x), true)?;
                     if e.checking.is_none() {
                         e.write(&text, newline);
