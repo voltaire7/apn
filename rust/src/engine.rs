@@ -1223,7 +1223,7 @@ impl Engine {
     }
     fn code_item(&mut self, x: &E, here: &mut Env) -> Result<V> {
         if let Expr::PatDef { value, eager: true, .. } = &**x {
-            return Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(value.clone(), here.clone())), Some(Written { expr: x.clone(), env: here.clone(), item: std::cell::Cell::new(true) }))));
+            return Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(value.clone(), here.clone())), Some(Written { expr: x.clone(), env: here.clone(), item: std::cell::Cell::new(true), call: false }))));
         }
         if !item_binds(x) {
             return Ok(item(x, here));
@@ -1249,7 +1249,7 @@ impl Engine {
             [(n, v)] if matches!(&**x, Expr::StmDef { .. } | Expr::PatDef { .. }) => list_of(vec![string(n), v.clone()]),
             _ => list_of(names.iter().map(|(n, v)| list_of(vec![string(n), v.clone()])).collect()),
         };
-        Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written { expr: x.clone(), env: before, item: std::cell::Cell::new(true) }))))
+        Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written { expr: x.clone(), env: before, item: std::cell::Cell::new(true), call: false }))))
     }
     // The names bound in here since base, the latest version of each.
     fn bound_since(&self, here: &Env, base: &Env) -> Vec<(Rc<str>, V)> {
@@ -2032,7 +2032,7 @@ impl Engine {
                 Some(v) => v,
                 None => thunk(a, env),
             },
-            _ => thunk(a, env),
+            _ => call_thunk(a, env),
         })
     }
 
@@ -3139,6 +3139,9 @@ impl Engine {
     pub fn truthy(&mut self, v: &V) -> Result<bool> {
         // (A named value is as its base is: Money 0 is zero.)
         let v = self.base_value(v)?;
+        if let Value::Io(_) | Value::Pending(_) = &*v {
+            return Err(runtime("an action is not a condition").hint("run it first: `x <- action`"));
+        }
         Ok(match &*v {
             Value::Bool(b) => *b,
             Value::Num(Numeric::Float(f), _) => *f != 0.0 && !f.is_nan(),
@@ -5561,8 +5564,9 @@ impl Engine {
                 return Ok(self.action(move |e| {
                     let cell = e.reference(&target)?;
                     let Value::Mutable(c) = &*cell else { return err("set expects a Mutable target") };
-                    // (Read against the old contents before the cell changes.)
-                    let v = e.force(&value)?;
+                    // (Read against the old contents before the cell changes,
+                    // afresh at each run: set c (c + 1) run twice adds 2.)
+                    let v = e.force(&fresh(&value))?;
                     *c.borrow_mut() = v;
                     Ok(IoStep::Done(nil()))
                 }));
@@ -6045,7 +6049,7 @@ impl Engine {
                 let x = a.clone();
                 let newline = name == "print";
                 return Ok(self.action(move |e| {
-                    let text = show::render(e, &x, true)?;
+                    let text = show::render(e, &fresh(&x), true)?;
                     e.stdout.push_str(&text);
                     if newline {
                         e.stdout.push('\n');
@@ -6916,4 +6920,13 @@ fn from_json(text: &str, name: &str) -> Result<V> {
         return fail(format!("unexpected {}", crate::json::quote(&chars[pos].to_string())), pos);
     }
     Ok(result)
+}
+
+// An action's argument as written, to evaluate again at each run (the
+// expressions written in the call, not a value passed in by a name).
+fn fresh(v: &V) -> V {
+    match &**v {
+        Value::Thunk(_, Some(w)) if w.call => call_thunk(&w.expr, &w.env),
+        _ => v.clone(),
+    }
 }

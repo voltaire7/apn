@@ -222,6 +222,9 @@ pub struct Written {
     pub expr: E,
     pub env: Env,
     pub item: std::cell::Cell<bool>,
+    // An argument as a call writes it (f (c + 1)), which an action runs
+    // afresh each time it runs.
+    pub call: bool,
 }
 
 pub type IoFn = Rc<dyn Fn(&mut crate::engine::Engine) -> Result<IoStep>>;
@@ -284,15 +287,19 @@ pub fn cons(h: V, t: V) -> V {
 }
 pub fn thunk(e: &E, env: &Env) -> V {
     // (A literal or a name needs no thunk of its own: it costs nothing.)
-    Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone())), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(false) })))
+    Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone())), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(false), call: false })))
+}
+// A call's argument as written.
+pub fn call_thunk(e: &E, env: &Env) -> V {
+    Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone())), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(false), call: true })))
 }
 // A list's item: written code.
 pub fn item(e: &E, env: &Env) -> V {
-    Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone())), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(true) })))
+    Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone())), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(true), call: false })))
 }
 // A value already known, as written (an argument naming it).
 pub fn known(v: V, e: &E, env: &Env) -> V {
-    Rc::new(Value::Thunk(RefCell::new(Thunk::Done(v)), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(false) })))
+    Rc::new(Value::Thunk(RefCell::new(Thunk::Done(v)), Some(Written { expr: e.clone(), env: env.clone(), item: std::cell::Cell::new(false), call: false })))
 }
 pub fn deferred(f: impl FnOnce(&mut crate::engine::Engine) -> Result<V> + 'static) -> V {
     Rc::new(Value::Thunk(RefCell::new(Thunk::Deferred(Box::new(f))), None))
