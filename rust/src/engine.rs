@@ -51,7 +51,7 @@ const STANDARD_NATIVES: &[(&str, usize)] = &[
 // The intrinsics that are methods, by the name each is bound to: a type's
 // instances of one are found by the type (its value's, or the one a context
 // expects for return and throw). (to and from join as other functions do.)
-const METHODS: &[(&str, &str)] = &[("map", "map"), ("intrinsics.return", "return"), ("intrinsics.throw", "throw"), ("intrinsics.bind", ">>="), ("intrinsics.ap", "<*>")];
+pub const METHODS: &[(&str, &str)] = &[("map", "map"), ("intrinsics.return", "return"), ("intrinsics.throw", "throw"), ("intrinsics.bind", ">>="), ("intrinsics.ap", "<*>")];
 
 // The built-in types (src/type-system.ts TYPE_NAMES, less the prelude's).
 const TYPE_NAMES: &[&str] = &[

@@ -563,6 +563,17 @@ fn function_text(e: &mut Engine, v: &V) -> Result<String> {
             let text = format!("{} -> {}", params.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "), crate::printer::source(body));
             if applied.is_empty() { text } else { format!("({}){}", text, args) }
         }
+        // (A method shows as an overloaded function: its builtin, then each
+        // instance, one per line.)
+        Value::Native(Native { kind: NativeKind::Named(n), .. }, _) if applied.is_empty() && crate::engine::METHODS.iter().any(|(m, _)| *m == &**n) => {
+            let method = crate::engine::METHODS.iter().find(|(m, _)| *m == &**n).map(|(_, m)| *m).unwrap_or_default();
+            let mut lines = vec![if method.chars().all(char::is_alphanumeric) { method.to_string() } else { format!("({method})") }];
+            for f in e.instances_of(method) {
+                let f = e.force(&f)?;
+                lines.push(render(e, &f, false)?);
+            }
+            lines.join("\n")
+        }
         Value::Native(Native { kind: NativeKind::Named(n), .. }, _) => {
             let op = OPERATORS.iter().find(|(name, _)| name == &&**n).map(|(_, o)| *o);
             if let (Some(o), 1) = (op, applied.len()) {
