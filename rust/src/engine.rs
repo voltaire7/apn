@@ -1349,6 +1349,17 @@ impl Engine {
             return Ok(Some(f));
         }
         let Some(root) = self.function_root(&previous) else { return Ok(None) };
+        // (A clause returning a function takes its arguments too, curried:
+        // to TempC = InF f -> ... is to TempC (InF f) = ....)
+        let mut clauses = clauses.to_vec();
+        let mut arity = arity;
+        if let Some(n) = self.known_arity(&root).filter(|n| *n > arity) {
+            let flat: Vec<Clause> = clauses.iter().map(|c| self.flat_clause(c.clone(), &here)).collect();
+            if flat.iter().all(|c| c.params.len() == n) {
+                clauses = flat;
+                arity = n;
+            }
+        }
         if self.known_arity(&root) != Some(arity) {
             return Ok(None);
         }
