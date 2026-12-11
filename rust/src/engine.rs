@@ -109,6 +109,8 @@ pub struct Engine {
     // The prelude's definition of each native it models (see MODELED), by
     // the native's name: what typeOf describes the native as.
     modeled: HashMap<Rc<str>, V>,
+    // What each function's clauses extend (see extends), by the function.
+    extensions: HashMap<usize, (std::rc::Weak<Value>, V)>,
     // The pairs of functions being compared (a function naming itself).
     comparing: Vec<(usize, usize)>,
     // Clause functions a program defines for the methods (see METHODS), by
@@ -174,7 +176,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -270,7 +272,9 @@ impl Engine {
         let saved = (self.instances.clone(), self.attachments.clone(), self.fixities.clone(), self.modules.clone(), self.budget);
         self.checking = Some(Checking::default());
         self.budget = Some(self.budget.map_or(CHECK_STEPS, |b| b.min(CHECK_STEPS)));
-        let mut env = scope(Some(&self.program), false);
+        let outer = self.program.clone();
+        let mut env = scope(Some(&outer), false);
+        self.program = env.clone();
         // (Its value is typed too: read through, as showing it would.)
         let result = self.run_in(&program.statements, &program.fixities, &mut env).and_then(|v| {
             let v = self.reference(&v)?;
@@ -292,6 +296,7 @@ impl Engine {
         let state = self.checking.take().unwrap_or_default();
         if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("check: {:?} unknown={}", result.as_ref().err().map(|e| e.to_string()), state.unknown); }
         (self.instances, self.attachments, self.fixities, self.modules, self.budget) = saved;
+        self.program = outer;
         match result {
             Err(e) if e.kind == Kind::Runtime && !state.unknown => match self.type_error(e) {
                 Some(t) => Err(t),
@@ -550,7 +555,13 @@ impl Engine {
         }
         let mut last = unit();
         let count = statements.len();
+        // (The program's scope is what its statements have bound so far: a
+        // value applied reads the get it defines.)
+        let top = Rc::ptr_eq(env, &self.program);
         for (n, s) in statements.iter().enumerate() {
+            if top {
+                self.program = env.clone();
+            }
             match s {
                 TopLevel::Type(def) => {
                     let here = env.clone();
@@ -583,6 +594,9 @@ impl Engine {
                     last = self.run_stmt(v)?;
                 }
             }
+        }
+        if top {
+            self.program = env.clone();
         }
         Ok(last)
     }
@@ -870,7 +884,12 @@ impl Engine {
                 }
             }
             let child = scope(Some(env), false);
-            let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: all, arity, env: child.clone(), fallback, shape: Default::default() }), vec![]));
+            let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: all, arity, env: child.clone(), fallback: fallback.clone(), shape: Default::default() }), vec![]));
+            // (What the clauses extend: the definition they join, or the
+            // meaning they fall back to.)
+            if let Some(base) = own_fn.as_ref().and(own).cloned().or(fallback) {
+                self.extensions.insert(Rc::as_ptr(&f) as usize, (Rc::downgrade(&f), base));
+            }
             child.set(name, f.clone());
             self.bind_names(env, vec![(name.clone(), f.clone())]);
             return Ok(f);
@@ -4047,14 +4066,11 @@ impl Engine {
         }
     }
 
-    // Whether f extends base: clauses falling back to it, however many.
+    // Whether f extends base: clauses joining or falling back to it, however many.
     fn extends(&mut self, f: &V, base: &V) -> Result<bool> {
         let mut g = f.clone();
         for _ in 0..64 {
-            let next = match &*g {
-                Value::Clauses(cf, _) => cf.fallback.clone(),
-                _ => None,
-            };
+            let next = self.extensions.get(&(Rc::as_ptr(&g) as usize)).filter(|(w, _)| w.upgrade().is_some_and(|h| Rc::ptr_eq(&h, &g))).map(|(_, b)| b.clone());
             let Some(next) = next else { return Ok(false) };
             g = self.force(&next)?;
             if Rc::ptr_eq(&g, base) {

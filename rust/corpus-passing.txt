@@ -44,8 +44,8 @@ infix-constructor.jsonl 1-12
 intrinsics.jsonl 1-200 203-209 211-219 222-228 230-234 236-242
 io.jsonl 1-18 21-57
 iterate-char-range.jsonl 1-10
-keyed-dot.jsonl 1-22 25-46
-lambda.jsonl 1-164 167-172 175-253
+keyed-dot.jsonl 1-46
+lambda.jsonl 1-253
 leading-float.jsonl 1-10
 list-family.jsonl 1-11 13-21 23
 list-selection.jsonl 1-42
