@@ -7,7 +7,7 @@ bigint.jsonl 1-37
 brace-lambda.jsonl 1-6
 cli-options.jsonl 1-2
 collection-shapes.jsonl 1-40
-combinator.jsonl 1-31
+combinator.jsonl 1-32
 compile.jsonl 1-8
 complex-literal.jsonl 1-13
 composition.jsonl 1-15
@@ -45,7 +45,7 @@ intrinsics.jsonl 1-200 203-209 211-219 222-228 230-234 236-242
 io.jsonl 1-18 21-57
 iterate-char-range.jsonl 1-10
 keyed-dot.jsonl 1-22 25-46
-lambda.jsonl 1-28 30 32 34 36-164 167-172 175-196 199-245 248-253
+lambda.jsonl 1-164 167-172 175-253
 leading-float.jsonl 1-10
 list-family.jsonl 1-11 13-21 23
 list-selection.jsonl 1-42
@@ -80,7 +80,7 @@ repl-colors.jsonl 1-10
 repl-regressions.jsonl 1-10
 scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
-semantics.jsonl 1-19 21-72 74-75 79-101 103-111 115 118-121 123-128 131-134 137-151 153-170 172
+semantics.jsonl 1-19 21-75 79-101 103-111 115 118-121 123-128 131-134 137-151 153-170 172
 single-field-assignment.jsonl 1-9
 sk.jsonl 3-14
 slot-replacement.jsonl 1-13

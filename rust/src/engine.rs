@@ -109,6 +109,8 @@ pub struct Engine {
     // The prelude's definition of each native it models (see MODELED), by
     // the native's name: what typeOf describes the native as.
     modeled: HashMap<Rc<str>, V>,
+    // The pairs of functions being compared (a function naming itself).
+    comparing: Vec<(usize, usize)>,
     // Clause functions a program defines for the methods (see METHODS), by
     // method, newest last: tried newest first.
     instances: HashMap<&'static str, Vec<V>>,
@@ -172,7 +174,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -5790,21 +5792,7 @@ impl Engine {
             }
             _ => return Ok(None),
         };
-        let (mut params, mut body, mut guard) = (params, body, guard);
-        loop {
-            match &*body.clone() {
-                Expr::Lambda { params: more, body: inner } if guard.is_none() => {
-                    params.extend(more.iter().map(|n| Pattern::Var(n.clone())));
-                    body = inner.clone();
-                }
-                Expr::PatternLambda { params: more, body: inner, guard: g } if guard.is_none() => {
-                    params.extend(more.iter().cloned());
-                    body = inner.clone();
-                    guard = g.clone();
-                }
-                _ => break,
-            }
-        }
+        let Clause { params, body, guard } = self.flat_clause(Clause { params, body, guard }, &env);
         if params.is_empty() {
             return Ok(None);
         }
@@ -7202,7 +7190,7 @@ impl Engine {
                 }
                 true
             }
-            (Value::Closure { .. } | Value::Clauses(..), Value::Closure { .. } | Value::Clauses(..)) if !Rc::ptr_eq(&a, &b) => {
+            (Value::Closure { .. } | Value::Clauses(..) | Value::Native(..), Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)) if !Rc::ptr_eq(&a, &b) => {
                 let (a, b) = (a.clone(), b.clone());
                 self.functions_within(&a, &b)? && self.functions_within(&b, &a)?
             }
@@ -7641,28 +7629,148 @@ impl Engine {
     // (x, y -> e is x -> y -> e).
     // A function's clauses, each through the lambdas written in its body:
     // x -> y -> e is the clause x, y -> e.
-    fn function_clauses(&mut self, f: &V) -> Result<Option<(Vec<Clause>, Env)>> {
-        let f = self.force(f)?;
-        let found = match &*f {
-            Value::Closure { params, at: 0, body, env, applied } if applied.is_empty() => {
-                Some((vec![Clause { params: params.iter().map(|p| Pattern::Var(p.clone())).collect(), body: body.clone(), guard: None }], env.clone()))
+    // A function as written, compared as the set of its clauses: its
+    // clauses (a lambda the one clause of its parameters, a builtin its
+    // prelude definition), where its names are bound, and the arguments
+    // given it so far.
+    fn written_function(&mut self, f: &V) -> Result<Option<(Vec<Clause>, Env, Vec<V>)>> {
+        let f = self.definition_of(f)?;
+        Ok(match &*f {
+            Value::Closure { params, body, env, applied, .. } => {
+                Some((vec![Clause { params: params.iter().map(|p| Pattern::Var(p.clone())).collect(), body: body.clone(), guard: None }], env.clone(), applied.clone()))
             }
-            Value::Clauses(cf, applied) if applied.is_empty() => Some((cf.clauses.clone(), cf.env.clone())),
+            Value::Clauses(cf, applied) => Some((cf.clauses.clone(), cf.env.clone(), applied.clone())),
             _ => None,
-        };
-        Ok(found.map(|(clauses, env)| (clauses.into_iter().map(flat_clause).collect(), env)))
+        })
     }
-    fn clause_text(c: &Clause) -> String {
-        format!("{} = {}", clause_key(&"".into(), c), crate::printer::source(&c.body))
+    // A function given no arguments yet as its clauses, to join or meet.
+    fn function_clauses(&mut self, f: &V) -> Result<Option<(Vec<Clause>, Env)>> {
+        Ok(self.written_function(f)?.filter(|(_, _, applied)| applied.is_empty()).map(|(clauses, env, _)| (clauses, env)))
     }
-    fn functions_within(&mut self, a: &V, b: &V) -> Result<bool> {
-        match (self.function_clauses(a)?, self.function_clauses(b)?) {
-            (Some((x, _)), Some((y, _))) => {
-                let ys: Vec<String> = y.iter().map(Engine::clause_text).collect();
-                Ok(x.iter().all(|c| ys.contains(&Engine::clause_text(c))))
-            }
-            _ => Ok(Rc::ptr_eq(&self.force(a)?, &self.force(b)?)),
+    // A clause as it is written, for comparing: its parameters through the
+    // lambdas its body is, and the names they bind renamed in order, as
+    // text ((+ 1) reads as x -> x + 1, f x = x + 1 as f = x -> x + 1), with
+    // the names it reads from outside.
+    fn clause_code(&self, c: &Clause, env: &Env) -> (String, Vec<Rc<str>>) {
+        let c = self.flat_clause(c.clone(), env);
+        let lambda = self.prelude.get("Lambda");
+        let is_lambda = |n: &str| env.get(n).zip(lambda.clone()).is_some_and(|(x, y)| Rc::ptr_eq(&x, &y));
+        let (mut names, mut count) = (HashMap::new(), 0);
+        let params: Vec<Pattern> = c.params.iter().map(|p| canonical_pattern(p, &mut names, &mut count, &is_lambda)).collect();
+        let guard = c.guard.as_ref().map(|g| canonical_code(g, &names, &mut count, &is_lambda));
+        let body = canonical_code(&c.body, &names, &mut count, &is_lambda);
+        // (A name from outside is its place, compared by its value.)
+        let mut free = vec![];
+        for e in guard.iter().chain(std::iter::once(&body)) {
+            free_names(e, &mut free);
         }
+        free.retain(|n| !n.starts_with('#'));
+        let places: HashMap<Rc<str>, Rc<str>> = free.iter().enumerate().map(|(k, n)| (n.clone(), format!("@{}", k).into())).collect();
+        let (guard, body) = (guard.map(|g| crate::ast::rename_names(&g, &places)), crate::ast::rename_names(&body, &places));
+        let text = format!("{} = {}", clause_key(&"".into(), &Clause { params, body: body.clone(), guard }), crate::printer::source(&body));
+        (text, free)
+    }
+    // A clause's parameters through the lambdas its body is, up to a guard,
+    // which ends them: x, y -> e, x -> y -> e and Lambda [x] [Lambda [y] [e]]
+    // are each [x, y] and e.
+    fn flat_clause(&self, mut c: Clause, env: &Env) -> Clause {
+        let lambda = self.prelude.get("Lambda");
+        while c.guard.is_none() {
+            let mut body = c.body.clone();
+            while let Expr::Block { stmts, .. } = &*body.clone() {
+                match stmts.as_slice() {
+                    [one] => body = one.clone(),
+                    _ => break,
+                }
+            }
+            let body = lambda_call(&body, &|n| env.get(n).zip(lambda.clone()).is_some_and(|(x, y)| Rc::ptr_eq(&x, &y))).unwrap_or(body);
+            match &*body {
+                Expr::Lambda { params, body } => {
+                    c.params.extend(params.iter().map(|n| Pattern::Var(n.clone())));
+                    c.body = body.clone();
+                }
+                Expr::PatternLambda { params, body, guard } => {
+                    c.params.extend(params.iter().cloned());
+                    c.body = body.clone();
+                    c.guard = guard.clone();
+                }
+                _ => break,
+            }
+        }
+        c
+    }
+    // Whether the names two pieces of code read from outside, in their
+    // places, are bound alike: the same name unbound in both, or equal values.
+    fn same_names(&mut self, xs: &[Rc<str>], ex: &Env, ys: &[Rc<str>], ey: &Env) -> Result<bool> {
+        for (m, n) in xs.iter().zip(ys) {
+            match (ex.get(m), ey.get(n)) {
+                (None, None) if m == n => {}
+                (Some(u), Some(v)) => {
+                    if !Rc::ptr_eq(&u, &v) && !self.equal(&u, &v)? {
+                        return Ok(false);
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+    // Whether a clause is one of others, written alike.
+    fn has_clause(&mut self, c: &Clause, ec: &Env, others: &[Clause], eo: &Env) -> Result<bool> {
+        let (text, free) = self.clause_code(c, ec);
+        for d in others {
+            let (other, names) = self.clause_code(d, eo);
+            if other == text && self.same_names(&free, ec, &names, eo)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    // Whether every clause of a is one of b's, both given equal arguments so
+    // far: a <= b for functions. A pair already being compared counts as
+    // within (a function naming itself).
+    fn functions_within(&mut self, a: &V, b: &V) -> Result<bool> {
+        let (fa, fb) = (self.force(a)?, self.force(b)?);
+        if Rc::ptr_eq(&fa, &fb) {
+            return Ok(true);
+        }
+        let pair = (Rc::as_ptr(&fa) as usize, Rc::as_ptr(&fb) as usize);
+        if self.comparing.contains(&pair) {
+            return Ok(true);
+        }
+        let (Some((x, ex, p)), Some((y, ey, q))) = (self.written_function(&fa)?, self.written_function(&fb)?) else {
+            // (A native no definition models is its name and arguments.)
+            return Ok(match (&*fa, &*fb) {
+                (Value::Native(Native { kind: NativeKind::Named(m), .. }, p), Value::Native(Native { kind: NativeKind::Named(n), .. }, q)) if m == n && p.len() == q.len() => {
+                    let (p, q) = (p.clone(), q.clone());
+                    let mut same = true;
+                    for (u, v) in p.iter().zip(&q) {
+                        same = same && self.equal(u, v)?;
+                    }
+                    same
+                }
+                _ => false,
+            });
+        };
+        self.comparing.push(pair);
+        let within = (|| {
+            if p.len() != q.len() {
+                return Ok(false);
+            }
+            for (u, v) in p.iter().zip(&q) {
+                if !self.equal(u, v)? {
+                    return Ok(false);
+                }
+            }
+            for c in &x {
+                if !self.has_clause(c, &ex, &y, &ey)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })();
+        self.comparing.retain(|x| *x != pair);
+        within
     }
     fn function_of(&mut self, clauses: Vec<Clause>, env: Env) -> V {
         let arity = clauses[0].params.len();
@@ -7674,15 +7782,18 @@ impl Engine {
     fn joined(&mut self, a: &V, b: &V) -> Result<V> {
         let (ka, kb) = (self.set_kind(a)?, self.set_kind(b)?);
         if ka == Some("function") && kb == Some("function") {
-            let (Some((mut x, env)), Some((y, _))) = (self.function_clauses(a)?, self.function_clauses(b)?) else {
+            let (Some((mut x, env)), Some((y, ey))) = (self.function_clauses(a)?, self.function_clauses(b)?) else {
                 return err("'|' joins functions given no arguments yet");
             };
             let (m, n) = (x[0].params.len(), y[0].params.len());
             if m != n {
                 return err(format!("'|' joins functions taking as many arguments: {m} and {n}"));
             }
-            let texts: Vec<String> = x.iter().map(Engine::clause_text).collect();
-            x.extend(y.into_iter().filter(|c| !texts.contains(&Engine::clause_text(c))));
+            for c in y {
+                if !self.has_clause(&c, &ey, &x, &env)? {
+                    x.push(c);
+                }
+            }
             return Ok(self.function_of(x, env));
         }
         if ka != kb {
@@ -7731,9 +7842,13 @@ impl Engine {
     fn common(&mut self, a: &V, b: &V) -> Result<V> {
         let ka = self.set_kind(a)?;
         if ka == Some("function") {
-            if let (Some((x, env)), Some((y, _))) = (self.function_clauses(a)?, self.function_clauses(b)?) {
-                let texts: Vec<String> = y.iter().map(Engine::clause_text).collect();
-                let shared: Vec<Clause> = x.into_iter().filter(|c| texts.contains(&Engine::clause_text(c))).collect();
+            if let (Some((x, env)), Some((y, ey))) = (self.function_clauses(a)?, self.function_clauses(b)?) {
+                let mut shared = vec![];
+                for c in x {
+                    if self.has_clause(&c, &env, &y, &ey)? {
+                        shared.push(c);
+                    }
+                }
                 if !shared.is_empty() {
                     return Ok(self.function_of(shared, env));
                 }
@@ -8458,16 +8573,8 @@ impl Engine {
                 if patterns.is_empty() || body.len() != 1 {
                     return Err(runtime("Lambda takes its patterns and one body, each written as code").hint("Lambda [x] [x + 1] is x -> x + 1, and Lambda [x,y] [x] is x, y -> x"));
                 }
-                let text = format!("{} -> 0", patterns.iter().map(|(e, _)| format!("({})", crate::printer::source(e))).collect::<Vec<_>>().join(", "));
-                let program = parser::parse(&text)?;
-                let lambda = match program.statements.first() {
-                    Some(TopLevel::Expr(e)) => match &**e {
-                        Expr::Lambda { params, .. } => rc(Expr::Lambda { params: params.clone(), body: body[0].0.clone() }),
-                        Expr::PatternLambda { params, guard, .. } => rc(Expr::PatternLambda { params: params.clone(), body: body[0].0.clone(), guard: guard.clone() }),
-                        _ => return err(format!("Lambda's patterns are patterns, not {}", patterns.iter().map(|(e, _)| crate::printer::source(e)).collect::<Vec<_>>().join(", "))),
-                    },
-                    _ => return err("Lambda's patterns are patterns"),
-                };
+                let written: Vec<E> = patterns.iter().map(|(e, _)| e.clone()).collect();
+                let lambda = lambda_code(&written, body[0].0.clone())?;
                 let env = body[0].1.clone();
                 let v = self.eval(&lambda, &env)?;
                 self.force(&v)?
@@ -9814,20 +9921,89 @@ fn float_range(lo: f64, step: f64, hi: f64, n: u64) -> V {
 }
 
 // A clause with the lambdas written in its body taken as its parameters.
-fn flat_clause(mut c: Clause) -> Clause {
-    loop {
-        match &*c.body.clone() {
-            Expr::Lambda { params, body } if c.guard.is_none() => {
-                c.params.extend(params.iter().map(|n| Pattern::Var(n.clone())));
-                c.body = body.clone();
-            }
-            Expr::PatternLambda { params, body, guard } if c.guard.is_none() => {
-                c.params.extend(params.iter().cloned());
-                c.body = body.clone();
-                c.guard = guard.clone();
-            }
-            _ => return c,
+// Lambda [p] [e], where Lambda is the prelude's, as the lambda p -> e it
+// spells (-> being its sugar, as a written list is the prelude's ::).
+fn lambda_call(e: &E, is_lambda: &dyn Fn(&str) -> bool) -> Option<E> {
+    let Expr::App { f, a, .. } = &**e else { return None };
+    let (Expr::App { f: head, a: patterns, .. }, Expr::List { v: body, .. }) = (&**f, &**a) else { return None };
+    let (Expr::Var(n), Expr::List { v: patterns, .. }) = (&**head, &**patterns) else { return None };
+    if body.len() != 1 || patterns.is_empty() || !is_lambda(n) {
+        return None;
+    }
+    lambda_code(patterns, body[0].clone()).ok()
+}
+// The lambda Lambda's patterns and body write: p, q -> e.
+fn lambda_code(patterns: &[E], body: E) -> Result<E> {
+    let written = || patterns.iter().map(crate::printer::source).collect::<Vec<_>>().join(", ");
+    let text = format!("{} -> 0", patterns.iter().map(|e| format!("({})", crate::printer::source(e))).collect::<Vec<_>>().join(", "));
+    let program = parser::parse(&text)?;
+    match program.statements.first() {
+        Some(TopLevel::Expr(e)) => match &**e {
+            Expr::Lambda { params, .. } => Ok(rc(Expr::Lambda { params: params.clone(), body })),
+            Expr::PatternLambda { params, guard, .. } => Ok(rc(Expr::PatternLambda { params: params.clone(), body, guard: guard.clone() })),
+            _ => err(format!("Lambda's patterns are patterns, not {}", written())),
+        },
+        _ => err(format!("Lambda's patterns are patterns, not {}", written())),
+    }
+}
+// Code with the names its patterns and lambdas bind renamed in the order
+// they are bound (#0, #1, ...), so code written alike reads alike; a
+// Lambda call read as the lambda it spells.
+fn canonical_code(e: &E, names: &HashMap<Rc<str>, Rc<str>>, count: &mut usize, is_lambda: &dyn Fn(&str) -> bool) -> E {
+    if let Some(l) = lambda_call(e, is_lambda) {
+        return canonical_code(&l, names, count, is_lambda);
+    }
+    match &**e {
+        Expr::Var(n) => names.get(n).map(|m| rc(Expr::Var(m.clone()))).unwrap_or_else(|| e.clone()),
+        Expr::Lambda { params, body } => {
+            let mut inner = names.clone();
+            let params = params.iter().map(|p| renamed(p, &mut inner, count)).collect();
+            rc(Expr::Lambda { params, body: canonical_code(body, &inner, count, is_lambda) })
         }
+        Expr::PatternLambda { params, body, guard } => {
+            let mut inner = names.clone();
+            let params = params.iter().map(|p| canonical_pattern(p, &mut inner, count, is_lambda)).collect();
+            let guard = guard.as_ref().map(|g| canonical_code(g, &inner, count, is_lambda));
+            rc(Expr::PatternLambda { params, body: canonical_code(body, &inner, count, is_lambda), guard })
+        }
+        _ => map_children(e, &mut |c| canonical_code(c, names, count, is_lambda)),
+    }
+}
+fn renamed(n: &Rc<str>, names: &mut HashMap<Rc<str>, Rc<str>>, count: &mut usize) -> Rc<str> {
+    let m: Rc<str> = format!("#{}", count).into();
+    *count += 1;
+    names.insert(n.clone(), m.clone());
+    m
+}
+// A pattern with the names it binds renamed in order (see canonical_code).
+fn canonical_pattern(p: &Pattern, names: &mut HashMap<Rc<str>, Rc<str>>, count: &mut usize, is_lambda: &dyn Fn(&str) -> bool) -> Pattern {
+    let each = |q: &Pattern, names: &mut HashMap<Rc<str>, Rc<str>>, count: &mut usize| canonical_pattern(q, names, count, is_lambda);
+    match p {
+        Pattern::Var(n) => Pattern::Var(names.get(n).cloned().unwrap_or_else(|| renamed(n, names, count))),
+        Pattern::As { left, right } => {
+            let left = Box::new(each(left, names, count));
+            Pattern::As { left, right: Box::new(each(right, names, count)) }
+        }
+        Pattern::Schema { type_, value, written_first } => {
+            let type_ = canonical_code(type_, names, count, is_lambda);
+            Pattern::Schema { type_, value: Box::new(each(value, names, count)), written_first: *written_first }
+        }
+        Pattern::List(v) => Pattern::List(v.iter().map(|q| each(q, names, count)).collect()),
+        Pattern::Cons { head, tail, op } => {
+            let head = Box::new(each(head, names, count));
+            Pattern::Cons { head, tail: Box::new(each(tail, names, count)), op: op.clone() }
+        }
+        Pattern::TypeBind { name, value } => {
+            let value = Box::new(each(value, names, count));
+            Pattern::TypeBind { name: renamed(name, names, count), value }
+        }
+        Pattern::Constr { tag, args, typed, head } => Pattern::Constr { tag: tag.clone(), args: args.iter().map(|q| each(q, names, count)).collect(), typed: *typed, head: *head },
+        Pattern::RecPat(v) => Pattern::RecPat(v.iter().map(|(k, b)| (k.clone(), renamed(b, names, count))).collect()),
+        Pattern::Guarded { value, guard } => {
+            let value = Box::new(each(value, names, count));
+            Pattern::Guarded { value, guard: canonical_code(guard, names, count, is_lambda) }
+        }
+        other => other.clone(),
     }
 }
 

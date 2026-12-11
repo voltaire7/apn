@@ -260,6 +260,14 @@ pub fn map_children(e: &E, f: &mut dyn FnMut(&E) -> E) -> E {
     rc(new)
 }
 
+// Code with names renamed, as written (no scope is consulted).
+pub fn rename_names(e: &E, names: &std::collections::HashMap<Rc<str>, Rc<str>>) -> E {
+    match &**e {
+        Expr::Var(n) => names.get(n).map(|m| rc(Expr::Var(m.clone()))).unwrap_or_else(|| e.clone()),
+        _ => map_children(e, &mut |c| rename_names(c, names)),
+    }
+}
+
 // The names a pattern binds.
 pub fn pattern_names(p: &Pattern) -> Vec<Rc<str>> {
     match p {

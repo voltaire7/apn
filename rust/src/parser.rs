@@ -588,19 +588,11 @@ pub fn extended_declaration(existing: &DataDef, added: &DataDef) -> Result<DataD
             .hint(format!("{} ... : {} = _", added.variants[0].tag, std::iter::once(added.name.to_string()).chain(ours.iter().map(|s| s.to_string())).collect::<Vec<_>>().join(" "))));
     }
     let names: HashMap<Rc<str>, Rc<str>> = theirs.iter().cloned().zip(ours.iter().cloned()).collect();
-    fn rename(e: &E, names: &HashMap<Rc<str>, Rc<str>>) -> E {
-        if let Expr::Var(n) = &**e {
-            if let Some(m) = names.get(n) {
-                return rc(Expr::Var(m.clone()));
-            }
-        }
-        map_children(e, &mut |c| rename(c, names))
-    }
     let variants: Vec<Variant> = added.variants.iter().map(|v| Variant {
         tag: v.tag.clone(),
         arity: v.arity,
-        fields: v.fields.iter().map(|f| rename(f, &names)).collect(),
-        result: v.result.as_ref().map(|r| rename(r, &names)),
+        fields: v.fields.iter().map(|f| crate::ast::rename_names(f, &names)).collect(),
+        result: v.result.as_ref().map(|r| crate::ast::rename_names(r, &names)),
         logic: v.logic.clone(),
     }).collect();
     let tags: HashSet<Rc<str>> = variants.iter().map(|v| v.tag.clone()).collect();
