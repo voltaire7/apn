@@ -4686,11 +4686,9 @@ impl Engine {
                 return self.shape_member(t, v, &mut HashSet::new());
             }
         }
-        let made = match self.member(t, v) {
-            Ok(Some(x)) => x,
-            Ok(None) => return Ok(false),
-            Err(e) if e.kind == Kind::Runtime => return Ok(false),
-            Err(e) => return Err(e),
+        let made = match self.member(t, v)? {
+            Some(x) => x,
+            None => return Ok(false),
         };
         match self.settle(t, &made, 0, &mut HashSet::new()) {
             Ok(()) => Ok(true),
@@ -7918,16 +7916,9 @@ impl Engine {
                     }
                 }
                 // (Belonging is decided whole: what the member converts as
-                // it is read, a field or an item, is read here.)
-                let made = match self.member(&t, &args[1])? {
-                    Some(x) => x,
-                    None => return Ok(Step::Val(boolean(false))),
-                };
-                match self.settle(&t, &made, 0, &mut HashSet::new()) {
-                    Ok(()) => boolean(true),
-                    Err(e) if e.kind == Kind::Runtime => boolean(false),
-                    Err(e) => return Err(e),
-                }
+                // it is read, a field or an item, is read here; a type of
+                // lists unfolds along the value, an endless one too.)
+                boolean(self.item_of(&t, &args[1])?)
             }
             "head" => match self.cell(&a)? {
                 Some((h, _)) => return Ok(Step::Val(self.force(&h)?)),
