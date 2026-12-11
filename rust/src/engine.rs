@@ -4887,6 +4887,30 @@ impl Engine {
                     Some(b) => Some(self.force(&b)?),
                     None => None,
                 };
+                // (So does a type applied to types alone, the type it makes:
+                // List Int takes typeOf [1,2,3], Pairs Int typeOf [1,2].)
+                if let Some(b) = bound.clone().filter(|_| !args.is_empty()) {
+                    let family = matches!(&*b, Value::Type(_)) || matches!(&*b, Value::Clauses(cf, a) if a.is_empty() && upper(&cf.name));
+                    let given = self.force(v)?;
+                    if family && matches!(&*given, Value::Type(_) | Value::Nil | Value::Cons(..)) && self.is_type_value(&given)? {
+                        let mut types = vec![];
+                        for a in args {
+                            let Pattern::Constr { tag: n, args: inner, .. } = a else { break };
+                            let Some(x) = env.get(n).filter(|_| inner.is_empty()) else { break };
+                            if !self.is_type_value(&x)? {
+                                break;
+                            }
+                            types.push(x);
+                        }
+                        if types.len() == args.len() {
+                            let mut t = b.clone();
+                            for x in types {
+                                t = self.apply_value(&t, x)?;
+                            }
+                            return Ok(self.equal(&t, &given)? || self.within(&given, &t)?);
+                        }
+                    }
+                }
                 match bound.as_deref() {
                     // A name bound to a value that is no constructor matches that value.
                     // (A type's bare name matches each type within it, as <=
@@ -7688,6 +7712,13 @@ impl Engine {
             // (A list or record of types beside a type: each item's.)
             if let (Value::Nil | Value::Cons(..), Value::Type(y)) = (&*a, &*b) {
                 if &*y.name == "List" {
+                    // (An endless list of one type, [Int..], is that type's.)
+                    if let Some(item) = self.repeated_type(&a)? {
+                        return match y.arguments.first() {
+                            Some(t) => self.within(&item, &t.clone()),
+                            None => Ok(true),
+                        };
+                    }
                     let items = self.elements(&a)?;
                     return Ok(match y.arguments.first() {
                         Some(t) => {
@@ -7729,7 +7760,9 @@ impl Engine {
             let base = x.choices[0].clone();
             return self.within(&base, &b);
         }
-        // (A type given _ holds it given anything there: Option Int <= Option _.)
+        // (A type given _ holds it given anything there: Option Int <= Option
+        // _; given a type within another, the values it holds are within:
+        // List Int <= List Number.)
         let same_family = match (&x.family, &y.family) {
             (Some(f), Some(g)) => Rc::ptr_eq(f, g),
             (None, None) => true,
@@ -7738,7 +7771,7 @@ impl Engine {
         if !y.arguments.is_empty() && x.name == y.name && same_family && x.arguments.len() == y.arguments.len() {
             for (p, q) in x.arguments.clone().iter().zip(y.arguments.clone().iter()) {
                 let any = matches!(&*self.force(q)?, Value::Type(t) if matches!(&*t.name, "_" | "$any") && t.family.is_none());
-                if !any && !self.equal(p, q)? {
+                if !any && !self.within(p, q)? {
                     return Ok(false);
                 }
             }
