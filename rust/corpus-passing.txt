@@ -3,7 +3,7 @@ array.jsonl 1-48
 arrow-expression.jsonl 1-5
 ascription.jsonl 1-35 38-55
 association-list-lookup.jsonl 1-18
-bigint.jsonl 1-33 35-37
+bigint.jsonl 1-37
 brace-lambda.jsonl 1-6
 cli-options.jsonl 1-2
 collection-shapes.jsonl 1-40
@@ -26,7 +26,7 @@ eager-binding.jsonl 1-15
 elm-examples.jsonl 1-22
 enumerate.jsonl 1-8
 exponent.jsonl 1-17
-flexible-float.jsonl 1-26 29-30
+flexible-float.jsonl 1-30
 float-construction.jsonl 1-13 16
 float-range.jsonl 1-20
 float32-format.jsonl 1
@@ -55,11 +55,11 @@ monad.jsonl 1-11 13-20 22 24-35 37-44 46-56
 mutable.jsonl 1-11
 natural-numbers.jsonl 1-19
 negation.jsonl 1-22
-nested-field-assignment.jsonl 1-11 13-15
+nested-field-assignment.jsonl 1-15
 nested-layout.jsonl 1-8
 numeric-application.jsonl 1-15
 numeric-interrupt.jsonl 1
-numeric-tower.jsonl 1-49 51-58 60-95
+numeric-tower.jsonl 1-58 60-95
 odin-rules.jsonl 1-34
 operators.jsonl 1-51
 p5.jsonl 1-5
@@ -69,7 +69,7 @@ pattern-functions.jsonl 1-17 19-36 38-53
 placeholder.jsonl 1-8
 planned.jsonl 4-5
 polar-literal.jsonl 1-20
-record-assignment.jsonl 1-10 12 14-22
+record-assignment.jsonl 1-22
 record-flattening.jsonl 1-41
 record-keys.jsonl 1-66
 record-pattern-checking.jsonl 1-14

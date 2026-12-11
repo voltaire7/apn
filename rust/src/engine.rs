@@ -18,6 +18,7 @@ const STACK_LIMIT: usize = 20_000;
 // The natives: name and arity. Those the prelude also defines (MODELED in
 // src/natives.ts) run as themselves; their definitions are what they mean.
 const NATIVES: &[(&str, usize)] = &[
+    ("exit", 1),
     ("intrinsics.match", 2), ("$intersection", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
     ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
     ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
@@ -3085,6 +3086,16 @@ impl Engine {
                         }
                         return Ok(Rc::new(Value::Record(out)));
                     }
+                    // (The path is read now: obj.missing.x = 1 fails here.)
+                    let mut cur = self.eval(rec, &env)?;
+                    for k in &path {
+                        let x = self.force(&cur)?;
+                        let Value::Record(fields) = &*x else { break };
+                        match fields.iter().rev().find(|(n, _)| **n == **k) {
+                            Some((_, f)) => cur = f.clone(),
+                            None => return err(format!("record has no field '{k}'")),
+                        }
+                    }
                     e = self.update_expansion(&e, rec, entries, value, &path, aliases.as_deref(), merge);
                     continue;
                 }
@@ -3145,8 +3156,11 @@ impl Engine {
                     let Value::Record(fs) = &*spread else { return err("[..] opens a record") };
                     let bound = self.bound_keys(&spread);
                     for (name, v) in fs {
-                        out.retain(|(n, _)| n != name);
-                        out.push((name.clone(), v.clone()));
+                        // (A key given again keeps its place, its value the later.)
+                        match out.iter_mut().find(|(n, _)| n == name) {
+                            Some(f) => f.1 = v.clone(),
+                            None => out.push((name.clone(), v.clone())),
+                        }
                         slots.retain(|n| n != name);
                         if !bound.contains(name) {
                             slots.push(name.clone());
@@ -3157,8 +3171,10 @@ impl Engine {
                     continue;
                 }
                 let v = if literal(x) { self.eval(x, &here)? } else { thunk(x, &here) };
-                out.retain(|(n, _)| n != k);
-                out.push((k.clone(), v.clone()));
+                match out.iter_mut().find(|(n, _)| n == k) {
+                    Some(f) => f.1 = v.clone(),
+                    None => out.push((k.clone(), v.clone())),
+                }
                 here = scope(Some(&here), false);
                 here.set(k, v);
             }
@@ -3864,7 +3880,7 @@ impl Engine {
                     Numeric::Int(i) => i.to_i64(),
                     _ => None,
                 }) else {
-                    return err("an index is an exact integer");
+                    return err("indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates");
                 };
                 let i = if i < 0 { self.elements(v)?.len() as i64 + i } else { i };
                 let mut cur = v.clone();
@@ -7039,6 +7055,12 @@ impl Engine {
             }
         };
         if let (Some((x, xn)), Some((y, yn))) = (as_number(&l), as_number(&r)) {
+            // (Two fixed precisions do not mix: Float32 % Float64.)
+            if let (Some(a), Some(b)) = (&xn, &yn) {
+                if a != b && matches!(&**a, "Float32" | "Float64") && matches!(&**b, "Float32" | "Float64") {
+                    return err(format!("cannot combine {a} and {b}"));
+                }
+            }
             if op == "%" {
                 return Ok(num(numbers::integer_division("remainder", &x, &y)?));
             }
@@ -8216,6 +8238,26 @@ impl Engine {
                     let result = e.apply_value(&using, resource).and_then(|x| e.run_io(x)).and_then(|x| e.scoped_data(&x, &mut vec![]));
                     *open.borrow_mut() = None;
                     Ok(IoStep::Done(result?))
+                }));
+            }
+            // exit n: the program ends with status n, which a host takes as
+            // a signed 32-bit integer.
+            "exit" => {
+                let n = self.number(&a)?;
+                let Some(code) = (match &n {
+                    Numeric::Int(i) => i.to_i64().and_then(|i| i32::try_from(i).ok()),
+                    _ => None,
+                }) else {
+                    return err("exit status must fit a signed 32-bit integer");
+                };
+                return Ok(self.action(move |e| {
+                    if e.checking.is_some() {
+                        return Err(e.unknown());
+                    }
+                    use std::io::Write;
+                    print!("{}", e.stdout);
+                    let _ = std::io::stdout().flush();
+                    std::process::exit(code)
                 }));
             }
             "readFile" => {
