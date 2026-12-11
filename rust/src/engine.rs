@@ -2506,11 +2506,12 @@ impl Engine {
                         return err("association lookup expects [string,value] pairs");
                     }
                     if self.text_of(&pair[0])? == name {
-                        last = Some((n, pair[0].clone()));
+                        last = Some((n, pair[0].clone(), pair[1].clone()));
                     }
                 }
+                // (The pair's value keeps its slot's type, as an item does.)
                 match last {
-                    Some((n, key)) => items[n] = list_of(vec![key, value]),
+                    Some((n, key, old)) => items[n] = list_of(vec![key, self.assign_slot(&old, value)?]),
                     None => items.push(list_of(vec![k.clone(), value])),
                 }
             }
@@ -2525,7 +2526,8 @@ impl Engine {
                     let Value::Num(Numeric::Int(i), _) = &*self.force(i)? else { return err("list assignment needs integer indices or enumeration values") };
                     let at = i.to_i64().map(|i| if i < 0 { i + n } else { i }).filter(|i| *i >= 0 && *i < n);
                     let Some(at) = at else { return err(format!("index {} out of range", i)) };
-                    items[at as usize] = v;
+                    let slot = items[at as usize].clone();
+                    items[at as usize] = self.assign_slot(&slot, v)?;
                 }
             }
             _ => return err("indexing a list needs an integer, a list of indices or an association string key"),
@@ -2811,7 +2813,7 @@ impl Engine {
                     }
                 }
                 let t = self.eval(type_, &here)?;
-                match self.member(&t, v)? {
+                match self.pattern_member(&t, v)? {
                     Some(x) => self.matches(value, &x, env, binds),
                     None => Ok(false),
                 }
@@ -2868,7 +2870,7 @@ impl Engine {
                     };
                     t = self.apply_value(&t, arg)?;
                 }
-                match self.member(&t, v)? {
+                match self.pattern_member(&t, v)? {
                     Some(x) => self.matches(&value[0], &x, env, binds),
                     None => Ok(false),
                 }
@@ -3806,23 +3808,42 @@ impl Engine {
         match self.member(&tf, &v)? {
             Some(x) => Ok(x),
             // (A value not of the type converts as a to instance declares.)
-            None if self.converting < 8 && self.attachments.contains_key(&FnKey::Native("to".into())) => {
-                let to = self.lookup("to", &self.prelude.clone())?;
-                self.converting += 1;
-                let r = self.apply_value(&to, tf.clone()).and_then(|g| self.apply_value(&g, v.clone())).and_then(|x| self.force(&x));
-                self.converting -= 1;
-                match r {
-                    Ok(x) => Ok(x),
-                    Err(_) => {
-                        let v = self.force(&v)?;
-                        err(format!("a {} is not a {}", show::kind_name(&v), show::render(self, &tf, false)?))
-                    }
+            None => match self.declared_conversion(&tf, &v)? {
+                Some(x) => Ok(x),
+                None => {
+                    let v = self.force(&v)?;
+                    err(format!("a {} is not a {}", show::kind_name(&v), show::render(self, &tf, false)?))
                 }
-            }
-            None => {
-                let v = self.force(&v)?;
-                err(format!("a {} is not a {}", show::kind_name(&v), show::render(self, &tf, false)?))
-            }
+            },
+        }
+    }
+    // What a program's to instance makes of v for type t, if it has one.
+    fn declared_conversion(&mut self, t: &V, v: &V) -> Result<Option<V>> {
+        if self.converting >= 8 || !self.attachments.contains_key(&FnKey::Native("to".into())) {
+            return Ok(None);
+        }
+        let to = self.lookup("to", &self.prelude.clone())?;
+        self.converting += 1;
+        let r = self.apply_value(&to, t.clone()).and_then(|g| self.apply_value(&g, v.clone())).and_then(|x| self.force(&x));
+        self.converting -= 1;
+        match r {
+            Ok(x) => Ok(Some(x)),
+            Err(e) if e.kind == Kind::Runtime => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    // A typed pattern's value: v as a member of t, or, for a type the
+    // program declares, what its to instance makes of v ((b : Box Int) takes 3).
+    fn pattern_member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
+        if let Some(x) = self.member(t, v)? {
+            return Ok(Some(x));
+        }
+        if !matches!(&*self.force(t)?, Value::Type(ty) if ty.family.is_some()) {
+            return Ok(None);
+        }
+        match self.declared_conversion(t, v)? {
+            Some(x) => self.member(t, &x),
+            None => Ok(None),
         }
     }
 
@@ -4471,7 +4492,13 @@ impl Engine {
                 append(self, x, y)?
             }
             "intrinsics.apply" => return self.apply(&args[0], args[1].clone()),
-            "intrinsics.compose" => composed(args[0].clone(), args[1].clone()),
+            "intrinsics.compose" => {
+                let (f, g) = (self.force(&args[0])?, self.force(&args[1])?);
+                if !Engine::callable(&f) || !Engine::callable(&g) {
+                    return err("composition expects functions on both sides of '\\'");
+                }
+                composed(f, g)
+            }
             "intrinsics.and" => {
                 if !self.truthy(&args[0])? {
                     boolean(false)
