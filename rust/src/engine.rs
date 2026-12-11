@@ -4821,9 +4821,23 @@ impl Engine {
             // == Function, and another by its text, variables renamed.)
             (Value::Type(x), Value::Type(y)) if x.description.is_some() || y.description.is_some() => {
                 let bare = |t: &TypeV| t.arguments.is_empty() && t.description.is_none() && t.choices.is_empty();
-                match (&x.description, &y.description) {
-                    (Some(p), Some(q)) => canonical_type_text(p) == canonical_type_text(q),
-                    _ => (bare(x) || bare(y)) && x.name == y.name,
+                if bare(x) || bare(y) {
+                    x.name == y.name
+                } else {
+                    let (p, q) = (show::render(self, &a, false)?, show::render(self, &b, false)?);
+                    canonical_type_text(&p) == canonical_type_text(&q)
+                }
+            }
+            // (Against a type, a lambda is read as the type it spells out:
+            // (a -> a) == typeOf (x -> x).)
+            (Value::Type(_), Value::Closure { .. } | Value::Clauses(..)) | (Value::Closure { .. } | Value::Clauses(..), Value::Type(_)) => {
+                let (t, f) = if matches!(&*a, Value::Type(_)) { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
+                match self.function_type(&f)? {
+                    Some(ft) => {
+                        let (p, q) = (show::render(self, &t, false)?, show::render(self, &ft, false)?);
+                        canonical_type_text(&p) == canonical_type_text(&q)
+                    }
+                    None => false,
                 }
             }
             (Value::Type(x), Value::Type(y)) => {
