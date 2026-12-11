@@ -545,7 +545,17 @@ green (AGENTS.md, Run / verify):
    unchecked sessions without an error (about 3,500 of 4,943) come first,
    then the errors.
 4. The checker (956 sessions run checked), as one engine with unknowns as
-   free symbols.
+   free symbols. Started: a checked program first runs statically in the
+   same engine (`Engine::check`), cells written beside themselves and
+   nothing printed; what it cannot know (a clock, entropy, a spent budget)
+   ends the check deciding nothing, a value through `Dynamic` leaves its
+   failures to the run, and the failures the TypeScript checker decides
+   (list lengths, ranges, refinements, failing calls, operators no value
+   fits, a condition it cannot decide) are type errors in its words. A walk
+   of the code the run did not reach finds names bound nowhere and
+   constructors no declaration makes. Not yet: inference (a function's
+   clauses typed for arguments never given, a choice used as each type it
+   may be).
 5. The command line, the REPL, the modules and the effects that need the host
    (files, HTTP, FFI); then `apn` runs the Rust interpreter and `src/` goes.
 

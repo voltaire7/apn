@@ -455,6 +455,11 @@ impl Engine {
         }
         let x = self.force(v)?;
         Ok(match (&*t, &*x) {
+            (Value::Type(u), Value::Str(..) | Value::Bool(_) | Value::Char(_)) if u.family.is_none() && u.arguments.is_empty() && numbers::numeric_type_name(&u.name) => match self.ascribe(&t, x.clone()) {
+                Err(e) if e.kind == Kind::Runtime => Some(e.message),
+                Err(e) => return Err(e),
+                Ok(_) => None,
+            },
             (Value::Type(_), Value::Num(..)) => match self.ascribe(&t, x.clone()) {
                 Err(e) if e.kind == Kind::Runtime => Some(e.message),
                 Err(e) => return Err(e),
@@ -6699,6 +6704,12 @@ impl Engine {
                         }
                     }
                     if self.cell(&rest)?.is_some() {
+                        // (A static run counts it: the checker knows its length.)
+                        if self.checking.is_some() {
+                            if let Some(n) = self.finite_length(&v)? {
+                                return err(format!("length mismatch: expected {size}, got {n}"));
+                            }
+                        }
                         return err(format!("{} length mismatch: expected {size}, got at least {}", ty.name, size + 1));
                     }
                 }
@@ -7610,7 +7621,16 @@ impl Engine {
                         Some(o) => if strict { o == Less } else { o != Greater },
                     })
                 } else {
-                    let within = self.subset(&small, &large)?;
+                    let within = match self.subset(&small, &large) {
+                        // (The checker names the operands as written: a > b
+                        // compares a and b.)
+                        Err(e) if self.checking.is_some() && e.message.starts_with("cannot compare ") => {
+                            let (a, b) = if name == "intrinsics.lt" || name == "intrinsics.le" { (small.clone(), large.clone()) } else { (large.clone(), small.clone()) };
+                            let (x, y) = (self.checker_type(&a)?, self.checker_type(&b)?);
+                            return err(format!("cannot compare {x} and {y}"));
+                        }
+                        other => other?,
+                    };
                     boolean(within && (!strict || !self.subset(&large, &small)?))
                 }
             }
@@ -8639,6 +8659,10 @@ impl Engine {
             }
             "keys" | "values" => {
                 let map = self.force(&a)?;
+                if !matches!(&*map, Value::Map(_)) && self.checking.is_some() {
+                    let t = self.checker_type(&map)?;
+                    return err(format!("cannot use {t} where HashMap a b is required"));
+                }
                 let Value::Map(pairs) = &*map else { return err(format!("{name} expects a HashMap")) };
                 list_of(pairs.iter().map(|(k, x)| if name == "keys" { k.clone() } else { x.clone() }).collect())
             }
