@@ -441,12 +441,18 @@ impl Engine {
                 _ => None,
             });
             let mut all: Vec<Clause> = vec![];
+            // (A previous meaning of this arity, through aliases ((+) =
+            // intrinsics.add), takes what the clauses do not: 1 + 1 = 3.)
+            let previous_arity = match own {
+                Some(p) if own_fn.is_none() => self.function_root(p).and_then(|r| self.known_arity(&r)),
+                _ => None,
+            };
             let fallback = match (&own_fn, own) {
                 (Some(f), _) => {
                     all.extend(f.clauses.iter().cloned());
                     f.fallback.clone()
                 }
-                (None, Some(p)) if self.known_arity(p) == Some(arity) => Some(p.clone()),
+                (None, Some(p)) if previous_arity == Some(arity) => Some(p.clone()),
                 _ => None,
             };
             // (A clause equivalent to one there, names aside, replaces it.)
@@ -2689,7 +2695,19 @@ impl Engine {
                 self.apply(&inner, arg)
             }
             Value::Io(_) => err("cannot call a non-function (io)"),
-            _ => Ok(Step::Val(self.builtin_get(&f, arg)?)),
+            // (A value that is no function applies as get gives it; clauses
+            // for get, beside a type, take its values first.)
+            _ => {
+                if !self.attachments.is_empty() {
+                    if let Some(get) = self.prelude.get("get") {
+                        let get = self.force(&get)?;
+                        if let Some(step) = self.joined_call(&get, &[f.clone(), arg.clone()])? {
+                            return Ok(step);
+                        }
+                    }
+                }
+                Ok(Step::Val(self.builtin_get(&f, arg)?))
+            }
         }
     }
 
