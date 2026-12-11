@@ -3110,6 +3110,26 @@ impl Engine {
                         let b = bound.clone().unwrap();
                         self.equal(&b, v)
                     }
+                    // (A function is taken apart by the intrinsics that build
+                    // one: Lambda ps b, one clause's patterns and body as code;
+                    // Union fs, several clauses' one-clause functions.)
+                    Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, applied)) if applied.is_empty() && (&**n == "intrinsics.lambda" || &**n == "intrinsics.union") => {
+                        let x = self.force(v)?;
+                        if !Engine::callable(&x) {
+                            return Ok(false);
+                        }
+                        let fields = if &**n == "intrinsics.lambda" { self.clause_of(&x)? } else { self.clauses_of(&x)? };
+                        let Some(fields) = fields else { return Ok(false) };
+                        if fields.len() != args.len() {
+                            return Ok(false);
+                        }
+                        for (q, f) in args.iter().zip(&fields) {
+                            if !self.matches(q, f, env, binds)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
                     _ => {
                         let x = self.force(v)?;
                         match &*x {
@@ -3568,6 +3588,139 @@ impl Engine {
         }
         let union = Rc::new(Value::Native(Native { kind: NativeKind::Named("intrinsics.union".into()), arity: 1 }, vec![]));
         self.apply_value(&union, list_of(types))
+    }
+    // A function of one clause as its patterns and body, code as written in
+    // its scope: all its parameters, through the lambdas written in its body
+    // (x, y -> e and x -> y -> e both give [x,y] and [e]); a builtin as its
+    // prelude definition. None for anything else.
+    fn clause_of(&mut self, f: &V) -> Result<Option<Vec<V>>> {
+        let f = self.definition_of(f)?;
+        let (params, body, guard, env) = match &*f {
+            Value::Closure { params, at, body, env, .. } if *at < params.len() => (params[*at..].iter().map(|n| Pattern::Var(n.clone())).collect::<Vec<_>>(), body.clone(), None, env.clone()),
+            Value::Clauses(cf, applied) if cf.clauses.len() == 1 && applied.len() < cf.clauses[0].params.len() && cf.fallback.is_none() => {
+                let c = &cf.clauses[0];
+                // (Given arguments already, add 1 of add x y, what remains,
+                // its first patterns bound to them.)
+                let mut binds = vec![];
+                for (p, a) in c.params.iter().zip(applied) {
+                    if !self.matches(p, a, &cf.env, &mut binds)? {
+                        return Ok(None);
+                    }
+                }
+                let env = if binds.is_empty() { cf.env.clone() } else {
+                    let here = scope(Some(&cf.env), false);
+                    for (k, x) in binds {
+                        here.set(&k, x);
+                    }
+                    here
+                };
+                (c.params[applied.len()..].to_vec(), c.body.clone(), c.guard.clone(), env)
+            }
+            _ => return Ok(None),
+        };
+        let (mut params, mut body, mut guard) = (params, body, guard);
+        loop {
+            match &*body.clone() {
+                Expr::Lambda { params: more, body: inner } if guard.is_none() => {
+                    params.extend(more.iter().map(|n| Pattern::Var(n.clone())));
+                    body = inner.clone();
+                }
+                Expr::PatternLambda { params: more, body: inner, guard: g } if guard.is_none() => {
+                    params.extend(more.iter().cloned());
+                    body = inner.clone();
+                    guard = g.clone();
+                }
+                _ => break,
+            }
+        }
+        if params.is_empty() {
+            return Ok(None);
+        }
+        // (A name is that name's code; another pattern is read from its source.)
+        let mut items: Vec<E> = vec![];
+        for p in &params {
+            items.push(match p {
+                Pattern::Var(n) => var(n),
+                _ => {
+                    let program = parser::parse(&crate::printer::whole_pattern_source(p))?;
+                    match program.statements.into_iter().next() {
+                        Some(TopLevel::Expr(e)) => e,
+                        _ => return Ok(None),
+                    }
+                }
+            });
+        }
+        // (A guard is its last pattern's: n | n > 0 -> e gives [n | n > 0].)
+        if let Some(g) = guard {
+            let last = items.pop().unwrap();
+            items.push(binop("|", last, g));
+        }
+        let code = |exprs: Vec<E>| list_of(exprs.iter().map(|e| item(e, &env)).collect());
+        Ok(Some(vec![code(items), code(vec![body])]))
+    }
+    // A function of several clauses as the list of its one-clause functions.
+    fn clauses_of(&mut self, f: &V) -> Result<Option<Vec<V>>> {
+        let f = self.definition_of(f)?;
+        let Value::Clauses(cf, applied) = &*f else { return Ok(None) };
+        if cf.clauses.len() < 2 || !applied.is_empty() || cf.fallback.is_some() {
+            return Ok(None);
+        }
+        let ones = cf.clauses.iter().map(|c| Rc::new(Value::Clauses(Rc::new(ClauseFn { name: cf.name.clone(), clauses: vec![c.clone()], arity: cf.arity, env: cf.env.clone(), fallback: None, shape: Default::default() }), vec![]))).collect();
+        Ok(Some(vec![list_of(ones)]))
+    }
+    // A builtin as the APN definition the prelude gives it, given the
+    // arguments it was; any other function as it is.
+    fn definition_of(&mut self, f: &V) -> Result<V> {
+        let f = self.force(f)?;
+        if let Value::Native(Native { kind: NativeKind::Named(n), .. }, applied) = &*f {
+            if let Some(mut d) = self.modeled.get(n).cloned() {
+                for a in applied.clone() {
+                    d = self.apply_value(&d, a)?;
+                }
+                return Ok(d);
+            }
+        }
+        Ok(f)
+    }
+    // Whether code names something unbound where it was written.
+    fn valueless(&mut self, v: &V, e: &E, env: &Env) -> Result<bool> {
+        match self.force(v) {
+            Ok(_) => Ok(false),
+            Err(error) => {
+                let name = error.message.strip_prefix("unbound variable '").and_then(|r| r.strip_suffix('\''));
+                match name {
+                    Some(n) if env.get(n).is_none() && mentions(e, n) => Ok(true),
+                    _ => Err(error),
+                }
+            }
+        }
+    }
+    // Two pieces of code written alike: a name the same name unbound in
+    // both, or bound to equal values; anything else read the same.
+    fn same_code(&mut self, x: &E, ex: &Env, y: &E, ey: &Env) -> Result<bool> {
+        if crate::printer::source(x) != crate::printer::source(y) {
+            if let (Expr::Var(p), Expr::Var(q)) = (&**x, &**y) {
+                return match (ex.get(p), ey.get(q)) {
+                    (Some(u), Some(v)) => Ok(Rc::ptr_eq(&u, &v) || self.equal(&u, &v)?),
+                    _ => Ok(false),
+                };
+            }
+            return Ok(false);
+        }
+        let mut names = vec![];
+        free_names(x, &mut names);
+        for n in names {
+            match (ex.get(&n), ey.get(&n)) {
+                (None, None) => {}
+                (Some(u), Some(v)) => {
+                    if !Rc::ptr_eq(&u, &v) && !self.equal(&u, &v)? {
+                        return Ok(false);
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
     }
     // A schema whose type names lowercase names not bound here captures the
     // value's shape: ([x] : [t]) binds t to x's type. None where the type
@@ -4206,6 +4359,14 @@ impl Engine {
 
     // Structural equality: numbers by value, lists and records item by item.
     pub fn equal(&mut self, a: &V, b: &V) -> Result<bool> {
+        // (Code naming what is unbound where it was written, a parameter in
+        // a function's body, evaluates no further: it is itself, compared as
+        // written. Lambda [x] [x] takes x -> x, its two x one name.)
+        if let (Some((x, ex)), Some((y, ey))) = (self.written(a), self.written(b)) {
+            if self.valueless(a, &x, &ex)? || self.valueless(b, &y, &ey)? {
+                return self.same_code(&x, &ex, &y, &ey);
+            }
+        }
         let (a, b) = (self.force(a)?, self.force(b)?);
         // (A record is its pairs, in order: [x = 1] == [["x", 1]], as a
         // HashMap is its entries.)
@@ -5314,35 +5475,54 @@ impl Engine {
                 let base = self.force(&args[0])?;
                 Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: vec![base], refine: Some(args[1].clone()), counts: None, description: None })))
             }
+            // x ~ alternatives: the clauses of every alternative, ranked as a
+            // function's are (0 ~ [n -> "any", 0 -> "zero"] is "zero"), the
+            // first that takes x run.
             "intrinsics.match" => {
                 let value = args[0].clone();
+                let mut ranked: Vec<(i32, usize, Option<(Clause, Env)>, V)> = vec![];
                 for alt in self.elements(&args[1])? {
                     let f = self.force(&alt)?;
-                    if let Value::Clauses(cf, applied) = &*f {
-                        if applied.is_empty() && cf.arity == 1 {
-                            for c in &cf.clauses {
-                                let mut binds = vec![];
-                                if !self.matches(&c.params[0], &value, &cf.env, &mut binds)? {
-                                    continue;
-                                }
-                                let child = parameters(&cf.env);
-                                for (n, v) in binds {
-                                    child.set(&n, v);
-                                }
-                                if let Some(g) = &c.guard {
-                                    let t = self.eval(g, &child)?;
-                                    if !self.truthy(&t)? {
-                                        continue;
-                                    }
-                                }
-                                return Ok(Step::Tail(c.body.clone(), child));
+                    let clauses: Option<Vec<(Clause, Env)>> = match &*f {
+                        Value::Clauses(cf, applied) if applied.is_empty() && cf.arity == 1 => Some(cf.clauses.iter().map(|c| (c.clone(), cf.env.clone())).collect()),
+                        Value::Closure { params, at, body, env, .. } if params.len() - at == 1 => Some(vec![(Clause { params: vec![Pattern::Var(params[*at].clone())], body: body.clone(), guard: None }, env.clone())]),
+                        Value::Clauses(..) | Value::Closure { .. } => return err("match expects alternatives with one remaining argument"),
+                        _ => None,
+                    };
+                    match clauses {
+                        Some(cs) => {
+                            for (c, env) in cs {
+                                let score = self.pattern_score(&c.params[0], &value, &env)?;
+                                let n = ranked.len();
+                                ranked.push((score, n, Some((c, env)), f.clone()));
                             }
+                        }
+                        None => {
+                            let n = ranked.len();
+                            ranked.push((0, n, None, f.clone()));
+                        }
+                    }
+                }
+                ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                for (_, _, clause, f) in ranked {
+                    let Some((c, env)) = clause else { return self.apply(&f, value) };
+                    let mut binds = vec![];
+                    if !self.matches(&c.params[0], &value, &env, &mut binds)? || !self.consistent(&binds)? {
+                        continue;
+                    }
+                    let child = parameters(&env);
+                    for (n, v) in binds {
+                        child.set(&n, v);
+                    }
+                    if let Some(g) = &c.guard {
+                        let t = self.eval(g, &child)?;
+                        if !self.truthy(&t)? {
                             continue;
                         }
                     }
-                    return self.apply(&f, value);
+                    return Ok(Step::Tail(c.body.clone(), child));
                 }
-                return err("no alternative matches the value");
+                return err("non-exhaustive match: no alternative fits this value");
             }
             "intrinsics.return" => Rc::new(Value::Pending(Rc::new(Pending::Return(a.clone())))),
             "intrinsics.throw" => Rc::new(Value::Pending(Rc::new(Pending::Throw(a.clone())))),
@@ -6032,4 +6212,23 @@ fn bare_block(e: &E) -> E {
         e = stmts[0].clone();
     }
     e
+}
+
+// Whether an expression names n.
+fn mentions(e: &E, n: &str) -> bool {
+    match &**e {
+        Expr::Var(m) => &**m == n,
+        _ => children(e).iter().any(|c| mentions(c, n)),
+    }
+}
+// The names an expression reads.
+fn free_names(e: &E, out: &mut Vec<Rc<str>>) {
+    match &**e {
+        Expr::Var(m) => {
+            if !out.contains(m) {
+                out.push(m.clone());
+            }
+        }
+        _ => children(e).iter().for_each(|c| free_names(c, out)),
+    }
 }
