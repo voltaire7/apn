@@ -76,6 +76,8 @@ pub enum Step {
 pub struct Engine {
     pub checked: bool,
     pub stdout: String,
+    // Whether a conversion is implicit (a pattern's, a slot's): exact only.
+    implicit: bool,
     // While a checked program is run statically before its run (see check):
     // the cells it set, and whether it met what it cannot know.
     checking: Option<Checking>,
@@ -165,7 +167,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -3939,6 +3941,12 @@ impl Engine {
     // A slot's new value; a field bound to a type (x = Float) is replaced as
     // any value is.
     fn assign_field(&mut self, slot: &V, value: V, bound: bool) -> Result<V> {
+        let was = std::mem::replace(&mut self.implicit, true);
+        let r = self.assign_field_of(slot, value, bound);
+        self.implicit = was;
+        r
+    }
+    fn assign_field_of(&mut self, slot: &V, value: V, bound: bool) -> Result<V> {
         let slot = self.force(slot)?;
         if !bound && self.is_type_value(&slot)? {
             return if self.is_type_value(&value)? { Ok(value) } else { self.fill(&slot, &value) };
@@ -5154,9 +5162,12 @@ impl Engine {
                 return self.shape_member(t, v, &mut HashSet::new());
             }
         }
-        let made = match self.member(t, v)? {
-            Some(x) => x,
-            None => return Ok(false),
+        // (A template the value does not fit, by its length, holds it not.)
+        let made = match self.member(t, v) {
+            Ok(Some(x)) => x,
+            Ok(None) => return Ok(false),
+            Err(e) if e.kind == Kind::Runtime && e.message == "list template and input must have the same length" => return Ok(false),
+            Err(e) => return Err(e),
         };
         match self.settle(t, &made, 0, &mut HashSet::new()) {
             Ok(()) => Ok(true),
@@ -6119,6 +6130,13 @@ impl Engine {
                 let (open_key, open_value) = (open(self, types.first())?, open(self, types.get(1))?);
                 let mut out: Vec<(V, V)> = vec![];
                 for (k, item) in pairs {
+                    // (Keys are compared: a function has no equality.)
+                    let key = self.force(&k)?;
+                    if Engine::callable(&key) && !matches!(&*key, Value::Type(_)) {
+                        let t = self.type_of(&key)?;
+                        let shown = show::render(self, &t, false)?;
+                        return err(format!("a HashMap's keys are compared: {shown} has no equality"));
+                    }
                     let k = if open_key { k } else {
                         match self.member(&types[0], &k)? {
                             Some(k) => k,
@@ -6633,7 +6651,9 @@ impl Engine {
             }
             _ => return err(format!("{} expects a number", name)),
         };
-        let explicit = ["Float", "Float32", "Float64"].contains(&name);
+        // (A Float type asked for explicitly rounds; one a pattern or a
+        // slot asks for implicitly takes only what it holds exactly.)
+        let explicit = ["Float", "Float32", "Float64"].contains(&name) && !(self.implicit && name == "Float32");
         // (A class keeps the number's own type: (x : Number).)
         if numbers::NUMERIC_CLASSES.contains(&name) {
             numbers::cast_numeric(name, &n, false)?;
@@ -6788,6 +6808,12 @@ impl Engine {
     // A typed pattern's value: v as a member of t, or, for a type the
     // program declares, what its to instance makes of v ((b : Box Int) takes 3).
     fn pattern_member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
+        let was = std::mem::replace(&mut self.implicit, true);
+        let r = self.pattern_member_of(t, v);
+        self.implicit = was;
+        r
+    }
+    fn pattern_member_of(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         // (A record template takes a record that has its fields: a pattern
         // fills in none, as ascription would.)
         if let Value::Record(slots) = &*self.force(t)? {
@@ -7970,7 +7996,16 @@ impl Engine {
                     }
                     i += 1;
                 }
-                let vals = self.elements(&args[1])?;
+                // (Only as many items are read as could fit, and one more.)
+                let mut vals = vec![];
+                let mut cur = args[1].clone();
+                while let Some((h, t)) = self.cell(&cur)? {
+                    vals.push(h);
+                    if vals.len() > expected {
+                        break;
+                    }
+                    cur = t;
+                }
                 if vals.len() != expected {
                     return err(format!("format expected {} arguments, got {}{}", expected, if vals.len() > expected { "at least " } else { "" }, if vals.len() > expected { expected + 1 } else { vals.len() }));
                 }
