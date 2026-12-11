@@ -521,17 +521,17 @@ green (AGENTS.md, Run / verify):
    list families (`Vect`), function types and contracts, type variables in
    typed patterns, the numeric natives, `typeOf` of functions (a port of
    `describeType`), monads through method instances with undecided `return`
-   and `throw`, named subtypes, JSON, endless ranges as values. 3,938 of
-   4,943 corpus sessions pass (December 2026), and
+   and `throw`, named subtypes, JSON, endless ranges as values, `List T`
+   conversions. 4,003 of 4,943 corpus sessions pass (December 2026), and
    `examples/features.apn` runs to its end; `apn --corpus --verbose` lists
    the others, checked ones marked (they wait for step 4). Until the checker
    exists, an undecided value is decided by `describeType`'s inference of
    its expression where TypeScript reads the checker's. Of the rest, about
    half need the checker (sessions run checked, or expecting a type error);
-   next for the engine: `List T` converting as it is read (TypeScript keeps
-   a tail already converted and skips types read off a value), the remaining
-   natives; much else (a String named by its type, an action's type) needs
-   inference. Known gaps: cycles between values (an
+   next for the engine: types that remember how they were written (`Ints n =
+   Vect n Int` gives `Ints 3`), the remaining natives; much else (a String
+   named by its type, an action's type) needs inference. 107 of the 121
+   programs in `examples/` print what the TypeScript interpreter prints. Known gaps: cycles between values (an
    engine frees them when it is dropped, not before), speed (a declared
    function's checks, thunks per argument). The engine for unchecked programs: the rewriting design of 5b (outermost
    first, sharing so that a term is rewritten once, inert actions and the
