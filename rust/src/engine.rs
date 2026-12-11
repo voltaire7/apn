@@ -761,6 +761,21 @@ impl Engine {
     }
 
     fn eval_def(&mut self, name: &Rc<str>, clauses: &[Clause], env: &mut Env) -> Result<V> {
+        // (An item set in a collection, xs (pos 0) = 99, reads its index as
+        // an expression; a function's parameters are patterns.)
+        // (Only a value already known is read: a definition evaluates nothing.)
+        let collection = match env.get(name) {
+            Some(b) if ready(&b, 0) => matches!(&*self.force(&b)?, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) | Value::Record(_) | Value::Map(_)),
+            Some(b) => !matches!(&*b, Value::Clauses(..) | Value::Closure { .. } | Value::Native(..)),
+            None => false,
+        };
+        if !collection {
+            for c in clauses {
+                for p in &c.params {
+                    self.type_parameters_given(p, env)?;
+                }
+            }
+        }
         let arity = clauses[0].params.len();
         if clauses.iter().any(|c| c.params.len() != arity) {
             return err(format!("every clause of {} takes {} parameters", name, arity));
@@ -5287,6 +5302,51 @@ impl Engine {
             return self.shape_within(a, b, met);
         }
         self.within(a, b)
+    }
+    // A typed pattern gives its type all its parameters: (xs : List) is
+    // no pattern, (xs : List _) is.
+    fn type_parameters_given(&mut self, p: &Pattern, env: &Env) -> Result<()> {
+        match p {
+            Pattern::Constr { tag, args, typed: true, .. } if !args.is_empty() => {
+                if let Some(b) = env.get(tag).filter(|b| ready(b, 0)) {
+                    if let Value::Type(t) = &*self.force(&b)? {
+                        let given = args.len() - 1;
+                        let takes = type_arity(t);
+                        if given < takes {
+                            let shown = |q: &Pattern| match q {
+                                Pattern::Var(n) => n.to_string(),
+                                Pattern::Int(k) => k.to_string(),
+                                Pattern::Constr { tag, args, .. } if args.is_empty() => tag.to_string(),
+                                _ => "_".into(),
+                            };
+                            let all: Vec<String> = std::iter::once(tag.to_string()).chain(args[..given].iter().map(shown)).chain((0..takes - given).map(|_| "_".to_string())).collect();
+                            let mut e = crate::error::Error::new(Kind::Type, format!("{tag} takes {takes} type parameter{}; a type is given all of them", if takes == 1 { "" } else { "s" }), None);
+                            e = e.hint(format!("(x : {})", all.join(" ")));
+                            return Err(e);
+                        }
+                    }
+                }
+                for a in args {
+                    self.type_parameters_given(a, env)?;
+                }
+                Ok(())
+            }
+            // (A name bound to a function heads no pattern: it would call it.)
+            Pattern::Constr { tag, head: true, .. } if env.get(tag).is_some_and(|b| matches!(&*b, Value::Closure { .. } | Value::Clauses(..))) => {
+                Err(runtime(format!("{tag} is a function, not data: a pattern cannot call it")))
+            }
+            Pattern::Constr { args, .. } => args.iter().try_for_each(|a| self.type_parameters_given(a, env)),
+            Pattern::List(ps) => ps.iter().try_for_each(|a| self.type_parameters_given(a, env)),
+            Pattern::Cons { head, tail, .. } => {
+                self.type_parameters_given(head, env)?;
+                self.type_parameters_given(tail, env)
+            }
+            Pattern::As { left, right } => {
+                self.type_parameters_given(left, env)?;
+                self.type_parameters_given(right, env)
+            }
+            _ => Ok(()),
+        }
     }
     // A type value taken apart by a pattern headed by a free name: the
     // name binds the type's head, the patterns after it its arguments.
