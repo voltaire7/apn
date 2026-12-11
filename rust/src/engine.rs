@@ -110,6 +110,10 @@ pub struct Engine {
     // (([1,2] : Vect 2 Int) is a Vect 2 Int), by the value.
     declared: HashMap<usize, (std::rc::Weak<Value>, V)>,
     declared_kept: usize,
+    // The fields of a record bound to their value (x = Float) rather than
+    // declared with a type, a slot (x : Float), by the record's address.
+    bound_fields: HashMap<usize, (std::rc::Weak<Value>, Rc<Vec<Rc<str>>>)>,
+    bound_fields_kept: usize,
     // The cells a List T conversion made, with T: a tail already converted
     // to the type is kept as it is, so a list made by recursion converts once.
     converted: HashMap<usize, (std::rc::Weak<Value>, V)>,
@@ -144,7 +148,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -2317,13 +2321,16 @@ impl Engine {
                 }
                 Expr::Record { v, items, declared } => {
                     if items.is_some() || declared.is_some() || v.iter().any(|(k, _)| &**k == "_") {
-                        return self.record_block(v, items.as_deref(), &env);
+                        return self.record_block(v, items.as_deref(), declared.as_deref(), &env);
                     }
                     let mut fields = vec![];
                     for (k, x) in v {
                         fields.push((k.clone(), self.argument(x, &env)?));
                     }
-                    return Ok(Rc::new(Value::Record(fields)));
+                    let keys = fields.iter().map(|(k, _)| k.clone()).collect();
+                    let r = Rc::new(Value::Record(fields));
+                    self.mark_bound(&r, keys);
+                    return Ok(r);
                 }
                 Expr::RecordAccess { rec, field, argument, scoped } => {
                     if *scoped {
@@ -2470,7 +2477,10 @@ impl Engine {
 
     // A written record is a block of its items, its fields the names they
     // bind, each where first bound and its newest value.
-    fn record_block(&mut self, fields: &[(Rc<str>, E)], items: Option<&[E]>, env: &Env) -> Result<V> {
+    fn record_block(&mut self, fields: &[(Rc<str>, E)], items: Option<&[E]>, declared: Option<&[Rc<str>]>, env: &Env) -> Result<V> {
+        // (A field declared with only its type is a slot, x : Float; one
+        // ascribed a value, x : Int = 1, and any other is bound.)
+        let mut slots: Vec<Rc<str>> = declared.unwrap_or_default().iter().filter(|k| !fields.iter().any(|(f, x)| f == *k && matches!(&**x, Expr::App { ascribed: true, .. }))).cloned().collect();
         let Some(items) = items else {
             // (Fields an expansion made: each in scope for those after it.)
             let mut out: Vec<(Rc<str>, V)> = vec![];
@@ -2480,9 +2490,14 @@ impl Engine {
                     let spread = self.eval(x, &here)?;
                     let spread = self.force(&spread)?;
                     let Value::Record(fs) = &*spread else { return err("[..] opens a record") };
+                    let bound = self.bound_keys(&spread);
                     for (name, v) in fs {
                         out.retain(|(n, _)| n != name);
                         out.push((name.clone(), v.clone()));
+                        slots.retain(|n| n != name);
+                        if !bound.contains(name) {
+                            slots.push(name.clone());
+                        }
                         here = scope(Some(&here), false);
                         here.set(name, v.clone());
                     }
@@ -2494,12 +2509,28 @@ impl Engine {
                 here = scope(Some(&here), false);
                 here.set(k, v);
             }
-            return Ok(Rc::new(Value::Record(out)));
+            let keys = out.iter().map(|(k, _)| k.clone()).filter(|k| !slots.contains(k)).collect();
+            let r = Rc::new(Value::Record(out));
+            self.mark_bound(&r, keys);
+            return Ok(r);
         };
         let outer = env.clone();
         let mut here = scope(Some(env), false);
         let mut order: Vec<Rc<str>> = vec![];
         for item in items {
+            // (A spread record's slots stay slots: [[..] = [x : Int], y = 1].)
+            if let Some(opened) = is_use(item) {
+                let spread = self.eval(opened, &here)?;
+                let spread = self.force(&spread)?;
+                if let Value::Record(fs) = &*spread {
+                    let bound = self.bound_keys(&spread);
+                    for (name, _) in fs {
+                        if !bound.contains(name) && !slots.contains(name) {
+                            slots.push(name.clone());
+                        }
+                    }
+                }
+            }
             self.run_statement(item, &mut here)?;
             let mut chain = vec![];
             let mut s = Some(here.clone());
@@ -2518,8 +2549,10 @@ impl Engine {
                 }
             }
         }
-        let fields = order.into_iter().filter_map(|n| here.get(&n).map(|v| (n, v))).collect();
+        let fields: Vec<(Rc<str>, V)> = order.into_iter().filter_map(|n| here.get(&n).map(|v| (n, v))).collect();
+        let keys = fields.iter().map(|(k, _)| k.clone()).filter(|k| !slots.contains(k)).collect();
         let record = Rc::new(Value::Record(fields));
+        self.mark_bound(&record, keys);
         // (Records no longer held are dropped as the table grows.)
         if self.record_code.len() >= self.record_code_kept {
             self.record_code.retain(|_, (r, _, _)| r.strong_count() > 0);
@@ -2551,6 +2584,49 @@ impl Engine {
             }
             e.converted.insert(Rc::as_ptr(&out) as *const u8 as usize, (Rc::downgrade(&out), list_type.clone()));
             Ok(out)
+        })
+    }
+    // Marks which of a record's fields are bound to their value (see bound_fields).
+    pub fn mark_bound(&mut self, r: &V, keys: Vec<Rc<str>>) {
+        if keys.is_empty() {
+            return;
+        }
+        if self.bound_fields.len() >= self.bound_fields_kept {
+            self.bound_fields.retain(|_, (r, _)| r.strong_count() > 0);
+            self.bound_fields_kept = 2 * self.bound_fields.len().max(32);
+        }
+        self.bound_fields.insert(Rc::as_ptr(r) as *const u8 as usize, (Rc::downgrade(r), Rc::new(keys)));
+    }
+    // The fields of a record bound to their value.
+    pub fn bound_keys(&self, r: &V) -> Vec<Rc<str>> {
+        let key = Rc::as_ptr(r) as *const u8 as usize;
+        match self.bound_fields.get(&key) {
+            Some((held, keys)) if held.upgrade().is_some_and(|h| Rc::ptr_eq(&h, r)) => (**keys).clone(),
+            _ => vec![],
+        }
+    }
+    pub fn is_bound(&self, r: &V, field: &str) -> bool {
+        self.bound_keys(r).iter().any(|k| &**k == field)
+    }
+    // A record's field that is a slot, holding a type it was not bound to,
+    // shows as its declaration (x : Float); a record whose fields are all
+    // slots is a type too.
+    pub fn slot_field(&mut self, record: &V, key: &str, field: &V, depth: usize) -> Result<bool> {
+        if self.is_bound(record, key) {
+            return Ok(false);
+        }
+        let v = self.force(field)?;
+        Ok(match &*v {
+            Value::Type(_) => true,
+            Value::Record(fields) if !fields.is_empty() && depth < 8 => {
+                for (k, x) in fields.clone() {
+                    if !self.slot_field(&v, &k, &x, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            _ => false,
         })
     }
     // Remembers the type a value was made as (see declared).
@@ -3079,8 +3155,13 @@ impl Engine {
     // it holds a type, else a value of the old one's type (a number
     // converted losslessly to its numeric type, text, a Bool, a function).
     fn assign_slot(&mut self, slot: &V, value: V) -> Result<V> {
+        self.assign_field(slot, value, false)
+    }
+    // A slot's new value; a field bound to a type (x = Float) is replaced as
+    // any value is.
+    fn assign_field(&mut self, slot: &V, value: V, bound: bool) -> Result<V> {
         let slot = self.force(slot)?;
-        if self.is_type_value(&slot)? {
+        if !bound && self.is_type_value(&slot)? {
             return if self.is_type_value(&value)? { Ok(value) } else { self.fill(&slot, &value) };
         }
         let mismatch = |e: &mut Engine, v: &V| -> Result<V> {
@@ -3165,14 +3246,23 @@ impl Engine {
         if let Value::Record(fields) = &*c {
             let name = self.text_of(&k).map_err(|_| runtime("a record's field is set by its name"))?;
             let mut out = fields.clone();
+            // (A copy keeps which fields are bound; a new field is bound, as
+            // assignment binds.)
+            let mut bound = self.bound_keys(&c);
             match out.iter().position(|(f, _)| **f == *name) {
                 Some(i) => {
                     let slot = out[i].1.clone();
-                    out[i].1 = self.assign_slot(&slot, value)?;
+                    let held = bound.iter().any(|k| **k == *name);
+                    out[i].1 = self.assign_field(&slot, value, held)?;
                 }
-                None => out.push((name.as_str().into(), value)),
+                None => {
+                    out.push((name.as_str().into(), value));
+                    bound.push(name.as_str().into());
+                }
             }
-            return Ok(Rc::new(Value::Record(out)));
+            let made = Rc::new(Value::Record(out));
+            self.mark_bound(&made, bound);
+            return Ok(made);
         }
         if !self.is_list(&c)? {
             return err(format!("cannot set an item of a {}", show::kind_name(&c)));
@@ -4498,7 +4588,7 @@ impl Engine {
                 }
                 Ok(true)
             }
-            Value::Record(slots) if self.is_type_value(&t)? => {
+            Value::Record(slots) if self.is_template(&t)? => {
                 let x = self.force(v)?;
                 let Value::Record(fields) = &*x else { return Ok(false) };
                 let fields = fields.clone();
@@ -4567,7 +4657,7 @@ impl Engine {
             }
         }
         // (A record or list of types makes its value: a template.)
-        if matches!(&*t, Value::Record(_) | Value::Nil | Value::Cons(..)) && self.is_type_value(&t)? {
+        if matches!(&*t, Value::Record(_) | Value::Nil | Value::Cons(..)) && self.is_template(&t)? {
             return Ok(match self.template(&t, v) {
                 Ok(x) => {
                     // (A list's items are checked as the pattern reads them.)
@@ -4754,10 +4844,9 @@ impl Engine {
             },
             "Bool" => matches!(&*x, Value::Bool(_)).then_some(x.clone()),
             "Record" => matches!(&*x, Value::Record(_)).then_some(x.clone()),
-            // (A list of types is a type: a positional one. A record is one
-            // when its fields are slots, which this engine does not tell from
-            // bound fields yet: [a = Int] is no type.)
-            "Type" => (!matches!(&*x, Value::Record(_)) && self.is_type_value(&x)?).then_some(x.clone()),
+            // (A list of types is a type, a positional one; a record of slots
+            // a template: [a : Int], not [a = Int].)
+            "Type" => self.is_type_value(&x)?.then_some(x.clone()),
             "Variant" => matches!(&*x, Value::Variant { .. }).then_some(x.clone()),
             "Function" => Engine::callable(&x).then_some(x.clone()),
             "IO" => match &*x {
@@ -5082,6 +5171,23 @@ impl Engine {
     }
 
     // Whether a value is a type: a type, or a record or list of types (a template).
+    // A record or list of types, which makes values as a template: its
+    // fields bound to types too ([value = Int] given [] is [value = 0]).
+    fn is_template(&mut self, t: &V) -> Result<bool> {
+        let t = self.force(t)?;
+        if let Value::Record(fields) = &*t {
+            if fields.is_empty() {
+                return Ok(false);
+            }
+            for (_, x) in fields.clone() {
+                if !self.is_type_value(&x)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        self.is_type_value(&t)
+    }
     pub fn is_type_value(&mut self, v: &V) -> Result<bool> {
         let v = self.force(v)?;
         Ok(match &*v {
@@ -5090,8 +5196,9 @@ impl Engine {
                 if fields.is_empty() {
                     return Ok(false);
                 }
-                for (_, x) in fields.clone() {
-                    if !self.is_type_value(&x)? {
+                let bound = self.bound_keys(&v);
+                for (k, x) in fields.clone() {
+                    if bound.contains(&k) || !self.is_type_value(&x)? {
                         return Ok(false);
                     }
                 }
@@ -5149,7 +5256,11 @@ impl Engine {
                         out.push((k, x));
                     }
                 }
-                Ok(Rc::new(Value::Record(out)))
+                // (What it makes holds values: every field is bound.)
+                let keys = out.iter().map(|(k, _)| k.clone()).collect();
+                let made = Rc::new(Value::Record(out));
+                self.mark_bound(&made, keys);
+                Ok(made)
             }
             _ => {
                 let given = self.force(v)?;
@@ -5277,7 +5388,7 @@ impl Engine {
                 return Ok(made);
             }
         }
-        if matches!(&*tf, Value::Record(_) | Value::Nil | Value::Cons(..)) && self.is_type_value(&tf)? {
+        if matches!(&*tf, Value::Record(_) | Value::Nil | Value::Cons(..)) && self.is_template(&tf)? {
             return self.template(&tf, &v);
         }
         if !matches!(&*tf, Value::Type(_)) {
@@ -6400,9 +6511,15 @@ impl Engine {
                 for pair in self.elements(&a)? {
                     let items = self.elements(&pair)?;
                     let key = self.text_of(&items[0])?;
-                    fields.push((Rc::<str>::from(key.as_str()), items[1].clone()));
+                    match fields.iter_mut().find(|(k, _): &&mut (Rc<str>, V)| **k == *key) {
+                        Some(f) => f.1 = items[1].clone(),
+                        None => fields.push((Rc::<str>::from(key.as_str()), items[1].clone())),
+                    }
                 }
-                Rc::new(Value::Record(fields))
+                let keys = fields.iter().map(|(k, _)| k.clone()).collect();
+                let made = Rc::new(Value::Record(fields));
+                self.mark_bound(&made, keys);
+                made
             }
             "intrinsics.import" => {
                 let spec = self.text_of(&a)?;

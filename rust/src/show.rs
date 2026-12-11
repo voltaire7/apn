@@ -264,7 +264,7 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             let mut parts = vec![];
             for (k, x) in fields.clone() {
                 let field = e.force(&x)?;
-                let slot = matches!(&*field, Value::Type(_));
+                let slot = e.slot_field(v, &k, &field, 0)?;
                 parts.push(format!("{}{}{}", key_source(&k), if slot { " : " } else { " = " }, render_in(e, &field, false, ancestors)?));
             }
             format!("[{}]", parts.join(", "))
