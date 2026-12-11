@@ -427,7 +427,7 @@ impl Engine {
                         let here = env.clone();
                         let key = self.eval(&assignment_key(&c.params[0])?, &here)?;
                         let value = thunk(&c.body, &here);
-                        collection = self.with(&collection, &key, value)?;
+                        collection = self.assign(&collection, &key, value)?;
                         self.bind_names(env, vec![(name.clone(), collection.clone())]);
                     }
                     return Ok(collection);
@@ -2241,7 +2241,7 @@ impl Engine {
                 Expr::SetItem { rec, index, value } => {
                     let (r, k) = (self.eval(rec, &env)?, self.eval(index, &env)?);
                     let v = thunk(value, &env);
-                    return self.with(&r, &k, v);
+                    return self.assign(&r, &k, v);
                 }
                 Expr::SetFields { rec, entries, value, path, aliases } => {
                     let merge = entries.len() == 1 && entries[0] == "_";
@@ -2902,6 +2902,21 @@ impl Engine {
         }
     }
 
+    // xs k = v: a copy of xs with k set to v, as clauses for with beside
+    // xs's type give it, or the builtin does.
+    fn assign(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
+        if !self.attachments.is_empty() {
+            let with = Rc::new(Value::Native(Native { kind: NativeKind::Named("intrinsics.with".into()), arity: 3 }, vec![]));
+            let c = self.force(collection)?;
+            if let Some(step) = self.joined_call(&with, &[c, key.clone(), value.clone()])? {
+                return match step {
+                    Step::Val(v) => Ok(v),
+                    Step::Tail(e, env) => self.eval(&e, &env),
+                };
+            }
+        }
+        self.with(collection, key, value)
+    }
     pub fn with(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
         let c = self.force(collection)?;
         let k = self.force(key)?;
