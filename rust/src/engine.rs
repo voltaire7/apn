@@ -1419,8 +1419,9 @@ impl Engine {
             return Ok(false);
         }
         // (A name the clause bound already is known; one bound outside it is
-        // known when it is a size or a type, else the pattern's own name.)
-        let known = |e: &mut Engine, p: &Pattern, binds: &Vec<(Rc<str>, V)>| -> Result<Option<V>> {
+        // known when it is what it stands for, a size or a type, else the
+        // pattern's own name.)
+        let known = |e: &mut Engine, p: &Pattern, binds: &Vec<(Rc<str>, V)>, size: bool| -> Result<Option<V>> {
             Ok(match p {
                 Pattern::Int(k) => Some(num(Numeric::Int(k.clone()))),
                 Pattern::Var(n) => match binds.iter().rev().find(|(m, _)| m == n) {
@@ -1428,7 +1429,7 @@ impl Engine {
                     None => match env.get(n) {
                         Some(x) => {
                             let y = e.force(&x)?;
-                            (matches!(&*y, Value::Num(..)) || e.is_type_value(&y)?).then_some(x)
+                            (if size { matches!(&*y, Value::Num(..)) } else { e.is_type_value(&y)? }).then_some(x)
                         }
                         None => None,
                     },
@@ -1436,7 +1437,7 @@ impl Engine {
                 _ => None,
             })
         };
-        let wanted = match known(self, size, binds)? {
+        let wanted = match known(self, size, binds, true)? {
             Some(n) => match &*self.force(&n)? {
                 Value::Num(Numeric::Int(k), _) => Some(k.to_i64().unwrap_or(-1).max(-1) as i128 * step as i128),
                 _ => return Ok(false),
@@ -1474,7 +1475,7 @@ impl Engine {
                         binds.remove(i);
                         None
                     }
-                    _ => known(self, element, binds)?,
+                    _ => known(self, element, binds, false)?,
                 }
             }
             Pattern::Constr { tag, args, .. } if args.is_empty() => Some(self.lookup(tag, env)?),
@@ -1502,11 +1503,11 @@ impl Engine {
                     });
                     let held = items.clone();
                     let name = n.clone();
-                    let t = if held.is_empty() {
-                        declared.or_else(|| self.empty_item_type(&given)).unwrap_or_else(|| type_named(&name))
-                    } else if self.textual(&given)? {
+                    let t = if self.textual(&given)? {
                         // (Text's items are Chars, read off a String.)
                         self.text_char()
+                    } else if held.is_empty() {
+                        declared.or_else(|| self.empty_item_type(&given)).unwrap_or_else(|| type_named(&name))
                     } else {
                         deferred(move |e| e.union_of_types(&held))
                     };
@@ -5758,10 +5759,28 @@ impl Engine {
     }
     // The one type of these values: theirs when they share one, else the
     // union of theirs.
+    // (A value that fails has no type to add, as fail's is any: [fail "x",
+    // 2] holds Ints.)
     fn union_of_types(&mut self, values: &[V]) -> Result<V> {
-        let mut types: Vec<V> = vec![];
+        let (mut types, mut failed) = (vec![], None);
         for x in values {
-            let t = self.type_of(x)?;
+            match self.type_of(x) {
+                Ok(t) => types.push(t),
+                Err(e) if e.kind == Kind::Runtime => failed = failed.or(Some(e)),
+                Err(e) => return Err(e),
+            }
+        }
+        match failed {
+            Some(e) if types.is_empty() => Err(e),
+            _ => self.joined_types(types),
+        }
+    }
+    // The one type of values of these types: the type they share, else
+    // lists' joined (of one length item by item, [Int] and [String] giving
+    // [Int | String], else a List of all their items), else their union.
+    fn joined_types(&mut self, all: Vec<V>) -> Result<V> {
+        let mut types: Vec<V> = vec![];
+        for t in all {
             let mut seen = false;
             for u in &types {
                 if self.equal(u, &t)? {
@@ -5771,6 +5790,28 @@ impl Engine {
             }
             if !seen {
                 types.push(t);
+            }
+        }
+        if types.len() > 1 {
+            let mut lists = vec![];
+            for t in &types {
+                let x = self.force(t)?;
+                if !matches!(&*x, Value::Nil | Value::Cons(..)) || !self.is_type_value(&x)? {
+                    break;
+                }
+                lists.push(self.elements(&x)?);
+            }
+            if lists.len() == types.len() {
+                let n = lists[0].len();
+                if lists.iter().all(|l| l.len() == n) {
+                    let mut items = vec![];
+                    for k in 0..n {
+                        items.push(self.joined_types(lists.iter().map(|l| l[k].clone()).collect())?);
+                    }
+                    return Ok(list_of(items));
+                }
+                let item = self.joined_types(lists.concat())?;
+                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "List".into(), arguments: vec![item], family: None, choices: vec![], refine: None, counts: None, description: None, read: true }))));
             }
         }
         // (Marked as read off values: nothing is checked against it.)
@@ -7020,12 +7061,19 @@ impl Engine {
         if self.converting >= 8 || !self.attachments.contains_key(&FnKey::Native("to".into())) {
             return Ok(None);
         }
+        // (Only an instance a program declares: the builtin's to String
+        // writes any value, which makes nothing a String.)
         let to = self.lookup("to", &self.prelude.clone())?;
+        let to = self.force(&to)?;
         self.converting += 1;
-        let r = self.apply_value(&to, t.clone()).and_then(|g| self.apply_value(&g, v.clone())).and_then(|x| self.force(&x));
+        let r = self.joined_call(&to, &[t.clone(), v.clone()]).and_then(|step| match step {
+            Some(Step::Val(x)) => self.force(&x).map(Some),
+            Some(Step::Tail(e, env)) => self.eval(&e, &env).and_then(|x| self.force(&x)).map(Some),
+            None => Ok(None),
+        });
         self.converting -= 1;
         match r {
-            Ok(x) => Ok(Some(x)),
+            Ok(x) => Ok(x),
             Err(e) if e.kind == Kind::Runtime => Ok(None),
             Err(e) => Err(e),
         }
@@ -8340,7 +8388,7 @@ impl Engine {
                     return Ok(Step::Val(string(&self.to_json(&value, 0, "toJson")?)));
                 }
                 match &*t {
-                    Value::Type(ty) if &*ty.name == "String" && ty.family.is_none() => string(&show::render(self, &value, true)?),
+                    Value::Type(ty) if &*ty.name == "String" && ty.family.is_none() => string(&show::render(self, &value, false)?),
                     Value::Type(ty) if &*ty.name == "Record" && ty.family.is_none() => {
                         let mut fields: Vec<(Rc<str>, V)> = vec![];
                         for item in self.elements(&value)? {
