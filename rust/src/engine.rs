@@ -2710,11 +2710,19 @@ impl Engine {
             // (A value that is no function applies as get gives it; clauses
             // for get, beside a type, take its values first.)
             _ => {
-                if !self.attachments.is_empty() {
-                    if let Some(get) = self.prelude.get("get") {
-                        let get = self.force(&get)?;
+                if let Some(get) = self.prelude.get("get") {
+                    let get = self.force(&get)?;
+                    if !self.attachments.is_empty() {
                         if let Some(step) = self.joined_call(&get, &[f.clone(), arg.clone()])? {
                             return Ok(step);
+                        }
+                    }
+                    // (A program's get extending the prelude's, get x k = ...,
+                    // is what applying a value gives.)
+                    if let Some(own) = self.program.get("get") {
+                        let own = self.force(&own)?;
+                        if !Rc::ptr_eq(&own, &get) && self.extends(&own, &get)? {
+                            return self.apply2(&own, f.clone(), arg);
                         }
                     }
                 }
@@ -2734,6 +2742,12 @@ impl Engine {
                 Value::Variant { tag, fields, .. } => Some((tag.clone(), fields.clone())),
                 Value::Nil => Some(("Nil".into(), vec![])),
                 Value::Cons(h, t) => Some(("Cons".into(), vec![h.clone(), t.clone()])),
+                // (A natural number is Zero or Succ k, read as (n : UInt) converts.)
+                Value::Num(n, _) => match numbers::cast_numeric("UInt", n, false) {
+                    Ok(Numeric::Int(k)) if k.is_zero() => Some(("Zero".into(), vec![])),
+                    Ok(Numeric::Int(k)) => Some(("Succ".into(), vec![typed_num(Numeric::Int(k.sub(&BigInt::from_i64(1))), Some("UInt".into()))])),
+                    _ => None,
+                },
                 _ => None,
             };
             if let Some((tag, fields)) = tag {
@@ -2914,6 +2928,22 @@ impl Engine {
         }
     }
 
+    // Whether f extends base: clauses falling back to it, however many.
+    fn extends(&mut self, f: &V, base: &V) -> Result<bool> {
+        let mut g = f.clone();
+        for _ in 0..64 {
+            let next = match &*g {
+                Value::Clauses(cf, _) => cf.fallback.clone(),
+                _ => None,
+            };
+            let Some(next) = next else { return Ok(false) };
+            g = self.force(&next)?;
+            if Rc::ptr_eq(&g, base) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     // xs k = v: a copy of xs with k set to v, as clauses for with beside
     // xs's type give it, or the builtin does.
     fn assign(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
