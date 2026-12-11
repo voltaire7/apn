@@ -7451,6 +7451,58 @@ impl Engine {
         self.implicit = was;
         r
     }
+    // Whether the items of a list a List T takes may each be a T, as far as
+    // they are known without computing anything: a number may convert to
+    // another when used; another value not a T never is one.
+    // (So are a constructed value's fields its type's parameters give:
+    // Some "a" is no Option Int.)
+    fn items_may_be(&mut self, t: &V, v: &V) -> Result<bool> {
+        let t = self.force(t)?;
+        let Value::Type(ty) = &*t else { return Ok(true) };
+        if &*ty.name == "List" && ty.family.is_none() && ty.arguments.len() == 1 {
+            let mut cur = v.clone();
+            while known_now(&cur) {
+                let Value::Cons(h, rest) = &*self.force(&cur)? else { break };
+                let (h, rest) = (h.clone(), rest.clone());
+                if !self.part_may_be(&ty.arguments[0], &h)? {
+                    return Ok(false);
+                }
+                cur = rest;
+            }
+            return Ok(true);
+        }
+        let (Some(family), false) = (&ty.family, ty.arguments.is_empty()) else { return Ok(true) };
+        if !known_now(v) {
+            return Ok(true);
+        }
+        let Value::Variant { tag, fields, family: Some(g) } = &*self.force(v)? else { return Ok(true) };
+        if !Rc::ptr_eq(family, g) {
+            return Ok(true);
+        }
+        let Some(variant) = family.def.variants.iter().find(|x| x.tag == *tag) else { return Ok(true) };
+        for (spec, field) in variant.fields.iter().zip(fields.clone()) {
+            let Expr::Var(name) = &*parser::bare_type(spec) else { continue };
+            let Some(at) = family.def.parameters.iter().position(|p| p == name) else { continue };
+            let Some(wanted) = ty.arguments.get(at).cloned() else { continue };
+            if !self.part_may_be(&wanted, &field)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    // Whether a part already known may be a member of a type: a number may
+    // convert to another when used; another value not of the type never is.
+    fn part_may_be(&mut self, t: &V, x: &V) -> Result<bool> {
+        let item = self.force(t)?;
+        if !known_now(x) || matches!(&*item, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any" | "Dynamic")) {
+            return Ok(true);
+        }
+        if self.member(&item, x)?.is_some() {
+            return Ok(true);
+        }
+        let numeric = matches!(&*item, Value::Type(u) if u.family.is_none() && numbers::numeric_type_name(&u.name));
+        Ok(numeric && matches!(&*self.force(x)?, Value::Num(..)))
+    }
     fn pattern_member_of(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         // (A record template takes a record that has its fields: a pattern
         // fills in none, as ascription would.)
@@ -7480,6 +7532,11 @@ impl Engine {
             }
         }
         if let Some(x) = self.member(t, v)? {
+            // (A list's items already known decide as their types would: ["a"]
+            // is no List Int, which [1, 2.5] is, 2.5 converting when used.)
+            if !self.items_may_be(t, v)? {
+                return Ok(None);
+            }
             // (A record template's fields already known are read to decide:
             // [x = "a"] is no [x : Int]; one still to compute waits.)
             // (So are a list template's items: [1, .2] is no [Int, Int].)
