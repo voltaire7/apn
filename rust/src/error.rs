@@ -8,6 +8,8 @@ pub enum Kind {
     Parse,
     Runtime,
     Type,
+    // What a static run cannot know: a value only a run gives.
+    Unknown,
 }
 
 #[derive(Clone, Debug)]
@@ -34,6 +36,7 @@ impl Error {
             Kind::Parse => "parse",
             Kind::Runtime => "runtime",
             Kind::Type => "type",
+            Kind::Unknown => "unknown",
         }
     }
 }

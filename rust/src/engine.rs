@@ -283,6 +283,9 @@ impl Engine {
             }
             Ok(())
         });
+        // (Then each function the run did not call, run on what it cannot
+        // know: its parameters.)
+        let result = result.and_then(|()| self.probe_uncalled(&env, &outer));
         // (Then every name the program reads, run or not, must be bound.)
         let result = result.and_then(|()| {
             if self.checking.as_ref().is_some_and(|c| c.unknown) {
@@ -306,6 +309,70 @@ impl Engine {
             _ => Ok(()),
         }
     }
+    // The functions a program defines that its static run did not call,
+    // each clause's body run with its parameters unknown: a failure the
+    // checker decides that does not depend on them is the program's type
+    // error (h x = g -1 fails whatever x is). A failure a fail written there
+    // gives is the clause's purpose, and one an unknown reaches no failure.
+    fn probe_uncalled(&mut self, env: &Env, outer: &Env) -> Result<()> {
+        if self.checking.as_ref().is_some_and(|c| c.unknown) {
+            return Ok(());
+        }
+        // (The program's scopes, newest first, up to the prelude's.)
+        let mut scopes: Vec<usize> = vec![];
+        let mut names: Vec<V> = vec![];
+        let mut s = Some(env.clone());
+        while let Some(sc) = s {
+            if Rc::ptr_eq(&sc, outer) {
+                break;
+            }
+            scopes.push(Rc::as_ptr(&sc) as usize);
+            names.extend(sc.vars.borrow().values().cloned());
+            s = sc.parent.clone();
+        }
+        let mut probes: Vec<(Vec<Pattern>, E, Env)> = vec![];
+        let mut seen = HashSet::new();
+        for v in names {
+            let (key, clauses, at) = match &*v {
+                Value::Clauses(cf, applied) if applied.is_empty() => (Rc::as_ptr(cf) as usize, cf.clauses.iter().map(|c| (c.params.clone(), c.body.clone())).collect::<Vec<_>>(), cf.env.clone()),
+                Value::Closure { params, at: 0, body, env, .. } => (Rc::as_ptr(body) as usize, vec![(params.iter().map(|p| Pattern::Var(p.clone())).collect(), body.clone())], env.clone()),
+                _ => continue,
+            };
+            let mine = at.parent.as_ref().is_some_and(|p| scopes.contains(&(Rc::as_ptr(p) as usize)));
+            if !mine || !seen.insert(key) || self.checking.as_ref().is_some_and(|c| c.called.contains(&key)) {
+                continue;
+            }
+            for (params, body) in clauses {
+                probes.push((params, body, at.clone()));
+            }
+        }
+        for (params, body, at) in probes {
+            if fails_directly(&body) {
+                continue;
+            }
+            let here = parameters(&at);
+            for p in &params {
+                for n in pattern_names(p) {
+                    here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
+                }
+            }
+            let r = self.eval(&body, &here).and_then(|v| {
+                let v = self.reference(&v)?;
+                if !matches!(&*v, Value::Io(_) | Value::Pending(_)) {
+                    show::render(self, &v, false)?;
+                }
+                Ok(())
+            });
+            if self.checking.as_ref().is_some_and(|c| c.unknown) {
+                return Ok(());
+            }
+            match r {
+                Err(e) if e.kind == Kind::Runtime && self.type_error(e.clone()).is_some_and(|t| !t.message.starts_with("this call fails whenever it runs")) => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
     // A failure a static run reached, as the checker words it, where the
     // checker decides it: a list's length, a number's range or exactness, a
     // name bound nowhere, a refinement's condition. Others are the run's.
@@ -326,6 +393,7 @@ impl Engine {
             || m.starts_with("unbound variable '")
             || m.starts_with("unknown constructor '")
             || m.starts_with("operator '") && m.contains("' cannot combine ")
+            || m.contains("] has no field '")
             || m.starts_with("cannot append ")
             || m.starts_with("cannot compare ")
             || m.starts_with("elementwise '")
@@ -1823,6 +1891,9 @@ impl Engine {
 
     // The first clause that takes these arguments, its body to run.
     fn try_clauses(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Step>> {
+        if let Some(c) = &mut self.checking {
+            c.called.insert(Rc::as_ptr(cf) as usize);
+        }
         if cf.shape.get().is_none() {
             let names: Vec<Vec<Rc<str>>> = cf.clauses.iter().map(|c| c.params.iter().flat_map(pattern_names).collect()).collect();
             let self_named = names.iter().flatten().any(|n| *n == cf.name);
@@ -3773,6 +3844,9 @@ impl Engine {
         let f = self.force(f)?;
         match &*f {
             Value::Closure { params, at, body, env, applied } => {
+                if let Some(c) = &mut self.checking {
+                    c.called.insert(Rc::as_ptr(body) as usize);
+                }
                 let child = parameters(env);
                 child.set(&params[*at], arg.clone());
                 if at + 1 == params.len() {
@@ -8214,6 +8288,8 @@ impl Engine {
                 }
                 let (small, large) = if name == "intrinsics.lt" || name == "intrinsics.le" { (l, r) } else { (r, l) };
                 let strict = name == "intrinsics.lt" || name == "intrinsics.gt";
+                // (Whether small and large are the operands in their written order.)
+                let written_order = name == "intrinsics.lt" || name == "intrinsics.le";
                 if self.ordered(&small) && self.ordered(&large) {
                     use std::cmp::Ordering::*;
                     let o = numbers::compare(&self.rank(&small)?, &self.rank(&large)?)?;
@@ -8223,12 +8299,16 @@ impl Engine {
                     })
                 } else {
                     let within = match self.subset(&small, &large) {
-                        // (The checker names the operands as written: a > b
-                        // compares a and b.)
-                        Err(e) if self.checking.is_some() && e.message.starts_with("cannot compare ") => {
-                            let (a, b) = if name == "intrinsics.lt" || name == "intrinsics.le" { (small.clone(), large.clone()) } else { (large.clone(), small.clone()) };
-                            let (x, y) = (self.checker_type(&a)?, self.checker_type(&b)?);
-                            return err(format!("cannot compare {x} and {y}"));
+                        // (The operands are named as written: a > b compares
+                        // a and b.)
+                        Err(mut e) if !written_order && e.message.starts_with("cannot compare ") => {
+                            let (x, y) = if self.checking.is_some() {
+                                (self.checker_type(&large)?, self.checker_type(&small)?)
+                            } else {
+                                (show::render(self, &large, false)?, show::render(self, &small, false)?)
+                            };
+                            e.message = format!("cannot compare {x} and {y}");
+                            return Err(e);
                         }
                         other => other?,
                     };
@@ -10290,11 +10370,22 @@ fn expr_pattern(e: &E) -> Option<Pattern> {
     })
 }
 
+// Whether a body is fail message, written there: what it gives is its
+// failure.
+fn fails_directly(body: &E) -> bool {
+    match &**body {
+        Expr::Block { stmts, style: '(' } if stmts.len() == 1 => fails_directly(&stmts[0]),
+        Expr::App { f, .. } => matches!(&**f, Expr::Var(n) if &**n == "fail"),
+        _ => false,
+    }
+}
 // What a static run keeps (see check).
 #[derive(Default)]
 struct Checking {
     cells: HashMap<usize, V>,
     unknown: bool,
+    // The functions the run called, by their clauses' (or body's) address.
+    called: HashSet<usize>,
     // The values that crossed a Dynamic boundary, by address.
     dynamic: HashSet<usize>,
 }
@@ -10406,6 +10497,31 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
         Expr::App { types: true, .. } => None,
         // (v.x's key is no name.)
         Expr::App { f, field: true, .. } => unbound_expr(f, bound, env, e),
+        // (Code written as an argument binds names for the arguments after
+        // it, as for code joined after it: for [i = 0, i < 3, i = i + 1]
+        // (emit i).)
+        Expr::App { f, a, .. } => {
+            if let Some(found) = unbound_expr(f, bound, env, e) {
+                return Some(found);
+            }
+            let at = bound.len();
+            let mut head = f;
+            while let Expr::App { f: g, a: earlier, .. } = &**head {
+                if let Expr::List { v, types: false } = &**earlier {
+                    for item in v {
+                        match &**item {
+                            Expr::StmDef { name, .. } => bound.push(name.clone()),
+                            Expr::PatDef { pattern, .. } => bound.extend(pattern_names(pattern)),
+                            _ => {}
+                        }
+                    }
+                }
+                head = g;
+            }
+            let found = unbound_expr(a, bound, env, e);
+            bound.truncate(at);
+            found
+        }
         Expr::Lambda { params, body } => {
             let at = bound.len();
             bound.extend(params.iter().cloned());
