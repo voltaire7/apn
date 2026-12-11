@@ -952,7 +952,7 @@ impl Engine {
     // when it is a value of the type or literal the pattern names, as it is;
     // 0 when the pattern names none or converts it losslessly; -1000 when it
     // cannot match (src/interp.ts patternScore).
-    fn pattern_score(&mut self, p: &Pattern, arg: &V, env: &Env) -> Result<i32> {
+    pub fn pattern_score(&mut self, p: &Pattern, arg: &V, env: &Env) -> Result<i32> {
         let (tag, typed, args) = match p {
             Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_) => return Ok(1),
             Pattern::Constr { tag, typed, args, .. } => (tag, *typed, args),
@@ -1258,7 +1258,7 @@ impl Engine {
     // values another's match goes before it, wherever either was written;
     // patterns neither of which contains the other keep their order
     // (src/ast.ts clausePlaces). Each clause's place.
-    fn clause_places(&mut self, clauses: &[Clause], env: &Env) -> Result<Vec<usize>> {
+    pub fn clause_places(&mut self, clauses: &[Clause], env: &Env) -> Result<Vec<usize>> {
         let mut places = vec![0; clauses.len()];
         let mut left: Vec<usize> = (0..clauses.len()).collect();
         let mut place = 0;

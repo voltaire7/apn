@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 // How values are shown: print, the REPL and the corpus render a value as
 // `Interpreter.render` in src/interp.ts does.
 use crate::engine::Engine;
@@ -410,7 +411,123 @@ fn clause_source(c: &crate::ast::Clause) -> String {
     format!("{}{} -> {}", params, guard, crate::printer::source(&c.body))
 }
 
+// A partly applied function as what is left of it: the clauses its
+// arguments match, without those parameters, the names they bound shown as
+// the arguments (g (Int x) y = 1 applied to 1 is y -> 1).
+fn residual_text(e: &mut Engine, v: &V) -> Result<Option<String>> {
+    use crate::ast::{Clause, Pattern};
+    match &**v {
+        Value::Closure { params, at, body, applied, .. } if !applied.is_empty() && !params[0].starts_with('$') => {
+            let mut values = HashMap::new();
+            for (n, x) in params[..*at].iter().zip(applied) {
+                values.insert(n.clone(), argument_text(e, x)?);
+            }
+            let rest: Vec<Pattern> = params[*at..].iter().map(|n| Pattern::Var(n.clone())).collect();
+            Ok(Some(residual_source(&rest, body, None, &values)))
+        }
+        Value::Clauses(cf, applied) if !applied.is_empty() => {
+            let k = applied.len();
+            let places = if cf.clauses.len() > 1 { e.clause_places(&cf.clauses, &cf.env)? } else { vec![0] };
+            let mut matched: Vec<(i32, usize, &Clause, Vec<(Rc<str>, V)>)> = vec![];
+            for (n, c) in cf.clauses.iter().enumerate() {
+                let mut binds = vec![];
+                let mut fits = true;
+                let mut score = 0;
+                for (p, x) in c.params.iter().zip(applied) {
+                    if !e.matches(p, x, &cf.env, &mut binds)? {
+                        fits = false;
+                        break;
+                    }
+                    score += e.pattern_score(p, x, &cf.env)?;
+                }
+                if fits {
+                    matched.push((score, places[n], c, binds));
+                }
+            }
+            matched.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let mut lines = vec![];
+            let mut catch_all: Vec<(i32, usize)> = vec![];
+            for (score, place, c, binds) in &matched {
+                let rest = &c.params[k..];
+                // (The most the rest can add: 1 for each literal or type.)
+                let best = score + rest.iter().filter(|p| matches!(p, Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_) | Pattern::Constr { .. })).count() as i32;
+                if catch_all.iter().any(|(s, p)| *s > best || *s == best && p < place) {
+                    continue;
+                }
+                let mut values = HashMap::new();
+                for (n, x) in binds {
+                    values.insert(n.clone(), argument_text(e, x)?);
+                }
+                lines.push(residual_source(rest, &c.body, c.guard.as_ref(), &values));
+                if c.guard.is_none() && rest.iter().all(|p| matches!(p, Pattern::Var(_) | Pattern::Wildcard)) {
+                    catch_all.push((*score, *place));
+                }
+            }
+            Ok(if lines.is_empty() { None } else { Some(lines.join("\n")) })
+        }
+        _ => Ok(None),
+    }
+}
+
+fn residual_source(rest: &[crate::ast::Pattern], body: &crate::ast::E, guard: Option<&crate::ast::E>, values: &HashMap<Rc<str>, String>) -> String {
+    let body = substitute(body, values);
+    if rest.is_empty() {
+        return crate::printer::source(&body);
+    }
+    clause_source(&crate::ast::Clause { params: rest.to_vec(), body, guard: guard.map(|g| substitute(g, values)) })
+}
+
+// A copy of e with the free uses of these names replaced by their values' text.
+fn substitute(e: &crate::ast::E, values: &HashMap<Rc<str>, String>) -> crate::ast::E {
+    use crate::ast::{pattern_names, Expr};
+    if values.is_empty() {
+        return e.clone();
+    }
+    let without = |names: Vec<Rc<str>>| -> HashMap<Rc<str>, String> {
+        let mut inner = values.clone();
+        for n in names {
+            inner.remove(&n);
+        }
+        inner
+    };
+    match &**e {
+        Expr::Var(n) => match values.get(n) {
+            Some(t) => Rc::new(Expr::Var(t.as_str().into())),
+            None => e.clone(),
+        },
+        Expr::Lambda { params, body } => {
+            let inner = without(params.iter().cloned().collect());
+            Rc::new(Expr::Lambda { params: params.clone(), body: substitute(body, &inner) })
+        }
+        Expr::PatternLambda { params, body, guard } => {
+            let inner = without(params.iter().flat_map(pattern_names).collect());
+            Rc::new(Expr::PatternLambda { params: params.clone(), body: substitute(body, &inner), guard: guard.as_ref().map(|g| substitute(g, &inner)) })
+        }
+        Expr::Block { stmts, style } => {
+            let names: Vec<Rc<str>> = stmts.iter().flat_map(|s| match &**s {
+                Expr::StmDef { name, .. } => vec![name.clone()],
+                Expr::PatDef { pattern, .. } => pattern_names(pattern),
+                _ => vec![],
+            }).collect();
+            let inner = without(names);
+            Rc::new(Expr::Block { stmts: stmts.iter().map(|s| substitute(s, &inner)).collect(), style: *style })
+        }
+        Expr::StmDef { name, clauses, declared } => Rc::new(Expr::StmDef {
+            name: name.clone(),
+            clauses: clauses.iter().map(|c| {
+                let inner = without(std::iter::once(name.clone()).chain(c.params.iter().flat_map(pattern_names)).collect());
+                crate::ast::Clause { params: c.params.clone(), body: substitute(&c.body, &inner), guard: c.guard.as_ref().map(|g| substitute(g, &inner)) }
+            }).collect(),
+            declared: *declared,
+        }),
+        _ => crate::ast::map_children(e, &mut |x| substitute(x, values)),
+    }
+}
+
 fn function_text(e: &mut Engine, v: &V) -> Result<String> {
+    if let Some(text) = residual_text(e, v)? {
+        return Ok(text);
+    }
     let mut args = String::new();
     let applied = match &**v {
         Value::Closure { applied, .. } | Value::Clauses(_, applied) | Value::Native(_, applied) => applied.clone(),
