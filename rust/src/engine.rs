@@ -296,6 +296,8 @@ impl Engine {
             || m.starts_with("unbound variable '")
             || m.starts_with("operator '") && m.contains("' cannot combine ")
             || m.starts_with("cannot append ")
+            || m.starts_with("cannot compare ")
+            || m.starts_with("elementwise '")
             || m.starts_with("cannot use ") && m.ends_with(" is required");
         if let Some(rest) = m.strip_prefix("Vect length mismatch: ") {
             e.message = format!("length mismatch: {rest}");
@@ -343,6 +345,23 @@ impl Engine {
                 }
                 None
             }
+            // (A list too short for a :: inside the pattern: x :: y :: z
+            // given [1] wants at least one more.)
+            Pattern::Cons { head, tail, op: None } => {
+                let x = self.force(v)?;
+                if !matches!(&*x, Value::Nil | Value::Cons(..)) {
+                    return Ok(None);
+                }
+                let Some((h, t)) = self.cell(&x)? else { return Ok(None) };
+                if let Some(r) = self.mismatch_reason(head, &h, env)? {
+                    return Ok(Some(r));
+                }
+                let rest = self.force(&t)?;
+                if matches!(&**tail, Pattern::Cons { op: None, .. }) && matches!(&*rest, Value::Nil) {
+                    return Ok(Some("length mismatch: expected at least 1, got 0".into()));
+                }
+                self.mismatch_reason(tail, &rest, env)?
+            }
             Pattern::Constr { tag, args, typed: false, .. } if !args.is_empty() => {
                 let x = self.force(v)?;
                 match &*x {
@@ -359,6 +378,55 @@ impl Engine {
             }
             _ => None,
         })
+    }
+    // Whether a static run's value crossed a Dynamic boundary.
+    fn through_dynamic(&mut self, v: &V) -> Result<bool> {
+        let r = self.reference(v)?;
+        let x = self.force(&r)?;
+        Ok(self.checking.as_ref().is_some_and(|c| c.dynamic.contains(&(Rc::as_ptr(&r) as *const u8 as usize)) || c.dynamic.contains(&(Rc::as_ptr(&x) as *const u8 as usize))))
+    }
+    // A value's type as the checker names it: a list of one item type by
+    // its length (Vect 3 Int), any other as typeOf shows it.
+    fn checker_type(&mut self, v: &V) -> Result<String> {
+        let x = self.force(v)?;
+        if matches!(&*x, Value::Nil | Value::Cons(..)) {
+            if let Some(n) = self.finite_length(&x)? {
+                let mut item: Option<String> = None;
+                let mut same = true;
+                for i in self.elements(&x)? {
+                    let t = self.type_of(&i)?;
+                    let t = show::render(self, &t, false)?;
+                    match &item {
+                        None => item = Some(t),
+                        Some(u) if *u == t => {}
+                        _ => same = false,
+                    }
+                }
+                if let (true, Some(t)) = (same, item) {
+                    let t = if t.contains(char::is_whitespace) { format!("({t})") } else { t };
+                    return Ok(format!("Vect {n} {t}"));
+                }
+            }
+        }
+        let t = self.type_of(&x)?;
+        show::render(self, &t, false)
+    }
+    // A list's length, where it is finite and short enough to count.
+    fn finite_length(&mut self, v: &V) -> Result<Option<usize>> {
+        let mut count = 0usize;
+        let mut cur = self.force(v)?;
+        if !matches!(&*cur, Value::Nil | Value::Cons(..)) {
+            return Ok(None);
+        }
+        let mut seen = HashSet::new();
+        while let Some((_, t)) = self.cell(&cur)? {
+            count += 1;
+            if count > 1 << 16 || !seen.insert(Rc::as_ptr(&cur) as *const u8 as usize) {
+                return Ok(None);
+            }
+            cur = self.force(&t)?;
+        }
+        Ok(Some(count))
     }
     // Why a type cannot take a value, where a number in it is out of a
     // numeric type's range or a refinement: that failure, through a record
@@ -5829,6 +5897,17 @@ impl Engine {
         Ok(match &*ty.name {
             // (A type variable, a, takes any value.)
             // (A Mutable cell given any type stays the cell.)
+            // (What crosses a Dynamic boundary a static run cannot know: a
+            // failure it meets is the run's.)
+            "Dynamic" if self.checking.is_some() => {
+                let r = self.reference(v)?;
+                let x = self.force(&r)?;
+                if let Some(c) = &mut self.checking {
+                    c.dynamic.insert(Rc::as_ptr(&r) as *const u8 as usize);
+                    c.dynamic.insert(Rc::as_ptr(&x) as *const u8 as usize);
+                }
+                Some(r)
+            }
             "_" | "$any" | "Dynamic" => Some(self.reference(v)?),
             n if lower(n) => Some(x),
             "Number" | "Complex" => matches!(&*x, Value::Num(_, _)).then_some(x.clone()),
@@ -6825,6 +6904,22 @@ impl Engine {
             });
         }
         let listy = |v: &Value| matches!(v, Value::Nil | Value::Cons(..) | Value::Range(..) | Value::Str(..));
+        if self.checking.is_some() {
+            // (The checker's arithmetic: a String is no number, and lists
+            // combine item by item only at one length.)
+            let text = |v: &Value| matches!(v, Value::Str(..));
+            if text(&l) && !listy(&r) || text(&r) && !listy(&l) {
+                let (a, b) = (self.checker_type(&l)?, self.checker_type(&r)?);
+                return err(format!("operator '{op}' cannot combine {a} and {b}"));
+            }
+            if matches!(&*l, Value::Nil | Value::Cons(..)) && matches!(&*r, Value::Nil | Value::Cons(..)) {
+                if let (Some(a), Some(b)) = (self.finite_length(&l)?, self.finite_length(&r)?) {
+                    if a != b {
+                        return err(format!("elementwise '{op}' needs equal lengths; got {a} and {b}"));
+                    }
+                }
+            }
+        }
         if listy(&l) && listy(&r) {
             let op = op.to_string();
             return Ok(deferred(move |e| {
@@ -6870,8 +6965,7 @@ impl Engine {
             return err(format!("array arithmetic '{}' expects numeric leaves and matching shapes (got {} and {})", op, show::kind_name(&l), show::kind_name(&r)));
         }
         if self.checking.is_some() {
-            let (a, b) = (self.type_of(&l)?, self.type_of(&r)?);
-            let (a, b) = (show::render(self, &a, false)?, show::render(self, &b, false)?);
+            let (a, b) = (self.checker_type(&l)?, self.checker_type(&r)?);
             return err(format!("operator '{op}' cannot combine {a} and {b}"));
         }
         err(format!("cannot apply '{}' to {} and {}", op, show::kind_name(&l), show::kind_name(&r)))
@@ -7001,6 +7095,13 @@ impl Engine {
         }
         let same = ka == kb && ka.is_some() && (ka != Some("sequence") || matches!(&*self.force(a)?, Value::Str(..)) == matches!(&*self.force(b)?, Value::Str(..)));
         if !same {
+            if self.checking.is_some() {
+                if self.through_dynamic(a)? || self.through_dynamic(b)? {
+                    return Err(self.unknown());
+                }
+                let (x, y) = (self.checker_type(a)?, self.checker_type(b)?);
+                return err(format!("cannot compare {x} and {y}"));
+            }
             let (x, y) = (show::render(self, a, false)?, show::render(self, b, false)?);
             return Err(runtime(format!("cannot compare {} and {}", x, y)).hint("both are numbers, lists, strings, records, functions or types"));
         }
@@ -7393,8 +7494,7 @@ impl Engine {
                 // (A static run joining what is no list: the checker's words.)
                 if self.checking.is_some() && matches!(&*x, Value::Num(..) | Value::Bool(_) | Value::Char(_)) {
                     let y = self.force(&args[1])?;
-                    let (a, b) = (self.type_of(&x)?, self.type_of(&y)?);
-                    let (a, b) = (show::render(self, &a, false)?, show::render(self, &b, false)?);
+                    let (a, b) = (self.checker_type(&x)?, self.checker_type(&y)?);
                     return err(format!("cannot append {a} and {b}"));
                 }
                 // (A type is no list to join: String ++ "hi".)
@@ -9268,6 +9368,8 @@ fn expr_pattern(e: &E) -> Option<Pattern> {
 struct Checking {
     cells: HashMap<usize, V>,
     unknown: bool,
+    // The values that crossed a Dynamic boundary, by address.
+    dynamic: HashSet<usize>,
 }
 // How far a static run goes before it gives up deciding.
 const CHECK_STEPS: u64 = 2_000_000;
