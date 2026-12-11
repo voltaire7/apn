@@ -75,6 +75,8 @@ pub enum Step {
 pub struct Engine {
     pub checked: bool,
     pub stdout: String,
+    // Whether printing writes out at once (a program run from the command line).
+    pub echo: bool,
     program: Env,
     fixities: Fixities,
     depth: usize,
@@ -154,7 +156,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -6987,6 +6989,23 @@ impl Engine {
 
     // ---- natives
 
+    // What the program prints: kept for its caller, or written out at once.
+    pub fn write(&mut self, text: &str, newline: bool) {
+        if self.echo {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(text.as_bytes());
+            if newline {
+                let _ = out.write_all(b"\n");
+            }
+            let _ = out.flush();
+            return;
+        }
+        self.stdout.push_str(text);
+        if newline {
+            self.stdout.push('\n');
+        }
+    }
     // A function taking one more argument, as a resource's callbacks are.
     fn unary(&mut self, f: &V, role: &str) -> Result<V> {
         let g = self.force(f)?;
@@ -7547,8 +7566,7 @@ impl Engine {
                 let x = a.clone();
                 return Ok(self.action(move |e| {
                     let text = e.layer_text(&x)?;
-                    e.stdout.push_str(&text);
-                    e.stdout.push('\n');
+                    e.write(&text, true);
                     Ok(IoStep::Done(nil()))
                 }));
             }
@@ -7892,10 +7910,7 @@ impl Engine {
                 let newline = name == "print";
                 return Ok(self.action(move |e| {
                     let text = show::render(e, &fresh(&x), true)?;
-                    e.stdout.push_str(&text);
-                    if newline {
-                        e.stdout.push('\n');
-                    }
+                    e.write(&text, newline);
                     Ok(IoStep::Done(nil()))
                 }));
             }

@@ -61,8 +61,8 @@ fn run() -> i32 {
     // (The program's folder is where its imports and loads are found.)
     engine.source_dir = std::path::Path::new(file).parent().map(|p| p.to_path_buf()).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| ".".into());
     engine.program_dir = engine.source_dir.clone();
+    engine.echo = true;
     let result = engine.run(&source);
-    print!("{}", engine.stdout);
     if let Err(e) = result {
         eprintln!("{}", e);
         return 1;
