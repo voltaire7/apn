@@ -526,16 +526,19 @@ green (AGENTS.md, Run / verify):
    clauses tried most specific first (`clausePlaces`), resources (`bracket`,
    `withFile`), unions of list types that unfold as they are read, a
    partly applied function shown as what is left of it, a list of text's
-   Chars named String where a type variable read off text names it. 4,711
-   of 4,943 corpus sessions pass (December 2026), and
+   Chars named String where a type variable read off text names it,
+   overloads that differ only in result type, methods shown with their
+   instances, `step`. 4,796 of 4,943 corpus sessions pass (December 2026),
+   and
    `examples/features.apn` runs to its end; `apn --corpus --verbose` lists
    the others, checked ones marked (they wait for step 4). Until the checker
    exists, an undecided value is decided by `describeType`'s inference of
    its expression where TypeScript reads the checker's. Of the rest, about
    half need the checker (sessions run checked, or expecting a type error);
-   of the 232 sessions left, most need inference (step 4): typed patterns
-   that choose by the type the checker inferred, a choice used as each type
-   it may be, overloads chosen by result. 108 of the 121 programs in
+   of the 147 sessions left, most need inference (step 4): typed patterns
+   that choose by the type the checker inferred for code not yet run
+   (`map f xs`), a choice used as each type it may be. A typed pattern
+   decides by the parts already known (a literal `"a"` is no `Int`). 108 of the 121 programs in
    `examples/` print what the TypeScript interpreter prints. Known gaps: cycles between values (an
    engine frees them when it is dropped, not before), speed (a declared
    function's checks, thunks per argument). The engine for unchecked programs: the rewriting design of 5b (outermost
@@ -550,11 +553,14 @@ green (AGENTS.md, Run / verify):
    ends the check deciding nothing, a value through `Dynamic` leaves its
    failures to the run, and the failures the TypeScript checker decides
    (list lengths, ranges, refinements, failing calls, operators no value
-   fits, a condition it cannot decide) are type errors in its words. A walk
-   of the code the run did not reach finds names bound nowhere and
-   constructors no declaration makes. Not yet: inference (a function's
-   clauses typed for arguments never given, a choice used as each type it
-   may be).
+   fits, a condition it cannot decide) are type errors in its words. Each
+   function the run did not call then runs with its parameters unknown (a
+   `Kind::Unknown` failure where one is read), so a failure that does not
+   depend on them is found too (`d y = h 2` with `h x = g -x`); a `fail`
+   written in the clause is its purpose, not an error. A walk of the code
+   the run did not reach finds names bound nowhere and constructors no
+   declaration makes. Not yet: inference (a parameter's type from its uses,
+   a choice used as each type it may be).
 5. The command line, the REPL, the modules and the effects that need the host
    (files, HTTP, FFI); then `apn` runs the Rust interpreter and `src/` goes.
 
