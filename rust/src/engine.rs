@@ -3726,6 +3726,34 @@ impl Engine {
         Ok(None)
     }
 
+    // -v: a number's negation, of its type; item by item over a list or a
+    // record; a named value's under its name.
+    fn negate(&mut self, v: &V) -> Result<V> {
+        let x = self.arithmetic_value(v)?;
+        match &*x {
+            Value::Variant { family: Some(f), fields, .. } if f.base.is_some() && fields.len() == 1 => {
+                let inner = self.negate(&fields[0])?;
+                let t = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None })));
+                self.ascribe(&t, inner)
+            }
+            Value::Num(n, Some(t)) => {
+                let made = numbers::cast_numeric(t, &numbers::negate(n), false)?;
+                Ok(typed_num(made, Some(t.clone())))
+            }
+            Value::Num(n, None) => Ok(num(numbers::negate(n))),
+            Value::Record(fields) => Ok(Rc::new(Value::Record(fields.iter().map(|(k, f)| {
+                let f = f.clone();
+                (k.clone(), deferred(move |e| e.negate(&f)))
+            }).collect()))),
+            _ if self.is_list(&x)? => Ok(deferred(move |e| {
+                Ok(match e.cell(&x)? {
+                    Some((h, t)) => cons(deferred(move |e| e.negate(&h)), deferred(move |e| e.negate(&t))),
+                    None => nil(),
+                })
+            })),
+            _ => err("negation expects numbers or numeric collections"),
+        }
+    }
     // A value of a type the program defines where arithmetic needs a number:
     // what its to instance makes, to Int else to Float (North + 1 is 1).
     fn arithmetic_value(&mut self, v: &V) -> Result<V> {
@@ -5298,15 +5326,18 @@ impl Engine {
     }
     // A function as its clauses, written alike: a lambda's one, curried
     // (x, y -> e is x -> y -> e).
+    // A function's clauses, each through the lambdas written in its body:
+    // x -> y -> e is the clause x, y -> e.
     fn function_clauses(&mut self, f: &V) -> Result<Option<(Vec<Clause>, Env)>> {
         let f = self.force(f)?;
-        Ok(match &*f {
+        let found = match &*f {
             Value::Closure { params, at: 0, body, env, applied } if applied.is_empty() => {
                 Some((vec![Clause { params: params.iter().map(|p| Pattern::Var(p.clone())).collect(), body: body.clone(), guard: None }], env.clone()))
             }
             Value::Clauses(cf, applied) if applied.is_empty() => Some((cf.clauses.clone(), cf.env.clone())),
             _ => None,
-        })
+        };
+        Ok(found.map(|(clauses, env)| (clauses.into_iter().map(flat_clause).collect(), env)))
     }
     fn clause_text(c: &Clause) -> String {
         format!("{} = {}", clause_key(&"".into(), c), crate::printer::source(&c.body))
@@ -5457,10 +5488,7 @@ impl Engine {
             "intrinsics.div" => self.operate("/", &args[0], &args[1])?,
             "intrinsics.mod" => self.operate("%", &args[0], &args[1])?,
             "intrinsics.pow" => self.operate("^", &args[0], &args[1])?,
-            "intrinsics.negate" => {
-                let x = self.arithmetic_value(&a)?;
-                num(numbers::negate(&self.number(&x)?))
-            }
+            "intrinsics.negate" => self.negate(&a)?,
             "intrinsics.eq" => boolean(self.equal(&args[0], &args[1])?),
             "intrinsics.ne" => boolean(!self.equal(&args[0], &args[1])?),
             "intrinsics.lt" | "intrinsics.gt" | "intrinsics.le" | "intrinsics.ge" => {
@@ -7066,4 +7094,22 @@ fn float_range(lo: f64, step: f64, hi: f64, n: u64) -> V {
         let value = if (current - hi).abs() <= tolerance { hi } else { current };
         Ok(cons(num(Numeric::Float(value)), float_range(lo, step, hi, n + 1)))
     })
+}
+
+// A clause with the lambdas written in its body taken as its parameters.
+fn flat_clause(mut c: Clause) -> Clause {
+    loop {
+        match &*c.body.clone() {
+            Expr::Lambda { params, body } if c.guard.is_none() => {
+                c.params.extend(params.iter().map(|n| Pattern::Var(n.clone())));
+                c.body = body.clone();
+            }
+            Expr::PatternLambda { params, body, guard } if c.guard.is_none() => {
+                c.params.extend(params.iter().cloned());
+                c.body = body.clone();
+                c.guard = guard.clone();
+            }
+            _ => return c,
+        }
+    }
 }
