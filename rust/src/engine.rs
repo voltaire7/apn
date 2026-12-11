@@ -242,7 +242,8 @@ impl Engine {
             self.fixities.insert(k.clone(), *f);
         }
         let mut last = unit();
-        for s in statements {
+        let count = statements.len();
+        for (n, s) in statements.iter().enumerate() {
             match s {
                 TopLevel::Type(def) => {
                     let here = env.clone();
@@ -259,11 +260,33 @@ impl Engine {
                     }
                     let here = env.clone();
                     let v = self.eval(e, &here)?;
+                    if n + 1 < count {
+                        self.dropped(&v)?;
+                    }
                     last = self.run_stmt(v)?;
                 }
             }
         }
         Ok(last)
+    }
+    // A file's statement that binds nothing, but the last, is an action (the
+    // top level is a block run as it goes): [] is the unit, and a value of a
+    // monad the program defines >>= for is one too.
+    fn dropped(&mut self, v: &V) -> Result<()> {
+        let x = self.force(v)?;
+        if matches!(&*x, Value::Io(_) | Value::Pending(_) | Value::Nil) {
+            return Ok(());
+        }
+        if let Value::Variant { family: Some(f), .. } = &*x {
+            for g in self.instances_of(">>=") {
+                if self.instance_head(&g)?.as_deref() == Some(&*f.name) {
+                    return Ok(());
+                }
+            }
+        }
+        let t = self.type_of(&x)?;
+        let shown = show::render(self, &t, false)?;
+        Err(runtime(format!("a statement in a do-block must be an action, not {shown}: its value would be dropped")).hint("bind it (`x = ...`), or remove it"))
     }
 
     // ---- modules
@@ -3444,6 +3467,48 @@ impl Engine {
             return Ok(Rc::new(Value::Map(out)));
         }
         if let Value::Record(fields) = &*c {
+            // (v 0 = ["x1", 22]: entry n replaced by a [key,value] pair, as v 0
+            // reads it; a negative n counts from the end.)
+            if let Value::Num(Numeric::Int(i), _) = &*self.force(&k)? {
+                let len = fields.len() as i64;
+                let i = i.to_i64().unwrap_or(i64::MAX);
+                let n = if i < 0 { i + len } else { i };
+                if n < 0 || n >= len {
+                    return Err(runtime(format!("the record has no entry {i}")).hint(format!("it has {len}")));
+                }
+                let n = n as usize;
+                let pair = if self.is_list(&value)? { self.elements(&value)? } else { vec![] };
+                let key = match pair.first() {
+                    Some(x) if pair.len() == 2 => match &*self.force(x)? {
+                        Value::Str(..) => Some(self.text_of(x)?),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(key) = key else {
+                    return err("an entry is a [key,value] pair, as reading it gives: [\"x1\", 22]");
+                };
+                if let Some(other) = fields.iter().enumerate().position(|(j, (f, _))| j != n && **f == *key) {
+                    return err(format!("the record already has a field '{key}' (entry {other})"));
+                }
+                let mut out = fields.clone();
+                let mut bound = self.bound_keys(&c);
+                let (old, held) = out[n].clone();
+                if *old == *key {
+                    let is_bound = bound.contains(&old);
+                    out[n].1 = self.assign_field(&held, pair[1].clone(), is_bound)?;
+                } else {
+                    out[n] = (key.as_str().into(), pair[1].clone());
+                    bound.retain(|b| *b != old);
+                    bound.push(key.as_str().into());
+                }
+                let made = Rc::new(Value::Record(out));
+                self.mark_bound(&made, bound);
+                if let Some(t) = self.declared_of(&c) {
+                    self.remember_type(&made, t);
+                }
+                return Ok(made);
+            }
             let name = self.text_of(&k).map_err(|_| runtime("a record's field is set by its name"))?;
             let mut out = fields.clone();
             // (A copy keeps which fields are bound; a new field is bound, as
@@ -7750,7 +7815,9 @@ fn iterate(f: V, x: V) -> V {
 }
 fn zip_with(f: V, xs: V, ys: V) -> V {
     deferred(move |e| {
-        Ok(match (e.cell(&xs)?, e.cell(&ys)?) {
+        // (An empty first list demands nothing else.)
+        let Some((x, xt)) = e.cell(&xs)? else { return Ok(nil()) };
+        Ok(match (Some((x, xt)), e.cell(&ys)?) {
             (Some((x, xt)), Some((y, yt))) => {
                 let g = f.clone();
                 let item = deferred(move |e| {
