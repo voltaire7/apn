@@ -2166,6 +2166,28 @@ impl Engine {
                 return Ok(select_list(v.clone(), k.clone()));
             }
         }
+        // (A record given fields, by name or all in order, is a copy with
+        // them: [x = 0] [x = 1].)
+        if let Value::Record(fields) = &**v {
+            let given: Option<Vec<(Rc<str>, V)>> = match &*k {
+                Value::Record(g) => Some(g.clone()),
+                Value::Nil | Value::Cons(..) => {
+                    let items = self.elements(&k)?;
+                    if !items.is_empty() && items.len() != fields.len() {
+                        return err(format!("field count ({}) does not match list size ({})", fields.len(), items.len()));
+                    }
+                    Some(fields.iter().zip(items).map(|((n, _), x)| (n.clone(), x)).collect())
+                }
+                _ => None,
+            };
+            if let Some(given) = given {
+                let mut out = v.clone();
+                for (n, x) in given {
+                    out = self.with(&out, &string(&n), x)?;
+                }
+                return Ok(out);
+            }
+        }
         if let (Value::Record(fields), Value::Num(Numeric::Int(i), _)) = (&**v, &*k) {
             let n = fields.len() as i64;
             let at = i.to_i64().map(|i| if i < 0 { i + n } else { i }).filter(|i| *i >= 0 && *i < n);
@@ -2315,11 +2337,54 @@ impl Engine {
             return err(format!("cannot set an item of a {}", show::kind_name(&c)));
         }
         let text = matches!(&*c, Value::Str(..));
-        let mut items = self.elements(&c)?;
         let k = match self.enumeration_index(&k)? {
             Some(i) => int(i),
             None => k,
         };
+        // (A list's item at a place from its start: the cells before it
+        // copied, the rest shared, so an endless list is read no further.)
+        if let (false, Value::Num(Numeric::Int(i), _)) = (text, &*k) {
+            if let Some(at) = i.to_i64().filter(|i| *i >= 0) {
+                let mut before = vec![];
+                let mut cur = c.clone();
+                loop {
+                    let Some((h, t)) = self.cell(&cur)? else { return err(format!("index {} out of range", i)) };
+                    if before.len() as i64 == at {
+                        let item = self.assign_slot(&h, value)?;
+                        let mut out = cons(item, t);
+                        for x in before.into_iter().rev() {
+                            out = cons(x, out);
+                        }
+                        return Ok(out);
+                    }
+                    before.push(h);
+                    cur = t;
+                }
+            }
+        }
+        // (Several places, given a list of them: each set in turn.)
+        if let (false, Value::Nil | Value::Cons(..)) = (text, &*k) {
+            let indices = self.elements(&k)?;
+            for i in &indices {
+                let i = self.force(i)?;
+                if !matches!(&*i, Value::Num(Numeric::Int(_), _)) && self.enumeration_index(&i)?.is_none() {
+                    return err("list assignment needs integer indices or enumeration values");
+                }
+            }
+            if !self.is_list(&value)? {
+                return err("multi-index assignment needs a list of values");
+            }
+            let values = self.elements(&value)?;
+            if indices.len() != values.len() {
+                return err("index count does not match value count");
+            }
+            let mut out = c.clone();
+            for (i, v) in indices.into_iter().zip(values) {
+                out = self.with(&out, &i, v)?;
+            }
+            return Ok(out);
+        }
+        let mut items = self.elements(&c)?;
         match &*k {
             Value::Num(Numeric::Int(i), _) => {
                 let n = items.len() as i64;
@@ -3321,6 +3386,10 @@ impl Engine {
                 }
                 true
             }
+            (Value::Closure { .. } | Value::Clauses(..), Value::Closure { .. } | Value::Clauses(..)) if !Rc::ptr_eq(&a, &b) => {
+                let (a, b) = (a.clone(), b.clone());
+                self.functions_within(&a, &b)? && self.functions_within(&b, &a)?
+            }
             (Value::Map(x), Value::Map(y)) => {
                 if x.len() != y.len() {
                     return Ok(false);
@@ -3530,6 +3599,303 @@ impl Engine {
         Ok(list_of(out))
     }
 
+    // ---- values as sets
+
+    fn ordered(&self, v: &Value) -> bool {
+        matches!(v, Value::Num(..) | Value::Char(_) | Value::Bool(_))
+    }
+    // An ordered value's place (False 0, True 1, a Char its code point).
+    fn rank(&mut self, v: &V) -> Result<Numeric> {
+        Ok(match &**v {
+            Value::Bool(b) => Numeric::Int(BigInt::from_i64(*b as i64)),
+            Value::Char(c) => Numeric::Int(BigInt::from_i64(*c as i64)),
+            Value::Num(n, _) => n.clone(),
+            _ => return err("not an ordered value"),
+        })
+    }
+    fn set_kind(&mut self, v: &V) -> Result<Option<&'static str>> {
+        let v = self.force(v)?;
+        Ok(match &*v {
+            Value::Nil | Value::Cons(..) | Value::Str(..) => Some("sequence"),
+            Value::Record(_) | Value::Map(_) => Some("graph"),
+            _ if self.is_type_value(&v)? => Some("type"),
+            Value::Num(..) | Value::Char(_) | Value::Bool(_) => Some("ordered"),
+            Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) => Some("function"),
+            _ => None,
+        })
+    }
+    fn of_values(&mut self, vs: &[V]) -> Result<bool> {
+        if vs.is_empty() {
+            return Ok(false);
+        }
+        for v in vs {
+            match self.set_kind(v)? {
+                None | Some("type") => return Ok(false),
+                _ => {}
+            }
+        }
+        Ok(true)
+    }
+    // A value's (position or key, value) pairs.
+    fn set_pairs(&mut self, v: &V) -> Result<Vec<(V, V)>> {
+        let v = self.force(v)?;
+        Ok(match &*v {
+            Value::Record(fields) => fields.iter().map(|(k, x)| (string(k), x.clone())).collect(),
+            Value::Map(pairs) => pairs.clone(),
+            _ => self.elements(&v)?.into_iter().enumerate().map(|(i, x)| (int(i as i64), x)).collect(),
+        })
+    }
+    fn set_at(&mut self, v: &V, key: &V) -> Result<Option<V>> {
+        for (k, x) in self.set_pairs(v)? {
+            if self.equal(&k, key)? {
+                return Ok(Some(x));
+            }
+        }
+        Ok(None)
+    }
+    // a <= b: a's set within b's.
+    pub fn subset(&mut self, a: &V, b: &V) -> Result<bool> {
+        let (ka, kb) = (self.set_kind(a)?, self.set_kind(b)?);
+        if ka == Some("type") || kb == Some("type") {
+            return self.within(a, b);
+        }
+        let same = ka == kb && ka.is_some() && (ka != Some("sequence") || matches!(&*self.force(a)?, Value::Str(..)) == matches!(&*self.force(b)?, Value::Str(..)));
+        if !same {
+            let (x, y) = (show::render(self, a, false)?, show::render(self, b, false)?);
+            return Err(runtime(format!("cannot compare {} and {}", x, y)).hint("both are numbers, lists, strings, records, functions or types"));
+        }
+        match ka {
+            Some("ordered") => {
+                let (x, y) = (self.force(a)?, self.force(b)?);
+                let (x, y) = (self.rank(&x)?, self.rank(&y)?);
+                Ok(numbers::compare(&x, &y)? != Some(std::cmp::Ordering::Greater))
+            }
+            Some("sequence") => {
+                let (mut x, mut y) = (a.clone(), b.clone());
+                loop {
+                    let Some((h, t)) = self.cell(&x)? else { return Ok(true) };
+                    let Some((g, u)) = self.cell(&y)? else { return Ok(false) };
+                    if !self.equal(&h, &g)? {
+                        return Ok(false);
+                    }
+                    x = t;
+                    y = u;
+                }
+            }
+            Some("function") => self.functions_within(a, b),
+            _ => {
+                for (k, x) in self.set_pairs(a)? {
+                    match self.set_at(b, &k)? {
+                        Some(y) if self.equal(&x, &y)? => {}
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
+    // Whether every value of type a is one of b.
+    fn within(&mut self, a: &V, b: &V) -> Result<bool> {
+        let (a, b) = (self.force(a)?, self.force(b)?);
+        if self.equal(&a, &b)? {
+            return Ok(true);
+        }
+        let (Value::Type(x), Value::Type(y)) = (&*a, &*b) else {
+            // (A list or record of types beside a type: each item's.)
+            if let (Value::Nil | Value::Cons(..), Value::Type(y)) = (&*a, &*b) {
+                if &*y.name == "List" {
+                    let items = self.elements(&a)?;
+                    return Ok(match y.arguments.first() {
+                        Some(t) => {
+                            let t = t.clone();
+                            let mut all = true;
+                            for i in items {
+                                if !self.within(&i, &t)? {
+                                    all = false;
+                                }
+                            }
+                            all
+                        }
+                        None => true,
+                    });
+                }
+            }
+            return Ok(false);
+        };
+        if matches!(&*y.name, "_" | "$any" | "Dynamic") {
+            return Ok(true);
+        }
+        if !x.choices.is_empty() && x.refine.is_none() {
+            for c in x.choices.clone() {
+                if !self.within(&c, &b)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        if !y.choices.is_empty() && y.refine.is_none() {
+            for c in y.choices.clone() {
+                if self.within(&a, &c)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        if x.refine.is_some() && x.choices.len() == 1 {
+            let base = x.choices[0].clone();
+            return self.within(&base, &b);
+        }
+        if numbers::numeric_type_name(&x.name) && numbers::numeric_type_name(&y.name) {
+            return Ok(numbers::numeric_within(&x.name, &y.name));
+        }
+        Ok(false)
+    }
+    // A function as its clauses, written alike: a lambda's one, curried
+    // (x, y -> e is x -> y -> e).
+    fn function_clauses(&mut self, f: &V) -> Result<Option<(Vec<Clause>, Env)>> {
+        let f = self.force(f)?;
+        Ok(match &*f {
+            Value::Closure { params, at: 0, body, env, applied } if applied.is_empty() => {
+                Some((vec![Clause { params: params.iter().map(|p| Pattern::Var(p.clone())).collect(), body: body.clone(), guard: None }], env.clone()))
+            }
+            Value::Clauses(cf, applied) if applied.is_empty() => Some((cf.clauses.clone(), cf.env.clone())),
+            _ => None,
+        })
+    }
+    fn clause_text(c: &Clause) -> String {
+        format!("{} = {}", clause_key(&"".into(), c), crate::printer::source(&c.body))
+    }
+    fn functions_within(&mut self, a: &V, b: &V) -> Result<bool> {
+        match (self.function_clauses(a)?, self.function_clauses(b)?) {
+            (Some((x, _)), Some((y, _))) => {
+                let ys: Vec<String> = y.iter().map(Engine::clause_text).collect();
+                Ok(x.iter().all(|c| ys.contains(&Engine::clause_text(c))))
+            }
+            _ => Ok(Rc::ptr_eq(&self.force(a)?, &self.force(b)?)),
+        }
+    }
+    fn function_of(&mut self, clauses: Vec<Clause>, env: Env) -> V {
+        let arity = clauses[0].params.len();
+        Rc::new(Value::Clauses(Rc::new(ClauseFn { name: "<lambda>".into(), clauses, arity, env, fallback: None, shape: Default::default() }), vec![]))
+    }
+
+    // a | b of values: the greater of two ordered values, else both sets'
+    // pairs (a list of which the other is a prefix, records agreeing).
+    fn joined(&mut self, a: &V, b: &V) -> Result<V> {
+        let (ka, kb) = (self.set_kind(a)?, self.set_kind(b)?);
+        if ka == Some("function") && kb == Some("function") {
+            let (Some((mut x, env)), Some((y, _))) = (self.function_clauses(a)?, self.function_clauses(b)?) else {
+                return err("'|' joins functions given no arguments yet");
+            };
+            let texts: Vec<String> = x.iter().map(Engine::clause_text).collect();
+            x.extend(y.into_iter().filter(|c| !texts.contains(&Engine::clause_text(c))));
+            return Ok(self.function_of(x, env));
+        }
+        if ka != kb {
+            let (x, y) = (show::render(self, a, false)?, show::render(self, b, false)?);
+            return Err(runtime(format!("cannot apply '|' to {} and {}", x, y)).hint("both are numbers, lists, strings, records, functions or types"));
+        }
+        match ka {
+            Some("ordered") => {
+                let (x, y) = (self.force(a)?, self.force(b)?);
+                let (p, q) = (self.rank(&x)?, self.rank(&y)?);
+                Ok(if numbers::compare(&p, &q)? != Some(std::cmp::Ordering::Less) { x } else { y })
+            }
+            Some("sequence") => {
+                if self.subset(a, b)? {
+                    return Ok(b.clone());
+                }
+                if self.subset(b, a)? {
+                    return Ok(a.clone());
+                }
+                let text = matches!(&*self.force(a)?, Value::Str(..));
+                let (x, y) = (show::render(self, a, false)?, show::render(self, b, false)?);
+                err(format!("{} | {} is no {}: neither starts the other", x, y, if text { "string" } else { "list" }))
+            }
+            _ => {
+                for (k, x) in self.set_pairs(b)? {
+                    if let Some(y) = self.set_at(a, &k)? {
+                        if !self.equal(&x, &y)? {
+                            let (p, q, r) = (show::render(self, a, false)?, show::render(self, b, false)?, show::render(self, &k, false)?);
+                            return err(format!("{} | {} disagree at {}", p, q, r));
+                        }
+                    }
+                }
+                match (&*self.force(a)?, &*self.force(b)?) {
+                    (Value::Record(f), Value::Record(g)) => {
+                        let mut out = f.clone();
+                        out.extend(g.iter().filter(|(k, _)| !f.iter().any(|(j, _)| j == k)).cloned());
+                        Ok(Rc::new(Value::Record(out)))
+                    }
+                    _ => err("cannot apply '|' to these values"),
+                }
+            }
+        }
+    }
+    // a & b of values: the lesser of two ordered values, the common prefix,
+    // the fields both have alike.
+    fn common(&mut self, a: &V, b: &V) -> Result<V> {
+        let ka = self.set_kind(a)?;
+        if ka == Some("function") {
+            if let (Some((x, env)), Some((y, _))) = (self.function_clauses(a)?, self.function_clauses(b)?) {
+                let texts: Vec<String> = y.iter().map(Engine::clause_text).collect();
+                let shared: Vec<Clause> = x.into_iter().filter(|c| texts.contains(&Engine::clause_text(c))).collect();
+                if !shared.is_empty() {
+                    return Ok(self.function_of(shared, env));
+                }
+            } else if self.equal(a, b)? {
+                return Ok(a.clone());
+            }
+            let (p, q) = (show::render(self, a, false)?, show::render(self, b, false)?);
+            return err(format!("({}) & ({}) share no clause", p, q));
+        }
+        match ka {
+            Some("ordered") => {
+                let (x, y) = (self.force(a)?, self.force(b)?);
+                let (p, q) = (self.rank(&x)?, self.rank(&y)?);
+                Ok(if numbers::compare(&p, &q)? != Some(std::cmp::Ordering::Greater) { x } else { y })
+            }
+            Some("sequence") => {
+                let text = matches!(&*self.force(a)?, Value::Str(..));
+                let mut out = vec![];
+                let (mut x, mut y) = (a.clone(), b.clone());
+                while let (Some((h, t)), Some((g, u))) = (self.cell(&x)?, self.cell(&y)?) {
+                    if !self.equal(&h, &g)? {
+                        break;
+                    }
+                    out.push(h);
+                    x = t;
+                    y = u;
+                }
+                if text {
+                    let mut s = String::new();
+                    for c in &out {
+                        if let Value::Char(ch) = &*self.force(c)? {
+                            s.push(*ch);
+                        }
+                    }
+                    return Ok(string(&s));
+                }
+                Ok(list_of(out))
+            }
+            _ => {
+                let mut both = vec![];
+                for (k, x) in self.set_pairs(a)? {
+                    if let Some(y) = self.set_at(b, &k)? {
+                        if self.equal(&x, &y)? {
+                            both.push((k, x));
+                        }
+                    }
+                }
+                let mut fields = vec![];
+                for (k, x) in both {
+                    fields.push((Rc::<str>::from(self.text_of(&k)?.as_str()), x));
+                }
+                Ok(Rc::new(Value::Record(fields)))
+            }
+        }
+    }
+
     // ---- natives
 
     fn action(&mut self, f: impl Fn(&mut Engine) -> Result<IoStep> + 'static) -> Step {
@@ -3549,15 +3915,22 @@ impl Engine {
             "intrinsics.eq" => boolean(self.equal(&args[0], &args[1])?),
             "intrinsics.ne" => boolean(!self.equal(&args[0], &args[1])?),
             "intrinsics.lt" | "intrinsics.gt" | "intrinsics.le" | "intrinsics.ge" => {
-                use std::cmp::Ordering::*;
-                let o = self.compare(&args[0], &args[1])?;
-                boolean(match (name, o) {
-                    (_, None) => false,
-                    ("intrinsics.lt", Some(o)) => o == Less,
-                    ("intrinsics.gt", Some(o)) => o == Greater,
-                    ("intrinsics.le", Some(o)) => o != Greater,
-                    (_, Some(o)) => o != Less,
-                })
+                // Values compare as sets: a <= b when a's is within b's, a < b
+                // when b's also has more (ordered values by their places).
+                let (l, r) = (self.force(&args[0])?, self.force(&args[1])?);
+                let (small, large) = if name == "intrinsics.lt" || name == "intrinsics.le" { (l, r) } else { (r, l) };
+                let strict = name == "intrinsics.lt" || name == "intrinsics.gt";
+                if self.ordered(&small) && self.ordered(&large) {
+                    use std::cmp::Ordering::*;
+                    let o = numbers::compare(&self.rank(&small)?, &self.rank(&large)?)?;
+                    boolean(match o {
+                        None => false,
+                        Some(o) => if strict { o == Less } else { o != Greater },
+                    })
+                } else {
+                    let within = self.subset(&small, &large)?;
+                    boolean(within && (!strict || !self.subset(&large, &small)?))
+                }
             }
             "intrinsics.cons" => {
                 // (A head written as code stays code: x + 1 :: [] is [x + 1].)
@@ -3952,7 +4325,53 @@ impl Engine {
             }
             "intrinsics.union" => {
                 let members = self.elements(&a)?;
-                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: members, refine: None, counts: None })))
+                let mut forced = vec![];
+                for m in &members {
+                    forced.push(self.force(m)?);
+                }
+                if self.of_values(&forced)? {
+                    let mut acc = forced[0].clone();
+                    for b in &forced[1..] {
+                        acc = self.joined(&acc, b)?;
+                    }
+                    acc
+                } else {
+                    let mut choices: Vec<V> = vec![];
+                    for t in forced {
+                        if let Value::Type(u) = &*t {
+                            if !u.choices.is_empty() && u.refine.is_none() {
+                                choices.extend(u.choices.iter().cloned());
+                                continue;
+                            }
+                        }
+                        choices.push(t);
+                    }
+                    if choices.len() == 1 {
+                        choices.pop().unwrap()
+                    } else {
+                        let mut names = vec![];
+                        for c in &choices {
+                            names.push(show::render(self, c, false)?);
+                        }
+                        Rc::new(Value::Type(Rc::new(TypeV { name: names.join(" | ").into(), arguments: vec![], family: None, choices, refine: None, counts: None })))
+                    }
+                }
+            }
+            "intrinsics.intersection" => {
+                let members = self.elements(&a)?;
+                let mut forced = vec![];
+                for m in &members {
+                    forced.push(self.force(m)?);
+                }
+                if self.of_values(&forced)? {
+                    let mut acc = forced[0].clone();
+                    for b in &forced[1..] {
+                        acc = self.common(&acc, b)?;
+                    }
+                    acc
+                } else {
+                    return err("an intersection of types is not yet supported by the Rust interpreter");
+                }
             }
             "intrinsics.refine" => {
                 let base = self.force(&args[0])?;

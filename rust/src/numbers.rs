@@ -607,6 +607,31 @@ pub fn cast_numeric(name: &str, value: &Numeric, explicit: bool) -> Result<Numer
     }
 }
 
+// Whether every value of numeric type a is one of b: Int within Integer,
+// Real and Exact; Integer within Real.
+pub fn numeric_within(a: &str, b: &str) -> bool {
+    let (a, b) = (canonical(a), canonical(b));
+    if a == b || b == "Number" {
+        return true;
+    }
+    let holds = |holder: &str, name: &str| -> Option<bool> {
+        let int = (name.starts_with("Int") || name.starts_with("UInt")) && name.trim_start_matches('U').trim_start_matches("Int").chars().all(|c| c.is_ascii_digit());
+        Some(match holder {
+            "Number" => true,
+            "Real" => name != "Complex" && name != "ComplexExact",
+            "Integer" => int || name == "Char",
+            "Exact" => !(name.starts_with("Float") || name == "Complex"),
+            "Inexact" => name.starts_with("Float") || name == "Complex",
+            _ => return None,
+        })
+    };
+    if NUMERIC_CLASSES.contains(&a) {
+        let concrete = ["Int", "UInt", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Int128", "UInt128", "Char", "Float", "Float32", "Fraction", "Complex", "ComplexExact"];
+        return concrete.iter().filter(|n| holds(a, n) == Some(true)).all(|n| numeric_within(n, b));
+    }
+    holds(b, a) == Some(true)
+}
+
 fn implicit_operands(a: &Numeric, b: &Numeric) -> Result<(Numeric, Numeric)> {
     if exact(a) == exact(b) {
         return Ok((a.clone(), b.clone()));
