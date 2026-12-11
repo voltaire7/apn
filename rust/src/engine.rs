@@ -4380,6 +4380,10 @@ impl Engine {
             }
         }
     }
+    // A method's instances, oldest first.
+    pub fn instances_of(&self, method: &str) -> Vec<V> {
+        self.instances.get(method).cloned().unwrap_or_default()
+    }
     // The type an instance makes: its constructor's, or its result's head.
     fn instance_head(&mut self, f: &V) -> Result<Option<Rc<str>>> {
         let v = self.force(f)?;
@@ -5063,7 +5067,14 @@ impl Engine {
             return Ok(Some(made));
         }
         if let Some(family) = &ty.family {
-            let x = self.force(v)?;
+            let mut x = self.force(v)?;
+            // (An undecided monadic value takes this type's monad: Option Int
+            // { return 42 } is Some 42.)
+            if let Value::Pending(_) = &*x {
+                let head = family.name.clone();
+                x = self.realize(&x, &head)?;
+                x = self.force(&x)?;
+            }
             let Value::Variant { family: Some(f), tag, fields } = &*x else { return Ok(None) };
             if !Rc::ptr_eq(f, family) {
                 return Ok(None);
@@ -5155,6 +5166,8 @@ impl Engine {
             // (List T: each item converted to T as it is read; a String is a
             // List a as it is.)
             "List" => {
+                // (An undecided monadic value takes the list's monad.)
+                let x = if matches!(&*x, Value::Pending(_)) { self.realize(&x, "List")? } else { x };
                 if !self.is_list(&x)? {
                     None
                 } else {
@@ -6009,6 +6022,11 @@ impl Engine {
     // (a number broadcast over one), and f * xs (xs * f) applies f to each.
     fn operate(&mut self, op: &str, a: &V, b: &V) -> Result<V> {
         let (l, r) = (self.force(a)?, self.force(b)?);
+        for x in [&l, &r] {
+            if let Value::Pending(p) = &**x {
+                return Err(ambiguous(p));
+            }
+        }
         // (A named value with plain values of its base keeps the name:
         // (5 : Count) + 1 is a Count; two names do not mix.)
         if let Some(f) = self.named_operands(&l, &r)? {
@@ -8286,3 +8304,14 @@ enum Alternative {
 // value: a natural (Succ k), a function or type (Lambda, Union, Refine), a
 // list (::).
 const TAKEN_APART: [&str; 5] = ["intrinsics.successor", "intrinsics.lambda", "intrinsics.union", "intrinsics.refine", "intrinsics.cons"];
+
+// Nothing named the type an undecided value should have.
+fn ambiguous(p: &Pending) -> crate::error::Error {
+    match p {
+        Pending::Bind(..) => runtime("ambiguous: nothing decides which monad this is").hint("name it, as in `Option Int { ... }` or `IO [] { ... }`"),
+        Pending::Return(_) | Pending::Throw(_) => {
+            let name = if matches!(p, Pending::Return(_)) { "return" } else { "throw" };
+            runtime(format!("ambiguous: nothing decides which {name}")).hint(format!("name the type it should have, as in `Int ({name} ...)`"))
+        }
+    }
+}

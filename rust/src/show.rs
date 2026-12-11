@@ -318,12 +318,68 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             render_in(e, &items, false, ancestors)?
         }
         // (An undecided value shows as written: return 1 >>= f.)
-        Value::Pending(p) => match &**p {
-            crate::value::Pending::Return(x) => format!("return {}", argument_text(e, x)?),
-            crate::value::Pending::Throw(x) => format!("throw {}", argument_text(e, x)?),
-            crate::value::Pending::Bind(m, f) => format!("{} >>= {}", render_in(e, m, false, ancestors)?, function_text(e, f)?),
-        },
+        // (Inside another value it shows as its source, return "a"; alone,
+        // as the list's value, then each instance's.)
+        Value::Pending(_) => undecided_text(e, v, ancestors.len() > 1)?,
     })
+}
+
+// An undecided value as written: m >>= f, m >> k (f ignoring its argument
+// and giving k), return x; alone, return x is each monad's value it may be.
+fn undecided_text(e: &mut Engine, v: &V, nested: bool) -> Result<String> {
+    let Value::Pending(p) = &**v else { return render(e, v, false) };
+    match &**p {
+        crate::value::Pending::Bind(m, f) => {
+            let (m, f) = (e.reference(m)?, e.force(f)?);
+            let left = if matches!(&*m, Value::Pending(_)) { undecided_text(e, &m, true)? } else { render(e, &m, false)? };
+            // (The right operand ends the text unless this is nested on the
+            // left of another.)
+            let right = |e: &mut Engine, x: &V| -> Result<String> {
+                let one = matches!(&**x, Value::Closure { .. }) || matches!(&**x, Value::Clauses(cf, _) if cf.clauses.len() == 1);
+                if one && !nested {
+                    return function_text(e, x);
+                }
+                let text = function_text(e, x)?;
+                Ok(if matches!(&**x, Value::Closure { .. } | Value::Clauses(..)) { format!("({})", text) } else { text })
+            };
+            let ignored = match &*f {
+                Value::Clauses(cf, a) if a.is_empty() && cf.clauses.len() == 1 => {
+                    let c = &cf.clauses[0];
+                    match (&c.params[..], &*c.body, &c.guard) {
+                        ([crate::ast::Pattern::Wildcard], crate::ast::Expr::Var(n), None) => cf.env.get(n),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(k) = ignored {
+                let k = e.reference(&k)?;
+                let r = if matches!(&*k, Value::Pending(_)) { undecided_text(e, &k, true)? } else { right(e, &k)? };
+                return Ok(format!("{} >> {}", left, r));
+            }
+            let r = right(e, &f)?;
+            Ok(format!("{} >>= {}", left, r))
+        }
+        crate::value::Pending::Return(x) | crate::value::Pending::Throw(x) => {
+            let (op, throw) = match &**p {
+                crate::value::Pending::Return(_) => ("return", false),
+                _ => ("throw", true),
+            };
+            if nested {
+                return Ok(format!("{} {}", op, argument_text(e, x)?));
+            }
+            let list = if throw { nil() } else { list_of(vec![x.clone()]) };
+            let mut lines = vec![render(e, &list, false)?];
+            for f in e.instances_of(op) {
+                let made = e.apply_value(&f, x.clone())?;
+                let text = render(e, &made, false)?;
+                if !lines.contains(&text) {
+                    lines.push(text);
+                }
+            }
+            Ok(lines.join("\n"))
+        }
+    }
 }
 
 // The operators the prelude binds to intrinsics, shown as the operator.
