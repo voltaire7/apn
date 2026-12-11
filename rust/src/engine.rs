@@ -6966,17 +6966,37 @@ impl Engine {
                 if !lower(&p) {
                     return Ok(None);
                 }
-                let here = scope(Some(env), false);
-                let variable = type_named(&p);
-                here.set(&p, variable.clone());
-                (variable, body.clone(), here)
+                // (A name bound to a type is that type; any other is a
+                // variable: t -> t is Int -> Int after t = Int.)
+                if let Some(bound) = env.get(&p) {
+                    if self.is_type_value(&bound)? {
+                        (self.force(&bound)?, body.clone(), env.clone())
+                    } else {
+                        let here = scope(Some(env), false);
+                        let variable = type_named(&p);
+                        here.set(&p, variable.clone());
+                        (variable, body.clone(), here)
+                    }
+                } else {
+                    let here = scope(Some(env), false);
+                    let variable = type_named(&p);
+                    here.set(&p, variable.clone());
+                    (variable, body.clone(), here)
+                }
             }
             Value::Clauses(cf, applied) if applied.is_empty() && cf.arity == 1 && cf.clauses.len() == 1 => {
                 let c = &cf.clauses[0];
                 let here = scope(Some(&cf.env), false);
                 let from = match &c.params[0] {
                     Pattern::Constr { tag, args, typed: false, .. } => {
-                        let mut t = self.lookup(tag, &cf.env)?;
+                        // (A lowercase head bound to no type is a variable: f a e.)
+                        let variable = lower(tag) && cf.env.get(tag).map_or(true, |v| matches!(&*v, Value::Type(u) if lower(&u.name)));
+                        let mut t = if variable {
+                            here.set(tag, type_named(tag));
+                            type_named(tag)
+                        } else {
+                            self.lookup(tag, &cf.env)?
+                        };
                         for a in args {
                             let x = match a {
                                 Pattern::Var(n) => {
@@ -6992,6 +7012,28 @@ impl Engine {
                         t
                     }
                     Pattern::Schema { type_, value, .. } if matches!(**value, Pattern::Wildcard) => self.eval(type_, &cf.env)?,
+                    // (f a: a type variable applied to types, any type holding
+                    // an a: (a -> b) -> f a -> f b.)
+                    Pattern::Schema { type_, value, .. } if matches!(&**value, Pattern::Var(n) if lower(n)) && free_head(type_).is_some_and(|h| cf.env.get(&h).map_or(true, |v| matches!(&*v, Value::Type(u) if lower(&u.name)))) => {
+                        let Pattern::Var(last) = &**value else { unreachable!() };
+                        let mut names = vec![];
+                        let mut head = parser::bare_type(type_);
+                        while let Expr::App { f, a, .. } = &*head.clone() {
+                            let Expr::Var(n) = &*parser::bare_type(a) else { return Ok(None) };
+                            names.insert(0, n.clone());
+                            head = f.clone();
+                        }
+                        let Expr::Var(h) = &*head else { return Ok(None) };
+                        names.push(last.clone());
+                        let mut arguments = vec![];
+                        for n in &names {
+                            let v = here.get(n).filter(|_| here.vars.borrow().contains_key(n)).unwrap_or_else(|| type_named(n));
+                            here.set(n, v.clone());
+                            arguments.push(v);
+                        }
+                        here.set(h, type_named(h));
+                        Rc::new(Value::Type(Rc::new(TypeV { name: h.clone(), arguments, family: None, choices: vec![], refine: None, counts: None, description: None, read: false })))
+                    }
                     // ((n : Float) -> ...: the parameter's type; with a guard,
                     // (n : Float) | n > 0, its refinement.)
                     Pattern::Constr { tag, args, typed: true, .. } if args.len() == 1 && matches!(&args[0], Pattern::Var(_) | Pattern::Wildcard) => {
@@ -7017,6 +7059,18 @@ impl Engine {
                 (from, c.body.clone(), here)
             }
             _ => return Ok(None),
+        };
+        // (A name bound nowhere in the result is a type variable: f b.)
+        let mut free = vec![];
+        free_names(&body, &mut free);
+        let env = if free.iter().any(|n| lower(n) && env.get(n).is_none()) {
+            let here = scope(Some(&env), false);
+            for n in free.iter().filter(|n| lower(n) && env.get(n).is_none()) {
+                here.set(n, type_named(n));
+            }
+            here
+        } else {
+            env
         };
         let to = match self.eval(&body, &env) {
             Ok(t) => t,

@@ -514,6 +514,12 @@ impl<'a> D<'a> {
                 }
             }
             Pattern::TypeBind { name, value } => {
+                // (A name bound to a type is that type: (x : t) after t = Int.)
+                if let Some(held) = env.get(name).and_then(|v| held_type(&v)) {
+                    let r = self.named(&held, vec![]);
+                    self.pattern(value, env, locals, Some(r));
+                    return r;
+                }
                 let t = self.named("Type", vec![]);
                 locals.insert(name.clone(), t);
                 return self.pattern(value, env, locals, Some(expected));
