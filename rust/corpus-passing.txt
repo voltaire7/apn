@@ -84,7 +84,7 @@ semantics.jsonl 2-15 17 19 21-31 33-43 45 48-49 51-57 60-65 67-69 74-75 79-93 99
 single-field-assignment.jsonl 1-9
 sk.jsonl 3-4 11-14
 slot-replacement.jsonl 2-13
-standard-library.jsonl 1-24 27-40 42-66 68-77 79 81 89 91-93 96 99-113 115-116 118-120 123-124 128-130
+standard-library.jsonl 1-24 27-40 42-77 79 81 89 91-93 96 99-113 115-116 118-120 123-124 128-130
 std-import.jsonl 1-5 7-9
 stdlib-length.jsonl 1-6
 strict-checking.jsonl 1

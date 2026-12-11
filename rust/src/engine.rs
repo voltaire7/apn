@@ -4043,8 +4043,12 @@ impl Engine {
         if types.len() == 1 {
             return Ok(types.pop().unwrap());
         }
-        let union = Rc::new(Value::Native(Native { kind: NativeKind::Named("intrinsics.union".into()), arity: 1 }, vec![]));
-        self.apply_value(&union, list_of(types))
+        // (The union of these types, as Int | String is.)
+        let mut names = vec![];
+        for t in &types {
+            names.push(show::render(self, t, false)?);
+        }
+        Ok(Rc::new(Value::Type(Rc::new(TypeV { name: names.join(" | ").into(), arguments: vec![], family: None, choices: types, refine: None, counts: None, description: None }))))
     }
     // A function of one clause as its patterns and body, code as written in
     // its scope: all its parameters, through the lambdas written in its body
@@ -4216,6 +4220,51 @@ impl Engine {
         }
     }
 
+    // Whether a value has a template's shape all the way down: a list of
+    // types the same number of items, each fitting its slot; a record of
+    // types its fields. Any other type takes it as member does.
+    fn shape_fits(&mut self, t: &V, v: &V) -> Result<bool> {
+        let t = self.force(t)?;
+        match &*t {
+            Value::Nil | Value::Cons(..) if self.is_type_value(&t)? => {
+                let x = self.force(v)?;
+                if !matches!(&*x, Value::Nil | Value::Cons(..) | Value::Str(..)) {
+                    return Ok(false);
+                }
+                let (slots, items) = (self.elements(&t)?, self.elements(&x)?);
+                if slots.len() != items.len() {
+                    return Ok(false);
+                }
+                for (slot, item) in slots.iter().zip(&items) {
+                    if !self.shape_fits(slot, item)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Value::Record(slots) if self.is_type_value(&t)? => {
+                let x = self.force(v)?;
+                let Value::Record(fields) = &*x else { return Ok(false) };
+                let fields = fields.clone();
+                for (k, slot) in slots.clone() {
+                    match fields.iter().find(|(f, _)| *f == k) {
+                        Some((_, item)) => {
+                            if !self.shape_fits(&slot, item)? {
+                                return Ok(false);
+                            }
+                        }
+                        None => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(match self.member(&t, v) {
+                Ok(m) => m.is_some(),
+                Err(e) if e.kind == Kind::Runtime => false,
+                Err(e) => return Err(e),
+            }),
+        }
+    }
     // v as a member of type t (converted losslessly), or None.
     pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
@@ -4295,8 +4344,18 @@ impl Engine {
             return Ok(Some(v.clone()));
         }
         if !ty.choices.is_empty() {
+            // (A choice that cannot take the value, failing on it, is passed;
+            // a list or record template's whole shape is read to decide.)
             for c in ty.choices.clone() {
-                if let Some(x) = self.member(&c, v)? {
+                if !self.shape_fits(&c, v)? {
+                    continue;
+                }
+                let member = match self.member(&c, v) {
+                    Ok(m) => m,
+                    Err(e) if e.kind == Kind::Runtime && ty.refine.is_none() => None,
+                    Err(e) => return Err(e),
+                };
+                if let Some(x) = member {
                     if let Some(cond) = &ty.refine {
                         let ok = self.apply_value(cond, x.clone())?;
                         if !self.truthy(&ok)? {
