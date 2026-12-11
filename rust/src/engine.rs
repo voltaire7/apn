@@ -1210,7 +1210,10 @@ impl Engine {
         // overloaded on its result, what its body makes: return x = Parser ...)
         // (The binding is read only for clauses that could be for a type.)
         let typed = clauses.iter().any(|c| c.params.iter().any(|p| !matches!(p, Pattern::Var(_) | Pattern::Wildcard)) || makes_declared(&c.body, &here));
-        if !typed {
+        // (A binding being computed is no method or function to join: it is
+        // the very definition being made.)
+        let busy = matches!(&*previous, Value::Thunk(c, _) if c.try_borrow().map_or(true, |t| matches!(&*t, Thunk::Busy)));
+        if !typed || busy {
             return Ok(None);
         }
         let method = match &*self.force(&previous)? {
@@ -6722,6 +6725,11 @@ impl Engine {
             return Ok(x);
         }
         match &*s {
+            // (A numeric type's zero is of that type: Int8's 0 keeps its range.)
+            Value::Type(t) if t.family.is_none() && t.arguments.is_empty() && numbers::numeric_type_name(&t.name) && !matches!(&*t.name, "Char" | "Fraction" | "Complex" | "ComplexExact" | "Inexact") => {
+                let name = t.name.clone();
+                self.cast(&name, &int(0))
+            }
             Value::Type(t) => Ok(match &*t.name {
                 "Char" => Rc::new(Value::Char('\0')),
                 "Float" | "Float64" | "Float32" | "Inexact" => num(Numeric::Float(0.0)),
