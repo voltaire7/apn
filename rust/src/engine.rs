@@ -2953,9 +2953,12 @@ impl Engine {
                         Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && !e.message.starts_with("not known before the run") => return err(UNRESOLVED),
                         other => other?,
                     };
+                    // (Clauses a program adds to get may take a Bool given
+                    // its handlers.)
+                    let plain = matches!(&*t, Value::Bool(_)) && self.extended("get", &env)?.is_none();
                     match &*t {
-                        Value::Bool(true) => Step::Tail(then.clone(), env.clone()),
-                        Value::Bool(false) => Step::Tail(els.clone(), env.clone()),
+                        Value::Bool(true) if plain => Step::Tail(then.clone(), env.clone()),
+                        Value::Bool(false) if plain => Step::Tail(els.clone(), env.clone()),
                         _ => {
                             let handlers = Rc::new(Value::Record(vec![("True".into(), thunk(then, &env)), ("False".into(), thunk(els, &env))]));
                             self.apply(&t, handlers)?
@@ -3838,11 +3841,9 @@ impl Engine {
                     }
                     // (A program's get extending the prelude's, get x k = ...,
                     // is what applying a value gives.)
-                    if let Some(own) = self.program.get("get") {
-                        let own = self.force(&own)?;
-                        if !Rc::ptr_eq(&own, &get) && self.extends(&own, &get)? {
-                            return self.apply2(&own, f.clone(), arg);
-                        }
+                    let program = self.program.clone();
+                    if let Some(own) = self.extended("get", &program)? {
+                        return self.apply2(&own, f.clone(), arg);
                     }
                 }
                 Ok(Step::Val(self.builtin_get(&f, arg)?))
@@ -4066,6 +4067,14 @@ impl Engine {
         }
     }
 
+    // name as a scope extends the prelude's: other than the prelude's own,
+    // clauses defined on it. A function merely named so (get url = ...)
+    // extends nothing.
+    fn extended(&mut self, name: &str, scope: &Env) -> Result<Option<V>> {
+        let (Some(own), Some(base)) = (scope.get(name), self.prelude.get(name)) else { return Ok(None) };
+        let (own, base) = (self.force(&own)?, self.force(&base)?);
+        Ok((!Rc::ptr_eq(&own, &base) && self.extends(&own, &base)?).then_some(own))
+    }
     // Whether f extends base: clauses joining or falling back to it, however many.
     fn extends(&mut self, f: &V, base: &V) -> Result<bool> {
         let mut g = f.clone();
