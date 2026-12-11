@@ -2560,6 +2560,11 @@ impl Engine {
                 }
                 Expr::Pluck { rec, entries, quoted, .. } => {
                     if !quoted {
+                        let r = self.eval(rec, &env)?;
+                        let r = self.force(&r)?;
+                        if self.is_list(&r)? {
+                            return Err(runtime("a list has no fields").hint(LIST_FIELDS));
+                        }
                         return err("record selection expects literal field names");
                     }
                     let r = self.eval(rec, &env)?;
@@ -3315,7 +3320,14 @@ impl Engine {
                 let key = self.text_of(&k)?;
                 match fields.iter().rev().find(|(name, _)| **name == *key) {
                     Some((_, x)) => Ok(x.clone()),
-                    None => err(format!("no field '{}'", key)),
+                    None => {
+                        let keys: Vec<String> = fields.iter().map(|(k, _)| k.to_string()).collect();
+                        let e = runtime(format!("record has no field '{}'", key));
+                        Err(match crate::error::did_you_mean(&key, &keys) {
+                            Some(near) => e.hint(format!("did you mean '{near}'?")),
+                            None => e,
+                        })
+                    }
                 }
             }
             (_, Value::Num(n, _)) => {
@@ -3360,8 +3372,7 @@ impl Engine {
             let pair = self.force(&entry)?;
             let items = if self.is_list(&pair)? { self.elements(&pair)? } else { vec![] };
             if items.len() != 2 {
-                return Err(runtime(format!("a list has no field {}: association lookup expects [string,value] pairs", crate::json::quote(key)))
-                    .hint("a list's items are its positions (xs 0); apply each function to its value with zipWith ($) fs xs"));
+                return Err(runtime(format!("a list has no field {}: association lookup expects [string,value] pairs", crate::json::quote(key))).hint(LIST_FIELDS));
             }
             let candidate = self.text_of(&items[0]).map_err(|_| runtime("association lookup expects string keys"))?;
             if candidate == key {
@@ -3639,9 +3650,10 @@ impl Engine {
                 }
                 let mut last = None;
                 for (n, item) in items.iter().enumerate() {
-                    let pair = self.elements(item)?;
+                    let item = self.force(item)?;
+                    let pair = if self.is_list(&item)? { self.elements(&item)? } else { vec![] };
                     if pair.len() != 2 {
-                        return err("association lookup expects [string,value] pairs");
+                        return err("association assignment expects [string,value] pairs");
                     }
                     if self.text_of(&pair[0])? == name {
                         last = Some((n, pair[0].clone(), pair[1].clone()));
@@ -3668,7 +3680,7 @@ impl Engine {
                     items[at as usize] = self.assign_slot(&slot, v)?;
                 }
             }
-            _ => return err("indexing a list needs an integer, a list of indices or an association string key"),
+            _ => return err("list assignment needs an integer index or a nullary variant from an enumeration"),
         }
         if text {
             let mut s = String::new();
@@ -7049,7 +7061,11 @@ impl Engine {
                 made
             }
             "intrinsics.import" => {
-                let spec = self.text_of(&a)?;
+                let given = self.force(&a)?;
+                let spec = match &*given {
+                    Value::Str(..) => self.text_of(&given)?,
+                    _ => return err("import reads one module, named by a path string"),
+                };
                 return Ok(self.action(move |e| Ok(IoStep::Done(e.import_module(&spec)?))));
             }
             // readFileFrom path: an action reading a file beside the running
@@ -8017,6 +8033,9 @@ pub fn clause_key(own: &Rc<str>, c: &Clause) -> String {
 }
 
 // A parameter read as the index it writes (arr i = 9): its expression.
+fn ascribed(t: E, x: E) -> E {
+    rc(Expr::App { f: t, a: x, ascribed: true, types: false, field: false })
+}
 fn assignment_key(p: &Pattern) -> Result<E> {
     Ok(match p {
         Pattern::Var(n) => rc(Expr::Var(n.clone())),
@@ -8033,6 +8052,11 @@ fn assignment_key(p: &Pattern) -> Result<E> {
             }
             head
         }
+        // (An ascribed index is that ascription: arr (i : Int32) = 2,
+        // arr (0 : next) = 2.)
+        Pattern::Constr { tag, args, typed: true, .. } if args.len() == 1 => ascribed(var(tag), assignment_key(&args[0])?),
+        Pattern::TypeBind { name, value } => ascribed(var(name), assignment_key(value)?),
+        Pattern::Schema { type_, value, .. } => ascribed(type_.clone(), assignment_key(value)?),
         _ => return err("collection assignment needs an index expression, not a destructuring pattern"),
     })
 }
@@ -8500,3 +8524,6 @@ fn ambiguous(p: &Pending) -> crate::error::Error {
         }
     }
 }
+
+// What a dot on a list is told (src/errors.ts LIST_FIELDS).
+const LIST_FIELDS: &str = "a list's items are its positions (xs 0); apply each function to its value with zipWith ($) fs xs";
