@@ -256,7 +256,14 @@ impl Engine {
         self.checking = Some(Checking::default());
         self.budget = Some(self.budget.map_or(CHECK_STEPS, |b| b.min(CHECK_STEPS)));
         let mut env = scope(Some(&self.program), false);
-        let result = self.run_in(&program.statements, &program.fixities, &mut env);
+        // (Its value is typed too: read through, as showing it would.)
+        let result = self.run_in(&program.statements, &program.fixities, &mut env).and_then(|v| {
+            let v = self.reference(&v)?;
+            if !matches!(&*v, Value::Io(_) | Value::Pending(_)) {
+                show::render(self, &v, false)?;
+            }
+            Ok(())
+        });
         let state = self.checking.take().unwrap_or_default();
         if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("check: {:?} unknown={}", result.as_ref().err().map(|e| e.to_string()), state.unknown); }
         (self.instances, self.attachments, self.fixities, self.modules, self.budget) = saved;
@@ -286,7 +293,9 @@ impl Engine {
             || m.starts_with("value out of range for ")
             || m.ends_with(" cannot represent a negative integer")
             || m.starts_with("lossy conversion to Int; round explicitly")
-            || m.starts_with("unbound variable '");
+            || m.starts_with("unbound variable '")
+            || m.starts_with("operator '") && m.contains("' cannot combine ")
+            || m.starts_with("cannot append ");
         if let Some(rest) = m.strip_prefix("Vect length mismatch: ") {
             e.message = format!("length mismatch: {rest}");
         } else if !decided {
@@ -3447,6 +3456,15 @@ impl Engine {
                 // (Given a type for a field of values, the constructor makes
                 // the type of the values it makes: UserId Int.)
                 if e.is_type_value(&value)? {
+                    return e.force(&value);
+                }
+                // (A static run leaves a field's refinement to the run: the
+                // checker decides a refinement only where it is ascribed.)
+                let refined = match &*e.force(&t)? {
+                    Value::Type(u) => u.refine.is_some() || u.family.as_ref().and_then(|f| f.base.clone()).is_some_and(|b| matches!(&*b, Value::Type(bt) if bt.refine.is_some())),
+                    _ => false,
+                };
+                if e.checking.is_some() && refined {
                     return e.force(&value);
                 }
                 e.conform(&t, value.clone())
@@ -6832,6 +6850,11 @@ impl Engine {
         if listy(&l) || listy(&r) || matches!(&*l, Value::Record(_)) || matches!(&*r, Value::Record(_)) {
             return err(format!("array arithmetic '{}' expects numeric leaves and matching shapes (got {} and {})", op, show::kind_name(&l), show::kind_name(&r)));
         }
+        if self.checking.is_some() {
+            let (a, b) = (self.type_of(&l)?, self.type_of(&r)?);
+            let (a, b) = (show::render(self, &a, false)?, show::render(self, &b, false)?);
+            return err(format!("operator '{op}' cannot combine {a} and {b}"));
+        }
         err(format!("cannot apply '{}' to {} and {}", op, show::kind_name(&l), show::kind_name(&r)))
     }
 
@@ -7348,6 +7371,13 @@ impl Engine {
             }
             "intrinsics.append" => {
                 let x = self.force(&args[0])?;
+                // (A static run joining what is no list: the checker's words.)
+                if self.checking.is_some() && matches!(&*x, Value::Num(..) | Value::Bool(_) | Value::Char(_)) {
+                    let y = self.force(&args[1])?;
+                    let (a, b) = (self.type_of(&x)?, self.type_of(&y)?);
+                    let (a, b) = (show::render(self, &a, false)?, show::render(self, &b, false)?);
+                    return err(format!("cannot append {a} and {b}"));
+                }
                 // (A type is no list to join: String ++ "hi".)
                 if let Value::Type(_) = &*x {
                     let y = self.force(&args[1])?;
