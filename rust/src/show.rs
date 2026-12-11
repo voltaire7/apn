@@ -157,6 +157,10 @@ pub fn items_text(items: &[String]) -> String {
 fn compound(e: &mut Engine, v: &V) -> Result<bool> {
     let v = e.force(v)?;
     Ok(match &*v {
+        Value::Variant { family: Some(f), fields, .. } if f.base.is_some() && fields.len() == 1 => {
+            let inner = fields[0].clone();
+            compound(e, &inner)?
+        }
         Value::Variant { fields, .. } => !fields.is_empty(),
         Value::Io(_) | Value::Closure { .. } | Value::Clauses(..) => true,
         Value::Native(_, applied) => !applied.is_empty(),
@@ -245,6 +249,8 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             }
             format!("[{}]", parts.join(", "))
         }
+        // (A named subtype's value is its base's: (5 : Count) shows 5.)
+        Value::Variant { family: Some(f), fields, .. } if f.base.is_some() && fields.len() == 1 => render_in(e, &fields[0], raw, ancestors)?,
         Value::Variant { tag, fields, .. } => {
             let mut out = tag.to_string();
             for f in fields.clone() {

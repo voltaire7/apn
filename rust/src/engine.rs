@@ -44,7 +44,7 @@ const MODELED: &[(&str, &str)] = &[
 // The natives a module sees beside the prelude (src/natives.ts STANDARD_NATIVES).
 const STANDARD_NATIVES: &[(&str, usize)] = &[
     ("readFile", 1), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
-    ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0),
+    ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0), ("toJson", 1), ("prettyJson", 1), ("fromJson", 1),
 ];
 
 // The intrinsics that are methods, by the name each is bound to: a type's
@@ -452,7 +452,15 @@ impl Engine {
             return err(format!("{} is defined twice", name));
         }
         let body = &clauses[0].body;
-        let held = if literal(body) {
+        let held = if upper(name) && !literal(body) {
+            // (A capitalized definition names the type it gives: see named.)
+            let (name, body, at) = (name.clone(), body.clone(), env.clone());
+            deferred(move |e| {
+                let v = e.eval(&body, &at)?;
+                let v = e.force(&v)?;
+                e.named(&name, v, &at)
+            })
+        } else if literal(body) {
             let child = scope(Some(env), false);
             let v = self.eval(body, &child)?;
             if matches!(&**body, Expr::Lambda { .. } | Expr::PatternLambda { .. }) {
@@ -480,6 +488,142 @@ impl Engine {
         Ok(held)
     }
 
+    // A capitalized definition names the type it gives (a lowercase one binds
+    // it as it is): a scalar type names a subtype (Money = Float: a Float
+    // wherever one is accepted, keeping its name), as does a refinement of
+    // one (Positive = (n : Int) | n > 0), its values the refinement's.
+    fn named(&mut self, name: &Rc<str>, v: V, env: &Env) -> Result<V> {
+        let Value::Type(t) = &*v else { return Ok(v) };
+        let scalar = t.family.is_none() && t.arguments.is_empty() && t.choices.is_empty() && t.refine.is_none() && t.counts.is_none() && t.description.is_none()
+            && (numbers::numeric_type_name(&t.name) && !numbers::NUMERIC_CLASSES.contains(&&*t.name) || matches!(&*t.name, "String" | "Char" | "Bool"));
+        let base = if scalar {
+            v.clone()
+        } else if t.refine.is_some() {
+            Rc::new(Value::Type(Rc::new(TypeV { name: name.clone(), arguments: t.arguments.clone(), family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts, description: None })))
+        } else {
+            return Ok(v);
+        };
+        let def = DataDef { name: name.clone(), parameters: vec![], variants: vec![], extends: false };
+        let family = Rc::new(Family { name: name.clone(), def, env: env.clone(), base: Some(base) });
+        Ok(Rc::new(Value::Type(Rc::new(TypeV { name: name.clone(), arguments: vec![], family: Some(family), choices: vec![], refine: None, counts: None, description: None }))))
+    }
+    // The name two operands share, where either is a named value: an error
+    // for two different names.
+    fn named_operands(&mut self, l: &V, r: &V) -> Result<Option<Rc<Family>>> {
+        let name = |v: &V| match &**v {
+            Value::Variant { family: Some(f), .. } if f.base.is_some() => Some(f.clone()),
+            _ => None,
+        };
+        match (name(l), name(r)) {
+            (Some(a), Some(b)) if !Rc::ptr_eq(&a, &b) => Err(runtime(format!("cannot combine {} and {}", a.name, b.name)).hint("convert one explicitly, as in `Money (amount distance)`")),
+            (Some(a), _) | (_, Some(a)) => Ok(Some(a)),
+            _ => Ok(None),
+        }
+    }
+    // Whether a type is the one the prelude binds to name (JSON), however
+    // it is reached.
+    fn is_prelude_type(&mut self, t: &V, name: &str) -> Result<bool> {
+        let Value::Type(ty) = &**t else { return Ok(false) };
+        let Some(f) = &ty.family else { return Ok(false) };
+        let Some(b) = self.prelude.get(name) else { return Ok(false) };
+        Ok(matches!(&*self.force(&b)?, Value::Type(u) if u.family.as_ref().is_some_and(|g| Rc::ptr_eq(f, g))))
+    }
+    // JSON text for a value (src/json.ts): a non-empty list of [String,value]
+    // pairs, a record and a HashMap with string keys become objects, other
+    // lists arrays; integers stay exact; indent > 0 lays it out.
+    fn to_json(&mut self, v: &V, indent: usize, name: &str) -> Result<String> {
+        self.json_encode(v, 0, indent, name)
+    }
+    fn json_encode(&mut self, input: &V, depth: usize, indent: usize, name: &str) -> Result<String> {
+        let fail = |m: String| -> Result<String> { err(format!("{name}: {m}")) };
+        let pad = |n: usize| if indent > 0 { format!("\n{}", " ".repeat(indent * n)) } else { String::new() };
+        let join = |parts: Vec<String>, open: &str, close: &str| if parts.is_empty() { format!("{open}{close}") } else {
+            format!("{open}{}{}{close}", parts.iter().map(|p| format!("{}{p}", pad(depth + 1))).collect::<Vec<_>>().join(","), pad(depth))
+        };
+        let colon = if indent > 0 { ": " } else { ":" };
+        let v = self.base_value(input)?;
+        match &*v {
+            Value::Str(s, at) => Ok(crate::json::quote(&s[*at..])),
+            Value::Char(c) => Ok(crate::json::quote(&c.to_string())),
+            Value::Bool(b) => Ok(if *b { "true" } else { "false" }.into()),
+            Value::Num(Numeric::Int(n), _) => Ok(n.to_string_radix(10)),
+            Value::Num(Numeric::Float(f), _) => {
+                if !f.is_finite() {
+                    return fail(format!("{} has no JSON number", numbers::js_number(*f)));
+                }
+                Ok(numbers::js_number(*f))
+            }
+            Value::Num(..) => {
+                let text = show::render(self, &v, false)?;
+                Err(runtime(format!("{name}: {text} has no JSON number")).hint("convert it with inexact first (a JSON number is an integer or a float)"))
+            }
+            Value::Record(fields) => {
+                let mut parts = vec![];
+                for (k, x) in fields.clone() {
+                    parts.push(format!("{}{colon}{}", crate::json::quote(&k), self.json_encode(&x, depth + 1, indent, name)?));
+                }
+                Ok(join(parts, "{", "}"))
+            }
+            Value::Map(pairs) => {
+                let mut parts = vec![];
+                for (k, x) in pairs.clone() {
+                    let key = match &*self.force(&k)? {
+                        Value::Str(s, at) => s[*at..].to_string(),
+                        Value::Char(c) => c.to_string(),
+                        _ => return fail("a HashMap's keys must be strings to become a JSON object".into()),
+                    };
+                    parts.push(format!("{}{colon}{}", crate::json::quote(&key), self.json_encode(&x, depth + 1, indent, name)?));
+                }
+                Ok(join(parts, "{", "}"))
+            }
+            Value::Variant { tag, .. } => Err(runtime(format!("{name}: cannot encode the variant {tag}")).hint("convert it to a record, list or string first")),
+            _ if self.is_list(&v)? => {
+                let items = self.elements(&v)?;
+                let mut pairs = vec![];
+                for item in &items {
+                    let pair = self.force(item)?;
+                    let key = if matches!(&*pair, Value::Nil | Value::Cons(..)) {
+                        let parts = self.elements(&pair)?;
+                        match (parts.len(), parts.first().map(|k| self.force(k)).transpose()?) {
+                            (2, Some(k)) => match &*k {
+                                Value::Str(s, at) => Some((s[*at..].to_string(), parts[1].clone())),
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    pairs.push(key);
+                }
+                if !items.is_empty() && pairs.iter().all(|p| p.is_some()) {
+                    let mut parts = vec![];
+                    for (k, x) in pairs.into_iter().flatten() {
+                        parts.push(format!("{}{colon}{}", crate::json::quote(&k), self.json_encode(&x, depth + 1, indent, name)?));
+                    }
+                    return Ok(join(parts, "{", "}"));
+                }
+                let mut parts = vec![];
+                for x in &items {
+                    parts.push(self.json_encode(x, depth + 1, indent, name)?);
+                }
+                Ok(join(parts, "[", "]"))
+            }
+            other => fail(format!("cannot encode a {} value", show::kind_name(other))),
+        }
+    }
+    // A named subtype's value as its base (Money 1.2 is 1.2 to builtins);
+    // any other value as it is.
+    pub fn base_value(&mut self, v: &V) -> Result<V> {
+        let mut x = self.force(v)?;
+        loop {
+            let inner = match &*x {
+                Value::Variant { family: Some(f), fields, .. } if f.base.is_some() && fields.len() == 1 => fields[0].clone(),
+                _ => return Ok(x),
+            };
+            x = self.force(&inner)?;
+        }
+    }
     // The function a binding is, through aliases ((+) = intrinsics.add) and
     // the meanings clauses overload; None for any other value (a thunk not
     // computed yet is not run, but one reading a field: intrinsics.bind).
@@ -672,6 +816,18 @@ impl Engine {
             let made = self.force(arg)?;
             return Ok(matches!(&*made, Value::Variant { tag: t, .. } if t == tag) as i32);
         };
+        // (A named type's pattern takes one of its values as it is, and
+        // converts a value of its base.)
+        if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
+            let x = self.force(arg)?;
+            if matches!(&*x, Value::Variant { family: Some(g), .. } if Rc::ptr_eq(g, f)) {
+                return Ok(1);
+            }
+            return Ok(match self.member(&Rc::new(Value::Type(ty.clone())), &x) {
+                Ok(Some(_)) => 0,
+                _ => -1000,
+            });
+        }
         if ty.family.is_some() || !ty.choices.is_empty() || ty.counts.is_some() {
             // (A type its arguments cannot make yet ranks as any.)
             return Ok(match self.member(&Rc::new(Value::Type(ty.clone())), arg) {
@@ -679,7 +835,8 @@ impl Engine {
                 _ => 0,
             });
         }
-        let v = self.force(arg)?;
+        // (A named value matches its base's patterns: (Float x) takes Money 1.2.)
+        let v = self.base_value(arg)?;
         // (A number: 1 when it is one of the type, 0 when it converts
         // losslessly; a class, Integer or Real, converts nothing.)
         if numbers::numeric_type_name(&ty.name) && ty.family.is_none() {
@@ -1663,7 +1820,7 @@ impl Engine {
             return Ok(None);
         }
         if def.variants.is_empty() || fresh {
-            let family = Rc::new(Family { name: def.name.clone(), def: def.clone(), env: scope(Some(env), false) });
+            let family = Rc::new(Family { name: def.name.clone(), def: def.clone(), env: scope(Some(env), false), base: None });
             let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: Some(family.clone()), choices: vec![], refine: None, counts: None, description: None })));
             env.root().set(&def.name, t.clone());
             family.env.set(&def.name, t);
@@ -2787,7 +2944,8 @@ impl Engine {
     // A list's first cell: its head and tail, or None when it is empty.
     pub fn cell(&mut self, v: &V) -> Result<Option<(V, V)>> {
         self.tick()?;
-        let v = self.force(v)?;
+        // (A named subtype's value is its base's list: Name = String.)
+        let v = self.base_value(v)?;
         Ok(match &*v {
             Value::Nil => None,
             Value::Cons(h, t) => Some((h.clone(), t.clone())),
@@ -2806,7 +2964,7 @@ impl Engine {
         })
     }
     pub fn is_list(&mut self, v: &V) -> Result<bool> {
-        let v = self.force(v)?;
+        let v = self.base_value(v)?;
         Ok(matches!(&*v, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..)))
     }
     pub fn elements(&mut self, v: &V) -> Result<Vec<V>> {
@@ -2845,7 +3003,7 @@ impl Engine {
     }
 
     pub fn text_of(&mut self, v: &V) -> Result<String> {
-        let v = self.force(v)?;
+        let v = self.base_value(v)?;
         if let Value::Str(s, at) = &*v {
             return Ok(s[*at..].to_string());
         }
@@ -2861,7 +3019,8 @@ impl Engine {
     }
 
     pub fn truthy(&mut self, v: &V) -> Result<bool> {
-        let v = self.force(v)?;
+        // (A named value is as its base is: Money 0 is zero.)
+        let v = self.base_value(v)?;
         Ok(match &*v {
             Value::Bool(b) => *b,
             Value::Num(Numeric::Float(f), _) => *f != 0.0 && !f.is_nan(),
@@ -3376,7 +3535,7 @@ impl Engine {
     // operator's own meaning.
     fn promote(&mut self, op: &str, l: &V, r: &V) -> Result<Option<V>> {
         let family = |v: &Value| match v {
-            Value::Variant { family: Some(f), .. } => Some(f.clone()),
+            Value::Variant { family: Some(f), .. } if f.base.is_none() => Some(f.clone()),
             _ => None,
         };
         let (lf, rf) = (family(l), family(r));
@@ -3763,6 +3922,26 @@ impl Engine {
     // v as a member of type t (converted losslessly), or None.
     pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
+        // (A named subtype's member: one of its values, or a value its base
+        // takes, held under the name; never another name's.)
+        if let Value::Type(ty) = &*t {
+            if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
+                let base = f.base.clone().unwrap();
+                let x = self.force(v)?;
+                if let Value::Variant { family: Some(g), .. } = &*x {
+                    let refined = matches!(&*self.force(&base)?, Value::Type(b) if b.refine.is_some());
+                    if g.base.is_some() && (Rc::ptr_eq(g, f) || !refined) {
+                        if !Rc::ptr_eq(g, f) {
+                            return err(format!("{} requires explicit unwrapping of {}", f.name, g.name));
+                        }
+                        return Ok(Some(x));
+                    }
+                }
+                let Some(held) = self.member(&base, &x)? else { return Ok(None) };
+                let held = self.base_value(&held)?;
+                return Ok(Some(Rc::new(Value::Variant { tag: f.name.clone(), fields: vec![held], family: Some(f.clone()) })));
+            }
+        }
         // (An endless range, its items all of one type, belongs to [T..] where
         // that type does: its unfoldings never end.)
         if let Value::Range(lo, ..) = &*self.force(v)? {
@@ -4013,6 +4192,10 @@ impl Engine {
             Value::Char(_) => "Char",
             Value::Nil | Value::Cons(..) => "List",
             Value::Record(_) => "Record",
+            // (A named subtype's value is of its name: (5 : Count) is a Count.)
+            Value::Variant { family: Some(f), .. } if f.base.is_some() => {
+                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None }))));
+            }
             Value::Variant { family: Some(f), tag, fields } => {
                 // (A type's arguments are its parameters' types, from the
                 // fields that hold them; a constructor's own, each field's.)
@@ -4327,6 +4510,14 @@ impl Engine {
             // A function type's check (the parser makes a typed lambda).
             return self.apply_value(&tf, v);
         }
+        // (A base type's member made from a named value unwraps it:
+        // ((5 : Count) : Int) is 5.)
+        let mut v = v;
+        if let Value::Type(ty) = &*tf {
+            if ty.family.is_none() && ty.arguments.is_empty() && (numbers::numeric_type_name(&ty.name) || matches!(&*ty.name, "String" | "Char" | "Bool")) {
+                v = self.base_value(&v)?;
+            }
+        }
         if let Value::Type(ty) = &*tf {
             if ty.family.is_none() && ty.choices.is_empty() && numbers::numeric_type_name(&ty.name) {
                 return self.cast(&ty.name, &v);
@@ -4364,6 +4555,13 @@ impl Engine {
     fn pattern_member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         if let Some(x) = self.member(t, v)? {
             return Ok(Some(x));
+        }
+        // (A named value matches its base's patterns, as its base value:
+        // (n : Int) takes (5 : Count) as 5.)
+        let x = self.force(v)?;
+        if matches!(&*x, Value::Variant { family: Some(f), .. } if f.base.is_some()) && matches!(&*self.force(t)?, Value::Type(ty) if ty.family.is_none()) {
+            let plain = self.base_value(&x)?;
+            return self.member(t, &plain);
         }
         if !matches!(&*self.force(t)?, Value::Type(ty) if ty.family.is_some()) {
             return Ok(None);
@@ -4406,6 +4604,13 @@ impl Engine {
                     _ => return Ok(false),
                 }
             }
+        }
+        // (A named value equals a plain value of its base by that value:
+        // (5 : Count) == 5; two different names are never equal.)
+        let named = |v: &Value| matches!(v, Value::Variant { family: Some(f), .. } if f.base.is_some());
+        if named(&a) != named(&b) && !(matches!(&*a, Value::Variant { .. }) && matches!(&*b, Value::Variant { .. })) {
+            let (x, y) = (self.base_value(&a)?, self.base_value(&b)?);
+            return self.equal(&x, &y);
         }
         Ok(match (&*a, &*b) {
             (Value::Num(x, _), Value::Num(y, _)) => numbers::equal(x, y),
@@ -4482,7 +4687,7 @@ impl Engine {
     }
 
     fn number(&mut self, v: &V) -> Result<Numeric> {
-        let v = self.force(v)?;
+        let v = self.base_value(v)?;
         match &*v {
             Value::Num(n, _) => Ok(n.clone()),
             _ => err(format!("expected a number, not a {}", show::kind_name(&v))),
@@ -4499,6 +4704,14 @@ impl Engine {
     // (a number broadcast over one), and f * xs (xs * f) applies f to each.
     fn operate(&mut self, op: &str, a: &V, b: &V) -> Result<V> {
         let (l, r) = (self.force(a)?, self.force(b)?);
+        // (A named value with plain values of its base keeps the name:
+        // (5 : Count) + 1 is a Count; two names do not mix.)
+        if let Some(f) = self.named_operands(&l, &r)? {
+            let (x, y) = (self.base_value(&l)?, self.base_value(&r)?);
+            let v = self.operate(op, &x, &y)?;
+            let t = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f), choices: vec![], refine: None, counts: None, description: None })));
+            return self.ascribe(&t, v);
+        }
         if let Some(v) = self.promote(op, &l, &r)? {
             return Ok(v);
         }
@@ -4974,6 +5187,7 @@ impl Engine {
                 // Values compare as sets: a <= b when a's is within b's, a < b
                 // when b's also has more (ordered values by their places).
                 let (l, r) = (self.force(&args[0])?, self.force(&args[1])?);
+                let (l, r) = if self.named_operands(&l, &r)?.is_some() { (self.base_value(&l)?, self.base_value(&r)?) } else { (l, r) };
                 let op = match name { "intrinsics.lt" => "<", "intrinsics.gt" => ">", "intrinsics.le" => "<=", _ => ">=" };
                 if let Some(v) = self.promote(op, &l, &r)? {
                     return Ok(Step::Val(v));
@@ -5003,6 +5217,31 @@ impl Engine {
             }
             "intrinsics.append" => {
                 let x = self.force(&args[0])?;
+                // (A named value joins as its base does, keeping its name with
+                // its own or, for a named String, text: n ++ "c" is a Name.)
+                let named = |v: &V| match &**v {
+                    Value::Variant { family: Some(f), .. } if f.base.is_some() => Some(f.clone()),
+                    _ => None,
+                };
+                // (Beside text or a named value, the right side is read for its name.)
+                let right = if named(&x).is_some() || matches!(&*x, Value::Str(..)) { Some(self.force(&args[1])?) } else { None };
+                if let Some(f) = named(&x).or_else(|| right.as_ref().and_then(named)) {
+                    let y = right.unwrap();
+                    if let (Some(a), Some(b)) = (named(&x), named(&y)) {
+                        if !Rc::ptr_eq(&a, &b) {
+                            return Err(runtime(format!("cannot combine {} and {}", a.name, b.name)).hint(format!("convert one explicitly, as in `(x : {})`", b.name)));
+                        }
+                    }
+                    let text_base = matches!(&*self.force(f.base.as_ref().unwrap())?, Value::Type(t) if &*t.name == "String" && t.family.is_none());
+                    let plain = if named(&x).is_some() { &y } else { &x };
+                    let keeps = named(plain).is_some() || text_base && matches!(&**plain, Value::Str(..));
+                    let (bx, by) = (self.base_value(&x)?, self.base_value(&y)?);
+                    let joined = match self.call_native("intrinsics.append", vec![bx, by])? {
+                        Step::Val(v) => v,
+                        Step::Tail(e, env) => self.eval(&e, &env)?,
+                    };
+                    return Ok(Step::Val(if keeps { Rc::new(Value::Variant { tag: f.name.clone(), fields: vec![joined], family: Some(f) }) } else { joined }));
+                }
                 // (The right side waits: xs ++ rest may be an endless list.)
                 let y = if matches!(&*x, Value::Str(..) | Value::Record(_)) { self.force(&args[1])? } else { args[1].clone() };
                 // (Text joins as text: "ab" ++ ['c'] is "abc", a list of Chars
@@ -5146,6 +5385,9 @@ impl Engine {
             "to" => {
                 let t = self.force(&args[0])?;
                 let value = args[1].clone();
+                if self.is_prelude_type(&t, "JSON")? {
+                    return Ok(Step::Val(string(&self.to_json(&value, 0, "toJson")?)));
+                }
                 match &*t {
                     Value::Type(ty) if &*ty.name == "String" && ty.family.is_none() => string(&show::render(self, &value, true)?),
                     Value::Type(ty) if &*ty.name == "Record" && ty.family.is_none() => {
@@ -5172,6 +5414,10 @@ impl Engine {
             }
             "from" => {
                 let t = self.force(&args[0])?;
+                if self.is_prelude_type(&t, "JSON")? {
+                    let text = self.text_of(&args[1])?;
+                    return Ok(Step::Val(from_json(&text, "fromJson")?));
+                }
                 match &*t {
                     Value::Type(ty) if &*ty.name == "String" && ty.family.is_none() => return self.call_native("parse", vec![args[1].clone()]),
                     _ => {
@@ -5630,7 +5876,14 @@ impl Engine {
             }
             "typeOf" => self.type_of(&a)?,
             "isType" => {
-                let t = args[0].clone();
+                let t = self.force(&args[0])?;
+                // (A named type's values are its own: 5 is no Count.)
+                if let Value::Type(ty) = &*t {
+                    if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
+                        let x = self.force(&args[1])?;
+                        return Ok(Step::Val(boolean(matches!(&*x, Value::Variant { family: Some(g), .. } if Rc::ptr_eq(g, f)))));
+                    }
+                }
                 boolean(self.member(&t, &args[1])?.is_some())
             }
             "head" => match self.cell(&a)? {
@@ -5710,7 +5963,7 @@ impl Engine {
             _ if numbers::NUMBER_NATIVES.iter().any(|(n, _)| *n == name) => {
                 let mut numbers = vec![];
                 for x in &args {
-                    numbers.push(match &*self.force(x)? {
+                    numbers.push(match &*self.base_value(x)? {
                         Value::Num(n, _) => Some(n.clone()),
                         _ => None,
                     });
@@ -5755,6 +6008,11 @@ impl Engine {
                 let map = self.force(&a)?;
                 let Value::Map(pairs) = &*map else { return err(format!("{name} expects a HashMap")) };
                 list_of(pairs.iter().map(|(k, x)| if name == "keys" { k.clone() } else { x.clone() }).collect())
+            }
+            "toJson" | "prettyJson" => string(&self.to_json(&a, if name == "prettyJson" { 2 } else { 0 }, name)?),
+            "fromJson" => {
+                let text = self.text_of(&a)?;
+                from_json(&text, "fromJson")?
             }
             "intrinsics.tag" => {
                 let fields = self.elements(&args[2])?;
@@ -6278,4 +6536,199 @@ fn range_item(lo: &Numeric, step: &Numeric, n: u64) -> Result<Numeric> {
         }
     }
     numbers::arithmetic("+", lo, &numbers::arithmetic("*", &Numeric::Int(BigInt::from_u64(n)), step)?)
+}
+
+// An APN value for JSON text (src/json.ts): objects their [key,value]
+// pairs (a repeated key keeps its last value), arrays lists, integers exact,
+// other numbers Floats, null [].
+fn from_json(text: &str, name: &str) -> Result<V> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut pos = 0;
+    let fail = |m: String, pos: usize| -> Result<V> { err(format!("{name}: {m} at position {pos}")) };
+    fn space(c: &[char], pos: &mut usize) {
+        while *pos < c.len() && " \t\n\r".contains(c[*pos]) {
+            *pos += 1;
+        }
+    }
+    fn starts(c: &[char], pos: usize, lit: &str) -> bool {
+        lit.chars().enumerate().all(|(i, x)| c.get(pos + i) == Some(&x))
+    }
+    fn string(c: &[char], pos: &mut usize) -> Option<String> {
+        if c.get(*pos) != Some(&'"') {
+            return None;
+        }
+        let mut i = *pos + 1;
+        let mut out = String::new();
+        loop {
+            let ch = *c.get(i)?;
+            match ch {
+                '"' => {
+                    *pos = i + 1;
+                    return Some(out);
+                }
+                '\\' => {
+                    let e = *c.get(i + 1)?;
+                    match e {
+                        '"' | '\\' | '/' => out.push(e),
+                        'b' => out.push('\x08'),
+                        'f' => out.push('\x0c'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        'u' => {
+                            let hex: String = c.get(i + 2..i + 6)?.iter().collect();
+                            let mut code = u32::from_str_radix(&hex, 16).ok()?;
+                            i += 4;
+                            // (A surrogate pair is one character.)
+                            if (0xD800..0xDC00).contains(&code) && c.get(i + 2) == Some(&'\\') && c.get(i + 3) == Some(&'u') {
+                                let low: String = c.get(i + 4..i + 8)?.iter().collect();
+                                let low = u32::from_str_radix(&low, 16).ok()?;
+                                if (0xDC00..0xE000).contains(&low) {
+                                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                    i += 6;
+                                }
+                            }
+                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                        }
+                        _ => return None,
+                    }
+                    i += 2;
+                }
+                c if (c as u32) < 0x20 => return None,
+                c => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+    }
+    fn value(c: &[char], pos: &mut usize, fail: &dyn Fn(String, usize) -> Result<V>) -> Result<V> {
+        space(c, pos);
+        let expect = |pos: &mut usize, lit: char| -> Result<()> {
+            if c.get(*pos) == Some(&lit) {
+                *pos += 1;
+                Ok(())
+            } else {
+                fail(format!("expected {}", crate::json::quote(&lit.to_string())), *pos).map(|_| ())
+            }
+        };
+        match c.get(*pos) {
+            Some('{') => {
+                *pos += 1;
+                let mut fields: Vec<(String, V)> = vec![];
+                space(c, pos);
+                if c.get(*pos) == Some(&'}') {
+                    *pos += 1;
+                } else {
+                    loop {
+                        space(c, pos);
+                        if c.get(*pos) != Some(&'"') {
+                            return fail("expected a string key".into(), *pos);
+                        }
+                        let Some(key) = string(c, pos) else { return fail("invalid string".into(), *pos) };
+                        space(c, pos);
+                        expect(pos, ':')?;
+                        let item = value(c, pos, fail)?;
+                        fields.retain(|(k, _)| *k != key);
+                        fields.push((key, item));
+                        space(c, pos);
+                        if c.get(*pos) == Some(&',') {
+                            *pos += 1;
+                            continue;
+                        }
+                        expect(pos, '}')?;
+                        break;
+                    }
+                }
+                Ok(list_of(fields.into_iter().map(|(k, x)| list_of(vec![crate::value::string(&k), x])).collect()))
+            }
+            Some('[') => {
+                *pos += 1;
+                let mut items = vec![];
+                space(c, pos);
+                if c.get(*pos) == Some(&']') {
+                    *pos += 1;
+                    return Ok(list_of(items));
+                }
+                loop {
+                    items.push(value(c, pos, fail)?);
+                    space(c, pos);
+                    if c.get(*pos) == Some(&',') {
+                        *pos += 1;
+                        continue;
+                    }
+                    expect(pos, ']')?;
+                    return Ok(list_of(items));
+                }
+            }
+            Some('"') => match string(c, pos) {
+                Some(s) => Ok(crate::value::string(&s)),
+                None => fail("invalid string".into(), *pos),
+            },
+            _ if starts(c, *pos, "true") => {
+                *pos += 4;
+                Ok(boolean(true))
+            }
+            _ if starts(c, *pos, "false") => {
+                *pos += 5;
+                Ok(boolean(false))
+            }
+            _ if starts(c, *pos, "null") => {
+                *pos += 4;
+                Ok(nil())
+            }
+            _ => {
+                // -?(0|[1-9]d*)(.d+)?([eE][+-]?d+)?
+                let start = *pos;
+                let mut i = start;
+                let digits = |i: &mut usize| {
+                    let s = *i;
+                    while c.get(*i).is_some_and(|d| d.is_ascii_digit()) {
+                        *i += 1;
+                    }
+                    *i > s
+                };
+                if c.get(i) == Some(&'-') {
+                    i += 1;
+                }
+                let int_start = i;
+                if c.get(i) == Some(&'0') {
+                    i += 1;
+                } else if !digits(&mut i) {
+                    let m = if *pos >= c.len() { "unexpected end of input".to_string() } else { format!("unexpected {}", crate::json::quote(&c[*pos].to_string())) };
+                    return fail(m, *pos);
+                }
+                let _ = int_start;
+                let mut float = false;
+                if c.get(i) == Some(&'.') && c.get(i + 1).is_some_and(|d| d.is_ascii_digit()) {
+                    i += 1;
+                    digits(&mut i);
+                    float = true;
+                }
+                if matches!(c.get(i), Some('e' | 'E')) {
+                    let mut j = i + 1;
+                    if matches!(c.get(j), Some('+' | '-')) {
+                        j += 1;
+                    }
+                    if digits(&mut j) {
+                        i = j;
+                        float = true;
+                    }
+                }
+                let text: String = c[start..i].iter().collect();
+                *pos = i;
+                Ok(if float {
+                    num(Numeric::Float(text.parse().unwrap_or(f64::NAN)))
+                } else {
+                    num(Numeric::Int(BigInt::parse_radix(text.trim_start_matches('-'), 10).map(|n| if text.starts_with('-') { n.neg() } else { n }).unwrap()))
+                })
+            }
+        }
+    }
+    let result = value(&chars, &mut pos, &fail)?;
+    space(&chars, &mut pos);
+    if pos < chars.len() {
+        return fail(format!("unexpected {}", crate::json::quote(&chars[pos].to_string())), pos);
+    }
+    Ok(result)
 }

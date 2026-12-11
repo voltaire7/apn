@@ -147,6 +147,9 @@ pub struct Family {
     pub name: Rc<str>,
     pub def: DataDef,
     pub env: Env,
+    // A named subtype's base (Count = Int: Int): its values are the base's,
+    // held under the name.
+    pub base: Option<V>,
 }
 
 pub struct ClauseFn {
