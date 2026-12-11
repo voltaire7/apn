@@ -34,7 +34,7 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.runFile", 1), ("intrinsics.readFileFrom", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1), ("intrinsics.eval", 1),
     ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("intrinsics.runs", 1), ("intrinsics.binding", 1),
     ("intrinsics.bound", 2), ("to", 2), ("from", 2), ("format", 2), ("pairs", 1), ("parse", 1), ("intrinsics.with", 3),
-    ("intrinsics.parse", 1), ("intrinsics.fixity", 1),
+    ("intrinsics.parse", 1), ("intrinsics.fixity", 1), ("step", 2),
 ];
 const MODELED: &[(&str, &str)] = &[
     ("head", "head"), ("tail", "tail"), ("null", "null"), ("drop", "drop"), ("filter", "filter"), ("iterate", "iterate"),
@@ -367,7 +367,10 @@ impl Engine {
                 return Ok(());
             }
             match r {
-                Err(e) if e.kind == Kind::Runtime && self.type_error(e.clone()).is_some_and(|t| !t.message.starts_with("this call fails whenever it runs")) => return Err(e),
+                Err(e) if e.kind == Kind::Runtime && self.type_error(e.clone()).is_some_and(|t| !t.message.starts_with("this call fails whenever it runs")) => {
+                    if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("probe: {} in {}", e, crate::printer::source(&body)); }
+                    return Err(e);
+                }
                 _ => {}
             }
         }
@@ -943,10 +946,26 @@ impl Engine {
                 (None, Some(p)) if previous_arity == Some(arity) => Some(p.clone()),
                 _ => None,
             };
-            // (A clause equivalent to one there, names aside, replaces it.)
+            // (A clause equivalent to one there, names aside, replaces it,
+            // unless its result has another type: then they overload.)
+            let probe = ClauseFn { name: name.clone(), clauses: vec![], arity, env: env.clone(), fallback: None, shape: Default::default() };
             for c in clauses {
                 let key = clause_key(name, c);
-                match all.iter().position(|d| clause_key(name, d) == key) {
+                let same: Vec<usize> = all.iter().enumerate().filter(|(_, d)| clause_key(name, d) == key).map(|(i, _)| i).collect();
+                if same.is_empty() {
+                    all.push(c.clone());
+                    continue;
+                }
+                let head = self.clause_head(&probe, c);
+                let mut at = None;
+                for i in same {
+                    let other = self.clause_head(&probe, &all[i]);
+                    if head.is_none() || other.is_none() || other == head {
+                        at = Some(i);
+                        break;
+                    }
+                }
+                match at {
                     Some(i) => all[i] = c.clone(),
                     None => all.push(c.clone()),
                 }
@@ -1890,6 +1909,61 @@ impl Engine {
     }
 
     // The first clause that takes these arguments, its body to run.
+    // A clause's result type's head (Int, Option), described from its
+    // source without running it.
+    pub fn clause_head(&mut self, cf: &ClauseFn, c: &Clause) -> Option<Rc<str>> {
+        let one = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: cf.name.clone(), clauses: vec![c.clone()], arity: c.params.len(), env: cf.env.clone(), fallback: None, shape: Default::default() }), vec![]));
+        crate::describe::result_head(self, &one, c.params.len())
+    }
+    // For each clause, its overloads: the clauses with its patterns whose
+    // results have other types, itself among them.
+    fn result_overloads(&mut self, cf: &ClauseFn) -> Vec<Vec<usize>> {
+        let mut out = vec![vec![]; cf.clauses.len()];
+        if cf.clauses.len() < 2 {
+            return out;
+        }
+        let keys: Vec<String> = cf.clauses.iter().map(|c| clause_key(&cf.name, c)).collect();
+        for (n, k) in keys.iter().enumerate() {
+            let group: Vec<usize> = keys.iter().enumerate().filter(|(_, j)| *j == k).map(|(i, _)| i).collect();
+            if group.len() < 2 {
+                continue;
+            }
+            let mut heads = vec![];
+            for &i in &group {
+                let h = self.clause_head(cf, &cf.clauses[i]);
+                if !heads.contains(&h) {
+                    heads.push(h);
+                }
+            }
+            if heads.len() > 1 {
+                out[n] = group;
+            }
+        }
+        out
+    }
+    // An undecided call made in the type a context names: the overload
+    // whose result has that head.
+    pub fn chosen_overload(&mut self, cf: &Rc<ClauseFn>, args: &[V], choices: &[usize], head: &str) -> Result<V> {
+        for &i in choices {
+            let c = cf.clauses[i].clone();
+            if self.clause_head(cf, &c).as_deref() != Some(head) {
+                continue;
+            }
+            let mut binds = vec![];
+            for (p, a) in c.params.iter().zip(args) {
+                if !self.matches(p, a, &cf.env, &mut binds)? {
+                    return err(format!("no clause of '{}' matches the given arguments", cf.name));
+                }
+            }
+            let child = parameters(&cf.env);
+            for (n, v) in binds {
+                child.set(&n, v);
+            }
+            let v = self.eval(&c.body, &child)?;
+            return self.force(&v);
+        }
+        err(format!("no overload of '{}' makes a {}", cf.name, head))
+    }
     fn try_clauses(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Step>> {
         if let Some(c) = &mut self.checking {
             c.called.insert(Rc::as_ptr(cf) as usize);
@@ -1908,7 +1982,8 @@ impl Engine {
                 scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
                 scored.into_iter().map(|(_, _, n)| n).collect()
             });
-            let _ = cf.shape.set(Shape { self_named, fixed_order, places });
+            let overloads = self.result_overloads(cf);
+            let _ = cf.shape.set(Shape { self_named, fixed_order, places, overloads });
         }
         let shape = cf.shape.get().unwrap();
         let order = match &shape.fixed_order {
@@ -1953,6 +2028,11 @@ impl Engine {
                     continue;
                 }
             }
+            // (Overloads differing only in result type: the context of the
+            // result chooses, Int (read "3").)
+            if !shape.overloads[n].is_empty() {
+                return Ok(Some(Step::Val(Rc::new(Value::Pending(Rc::new(Pending::Call(cf.clone(), args.to_vec(), shape.overloads[n].clone())))))));
+            }
             return Ok(Some(Step::Tail(c.body.clone(), child)));
         }
         Ok(None)
@@ -1963,6 +2043,96 @@ impl Engine {
     // A list whose items bind: each item runs as written after the bindings
     // before it, a binding's item is the field it binds ([x = 1, x + 1] is
     // [["x", 1], 2]), and x <- m is m, which binds x only when do runs it.
+    // step n code: n levels into code's (last) item, as code: a name goes
+    // to what it is defined as, a block to its last statement, a value not
+    // computed yet to its code, and anything else computable evaluates one
+    // level (step 1 [1 + 2] is [3]); an action stays as written.
+    fn step_into(&mut self, count: &V, code: &V) -> Result<V> {
+        let n = match &*self.force(count)? {
+            Value::Num(Numeric::Int(k), _) if !k.is_negative() => k.to_i64().unwrap_or(i64::MAX),
+            _ => return err("step needs a non-negative int count"),
+        };
+        let code = self.force(code)?;
+        let item = if self.is_list(&code)? { self.elements(&code)?.pop() } else { None };
+        let Some((mut expr, mut env)) = item.and_then(|i| self.written(&i)) else {
+            return Err(runtime("step takes code: a list's items as written").hint("quote what to step into: step 1 [inner]"));
+        };
+        let mut found: Option<V> = None;
+        let mut level = 0;
+        while level < n {
+            // (Free descents: a name to its value, a block to its last statement.)
+            loop {
+                match &*expr.clone() {
+                    Expr::Var(name) if found.is_none() => {
+                        found = Some(env.get(name).unwrap_or_else(nil));
+                        break;
+                    }
+                    Expr::Block { stmts, .. } => match stmts.last() {
+                        Some(last) if !matches!(&**last, Expr::StmDef { .. } | Expr::PatDef { .. }) => expr = last.clone(),
+                        _ => break,
+                    },
+                    _ => break,
+                }
+            }
+            // (A value not computed yet is its code.)
+            if let Some(v) = found.take() {
+                match &*v {
+                    Value::Thunk(_, Some(w)) => {
+                        expr = w.expr.clone();
+                        env = w.env.clone();
+                        level += 1;
+                        continue;
+                    }
+                    _ => {
+                        found = Some(v);
+                        break;
+                    }
+                }
+            }
+            if matches!(&*expr, Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Char(_)) {
+                break;
+            }
+            let v = self.eval(&expr, &env)?;
+            let v = self.force(&v)?;
+            if matches!(&*v, Value::Io(_) | Value::Pending(_)) {
+                break;
+            }
+            expr = self.value_expr(&v)?;
+            level += 1;
+        }
+        let expr = match found {
+            Some(v) => self.value_expr(&v)?,
+            None => expr,
+        };
+        self.code_list(&[expr], &env)
+    }
+    // A value as the literal that writes it, for step's levels: lists and
+    // records item by item.
+    fn value_expr(&mut self, v: &V) -> Result<E> {
+        let v = self.force(v)?;
+        if self.is_list(&v)? && !matches!(&*v, Value::Str(..)) {
+            let mut items = vec![];
+            for x in self.elements(&v)? {
+                items.push(self.value_expr(&x)?);
+            }
+            return Ok(rc(Expr::List { v: items, types: false }));
+        }
+        Ok(match &*v {
+            Value::Num(Numeric::Int(k), None) => rc(Expr::Int(k.clone())),
+            Value::Num(x, _) => rc(Expr::Numeric(x.clone())),
+            Value::Bool(b) => rc(Expr::Bool(*b)),
+            Value::Str(..) => rc(Expr::Str(self.text_of(&v)?.as_str().into())),
+            Value::Char(c) => rc(Expr::Char(*c)),
+            Value::Record(fields) => {
+                let mut out = vec![];
+                for (k, x) in fields.clone() {
+                    out.push((k.clone(), self.value_expr(&x)?));
+                }
+                rc(Expr::Record { v: out, items: None, declared: None })
+            }
+            other => var(&format!("<{}>", show::kind_name(other))),
+        })
+    }
     fn code_list(&mut self, items: &[E], env: &Env) -> Result<V> {
         let mut values = vec![];
         let mut here = env.clone();
@@ -2974,6 +3144,9 @@ impl Engine {
     // An undecided value made in the monad its expression is inferred to be
     // in, where that is one with instances (or IO or a list); else as it is.
     fn decided(&mut self, v: V, e: &E, env: &Env) -> Result<V> {
+        if matches!(&*v, Value::Pending(p) if matches!(&**p, Pending::Call(..))) {
+            return Ok(v);
+        }
         let Some(head) = crate::describe::expr_head(self, e, env) else { return Ok(v) };
         let known = matches!(&*head, "IO" | "List") || {
             let fns: Vec<V> = ["return", "throw"].iter().flat_map(|m| self.instances.get(m).cloned().unwrap_or_default()).collect();
@@ -5318,6 +5491,10 @@ impl Engine {
             }
             Pending::Return(x) => ("return", x.clone()),
             Pending::Throw(x) => ("throw", x.clone()),
+            Pending::Call(cf, args, choices) => {
+                let (cf, args, choices) = (cf.clone(), args.clone(), choices.clone());
+                return self.chosen_overload(&cf, &args, &choices, target);
+            }
         };
         match (target, method) {
             ("IO", "return") => Ok(io_value(move |_| Ok(IoStep::Done(x.clone())))),
@@ -6158,6 +6335,9 @@ impl Engine {
     // v as a member of type t (converted losslessly), or None.
     pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
+        if let Some(x) = self.decided_call(&t, v)? {
+            return self.member(&t, &x);
+        }
         // (Mutable's members are cells, kept as the cells they are.)
         if matches!(&*t, Value::Type(u) if &*u.name == "Mutable" && u.family.is_none()) {
             let r = self.reference(v)?;
@@ -6605,6 +6785,19 @@ impl Engine {
                 if let Some(t) = self.yields(&v, 0)? {
                     return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "IO".into(), arguments: vec![t], family: None, choices: vec![], refine: None, counts: None, description: None, read: false }))));
                 }
+            }
+            // (An undecided call is any of its overloads' types.)
+            Value::Pending(p) if matches!(&**p, Pending::Call(..)) => {
+                let Pending::Call(cf, _, choices) = &**p else { unreachable!() };
+                let (cf, choices) = (cf.clone(), choices.clone());
+                let mut heads: Vec<String> = vec![];
+                for i in choices {
+                    let h = self.clause_head(&cf, &cf.clauses[i]).map(|h| h.to_string()).unwrap_or_else(|| "a".into());
+                    if !heads.contains(&h) {
+                        heads.push(h);
+                    }
+                }
+                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "Undecided".into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: Some(heads.join(" | ").into()), read: true }))));
             }
             Value::Pending(p) => {
                 if let Pending::Return(x) = &**p {
@@ -7058,8 +7251,23 @@ impl Engine {
         Ok(typed_num(r, if own { None } else { Some(name.into()) }))
     }
 
+    // An undecided call given a type: the overload making it.
+    fn decided_call(&mut self, t: &V, v: &V) -> Result<Option<V>> {
+        let Value::Pending(p) = &*self.reference(v)? else { return Ok(None) };
+        let Pending::Call(cf, args, choices) = &**p else { return Ok(None) };
+        let head: Rc<str> = match &*self.force(t)? {
+            Value::Type(ty) => ty.family.as_ref().map(|f| f.name.clone()).unwrap_or_else(|| ty.name.clone()),
+            Value::Nil | Value::Cons(..) => "List".into(),
+            _ => return Ok(None),
+        };
+        let (cf, args, choices) = (cf.clone(), args.clone(), choices.clone());
+        self.chosen_overload(&cf, &args, &choices, &head).map(Some)
+    }
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
         let tf = self.force(t)?;
+        if let Some(x) = self.decided_call(&tf, &v)? {
+            return self.ascribe(&tf, x);
+        }
         // (A type as written: what it makes, the value remembering it; a
         // Type given one is the type it makes.)
         if let Some((_, _, made)) = self.written_type(&tf) {
@@ -8183,7 +8391,7 @@ impl Engine {
                 // (A function's argument is any a: its body is typed for all.)
                 Pending::Return(x) if matches!(&**x, Value::Thunk(_, Some(w)) if w.call) => Some(type_named("a")),
                 Pending::Return(x) => Some(self.type_of(&x.clone())?),
-                Pending::Throw(_) => None,
+                Pending::Throw(_) | Pending::Call(..) => None,
                 Pending::Bind(m, f) => {
                     let (m, f) = (self.force(m)?, self.force(f)?);
                     let ignores = matches!(&*f, Value::Clauses(cf, a) if a.is_empty() && cf.clauses.len() == 1 && matches!(cf.clauses[0].params.as_slice(), [Pattern::Wildcard]));
@@ -8790,6 +8998,7 @@ impl Engine {
                 list_of(terms)
             }
             "intrinsics.written" => string(&self.written_text(&a)?),
+            "step" => return Ok(Step::Val(self.step_into(&args[0], &args[1])?)),
             "intrinsics.yields" => a.clone(),
             "intrinsics.runs" => boolean(matches!(self.written(&a).as_ref().map(|(e, _)| &**e), Some(Expr::PatDef { eager: true, .. }))),
             "intrinsics.binding" => boolean(self.written(&a).is_some_and(|(e, _)| item_binds(&e))),
@@ -10343,8 +10552,12 @@ const TAKEN_APART: [&str; 5] = ["intrinsics.successor", "intrinsics.lambda", "in
 fn ambiguous(p: &Pending) -> crate::error::Error {
     match p {
         Pending::Bind(..) => runtime("ambiguous: nothing decides which monad this is").hint("name it, as in `Option Int { ... }` or `IO [] { ... }`"),
-        Pending::Return(_) | Pending::Throw(_) => {
-            let name = if matches!(p, Pending::Return(_)) { "return" } else { "throw" };
+        Pending::Return(_) | Pending::Throw(_) | Pending::Call(..) => {
+            let name: &str = match p {
+                Pending::Return(_) => "return",
+                Pending::Call(cf, ..) => &cf.name,
+                _ => "throw",
+            };
             runtime(format!("ambiguous: nothing decides which {name}")).hint(format!("name the type it should have, as in `Int ({name} ...)`"))
         }
     }

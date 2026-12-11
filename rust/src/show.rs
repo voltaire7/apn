@@ -367,6 +367,16 @@ fn undecided_text(e: &mut Engine, v: &V, nested: bool) -> Result<String> {
             let r = right(e, &f)?;
             Ok(format!("{} >>= {}", left, r))
         }
+        // (Each overload it could become, one per line, as source writes it.)
+        crate::value::Pending::Call(cf, args, choices) => {
+            let mut lines = vec![];
+            for &i in choices {
+                let Some(head) = e.clause_head(cf, &cf.clauses[i]) else { continue };
+                let made = e.chosen_overload(cf, args, choices, &head)?;
+                lines.push(render(e, &made, false)?);
+            }
+            Ok(lines.join("\n"))
+        }
         crate::value::Pending::Return(x) | crate::value::Pending::Throw(x) => {
             let (op, throw) = match &**p {
                 crate::value::Pending::Return(_) => ("return", false),

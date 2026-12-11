@@ -171,6 +171,9 @@ pub struct Shape {
     pub fixed_order: Option<Vec<usize>>,
     // Each clause's place among them, most specific first (see clause_places).
     pub places: Vec<usize>,
+    // Each clause's overloads differing only in result type, itself among
+    // them (none for a clause without).
+    pub overloads: Vec<Vec<usize>>,
 }
 
 #[derive(Clone)]
@@ -194,6 +197,10 @@ pub enum Pending {
     Return(V),
     Throw(V),
     Bind(V, V),
+    // A call whose clause has overloads differing only in result type: the
+    // function, its arguments, and the clauses (by place) the context
+    // chooses among.
+    Call(Rc<ClauseFn>, Vec<V>, Vec<usize>),
 }
 
 pub enum Thunk {
