@@ -314,6 +314,7 @@ impl Engine {
             || m.starts_with("cannot append ")
             || m.starts_with("cannot compare ")
             || m.starts_with("elementwise '")
+            || m == UNRESOLVED
             || m.starts_with("cannot use ") && m.ends_with(" is required");
         if let Some(rest) = m.strip_prefix("Vect length mismatch: ") {
             e.message = format!("length mismatch: {rest}");
@@ -2893,8 +2894,13 @@ impl Engine {
                 Expr::Ternary { cond, then, els } => {
                     let truthy = self.lookup("truthy", &env)?;
                     let c = self.argument(cond, &env)?;
-                    let t = self.apply_value(&truthy, c)?;
-                    let t = self.force(&t)?;
+                    let t = self.apply_value(&truthy, c).and_then(|t| self.force(&t));
+                    // (A static run that cannot decide a condition cannot
+                    // establish the types that follow from it.)
+                    let t = match t {
+                        Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && !e.message.starts_with("not known before the run") => return err(UNRESOLVED),
+                        other => other?,
+                    };
                     match &*t {
                         Value::Bool(true) => Step::Tail(then.clone(), env.clone()),
                         Value::Bool(false) => Step::Tail(els.clone(), env.clone()),
@@ -9687,3 +9693,5 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
         _ => crate::ast::children(x).iter().find_map(|c| unbound_expr(c, bound, env, e)),
     }
 }
+// What a static run reports where a condition it needed could not be decided.
+const UNRESOLVED: &str = "cannot establish static types: 1 unresolved dynamic boundaries; mark runtime code with Dynamic";
