@@ -197,6 +197,8 @@ pub enum Pending {
 pub enum Thunk {
     Pending(E, Env),
     Deferred(Box<dyn FnOnce(&mut crate::engine::Engine) -> Result<V>>),
+    // A cons's tail, checked to be a list when it is read.
+    Tail(V),
     Busy,
     Done(V),
 }

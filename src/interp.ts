@@ -1216,7 +1216,7 @@ export class Interpreter {
         this.adoptPublished();
         const binds = new Map<string, Value>();
         if (!this.matchPattern(b.pattern, v, binds)) {
-            throw new Error("Runtime: binding pattern did not match its value");
+            throw new APNError("runtime", "binding pattern did not match its value");
         }
         this.bindNames(binds);
         return v;
@@ -1900,7 +1900,7 @@ export class Interpreter {
                         break;
                     }
                     case "stmDef":
-                        throw new Error("Runtime: internal error — statement definition used as an expression");
+                        throw new APNError("runtime", "internal error — statement definition used as an expression");
                     case "patDef":
                         r = this.evalPatBinding(e);
                         break;
@@ -2490,7 +2490,7 @@ export class Interpreter {
         if (a.kind === "float" && b.kind === "float") return a.v - b.v;
         if (a.kind === "string" && b.kind === "string") return a.v < b.v ? -1 : a.v > b.v ? 1 : 0;
         if (a.kind === "char" && b.kind === "char") return a.v < b.v ? -1 : a.v > b.v ? 1 : 0;
-        throw new Error("Runtime: cannot compare these values");
+        throw new APNError("runtime", "cannot compare these values");
     }
 
     apply(f: Value, arg: Value, probe?: boolean): Value;
@@ -2900,11 +2900,11 @@ export class Interpreter {
                     let i = carg.v;
                     if (i < 0n) i += BigInt(f.v.length);
                     if (i < 0 || i >= f.v.length) {
-                        throw new Error(`Runtime: index ${carg.v} out of range (len ${f.v.length})`);
+                        throw new APNError("runtime", `index ${carg.v} out of range (len ${f.v.length})`);
                     }
                     return mkList([mkStr(f.v[Number(i)][0]), f.v[Number(i)][1]]);
                 }
-                throw new Error("Runtime: applying an object needs a field-name string, a list, a record, or an int index");
+                throw new APNError("runtime", "applying an object needs a field-name string, a list, a record, or an int index");
             }
             default: {
                 // (A value with no other meaning applied, data, takes only handlers.)
@@ -6054,7 +6054,7 @@ export class Interpreter {
                 return mkStr(this.renderString(a));
             case "parse": {
                 const text = this.textOf(a);
-                if (text === undefined) throw new Error("Runtime: parse expects a string");
+                if (text === undefined) throw new APNError("runtime", "parse expects a string");
                 const parsed = parseLiteral(text);
                 if (parsed === null) throw new APNError("runtime", `from String: '${text.trim()}' is not a Bool or number literal`);
                 return typeof parsed === "boolean" ? mkBool(parsed) : parsed;
@@ -6103,7 +6103,7 @@ export class Interpreter {
                 return this.callNative("intrinsics.add", [k.v, mkInt(1n)]);
             }
             case "intToString":
-                if (a.kind !== "int") throw new Error("Runtime: intToString expects int");
+                if (a.kind !== "int") throw new APNError("runtime", "intToString expects int");
                 return mkStr(String(a.v));
             case "pairs":
                 if (a.kind === "hashmap") return mkList([...a.entries.values()].map(([key, value]) => mkList([key, value])));
@@ -6113,7 +6113,7 @@ export class Interpreter {
                 return mkList(a.v.map(([k, v]) => mkList([mkStr(k), v])));
             case "format": {
                 const fmt = this.stringValue(this.dataValue(args[0]));
-                if (fmt.kind !== "string") throw new Error("Runtime: format expects a string");
+                if (fmt.kind !== "string") throw new APNError("runtime", "format expects a string");
                 if (!this.isList(args[1])) throw new APNError("runtime", "format expects a list of arguments");
                 let expected = 0;
                 for (let i = 0; i < fmt.v.length; i++) {
@@ -6140,7 +6140,7 @@ export class Interpreter {
             }
             case "exit":
                 // Can be put anywhere in the program: terminates the process instantly.
-                if (a.kind !== "int") throw new Error("Runtime: exit expects an int status code");
+                if (a.kind !== "int") throw new APNError("runtime", "exit expects an int status code");
                 // Deno takes a signed 32-bit host exit code; never silently round.
                 if (a.v < -2147483648n || a.v > 2147483647n) {
                     throw new APNError("runtime", "exit status must fit a signed 32-bit integer");
@@ -6252,7 +6252,7 @@ export class Interpreter {
     // The fields a list or record gives a record: by name, or all of them in order.
     private givenFields(f: Extract<Value, { kind: "record" }>, carg: Value): Array<[string, Value]> {
         if (carg.kind === "list" && carg.v.length !== 0 && carg.v.length !== f.v.length) {
-            throw new Error(`Runtime: field count (${f.v.length}) does not match list size (${carg.v.length})`);
+            throw new APNError("runtime", `field count (${f.v.length}) does not match list size (${carg.v.length})`);
         }
         return carg.kind === "record" ? carg.v : (carg as Extract<Value, { kind: "list" }>).v.map((value, i) => [f.v[i][0], value]);
     }

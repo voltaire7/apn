@@ -428,14 +428,15 @@ impl Engine {
         // clause a binding of its own: Some x = Some 1. A bare name, as any
         // name, is defined: Some = f.)
         if upper(name) && arity > 0 {
-            let tag = match env.get(name).map(|b| self.force(&b)).transpose()?.as_deref() {
-                Some(Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _)) => Some(tag.clone()),
-                _ => None,
+            let takes_apart = match env.get(name).map(|b| self.force(&b)).transpose()?.as_deref() {
+                Some(Value::Native(Native { kind: NativeKind::Constructor { .. }, .. }, a)) => a.is_empty(),
+                Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, a)) => a.is_empty() && TAKEN_APART.contains(&&**n),
+                _ => false,
             };
-            if let Some(tag) = tag {
+            if takes_apart {
                 let mut last = unit();
                 for c in clauses {
-                    let pattern = Pattern::Constr { tag: tag.clone(), args: c.params.clone(), typed: false, head: false };
+                    let pattern = Pattern::Constr { tag: name.clone(), args: c.params.clone(), typed: false, head: false };
                     last = self.pattern_binding(&pattern, &c.body, false, env, None)?;
                 }
                 return Ok(last);
@@ -2136,6 +2137,13 @@ impl Engine {
                         return Err(error);
                     }
                 },
+                Thunk::Tail(t) => match self.listy_tail(&t) {
+                    Ok(x) => x,
+                    Err(error) => {
+                        *cell.borrow_mut() = Thunk::Tail(t);
+                        return Err(error);
+                    }
+                },
                 Thunk::Deferred(f) => match { self.depth += 1; let r = f(self).and_then(|x| self.reference(&x)); self.depth -= 1; r } {
                     Ok(x) => x,
                     Err(error) => {
@@ -2368,6 +2376,18 @@ impl Engine {
                         if last && !binds(s) {
                             let v = self.eval(s, &child)?;
                             result = Some(self.force(&v)?);
+                            break;
+                        }
+                        // (A definition last gives what it binds, as code's
+                        // item does: { x = 1 } is ["x", 1].)
+                        if last && matches!(&**s, Expr::StmDef { .. } | Expr::PatDef { eager: false, .. }) {
+                            let mut after = scope(Some(&child), false);
+                            self.run_statement(s, &mut after)?;
+                            let names: Vec<(Rc<str>, V)> = self.bound_since(&after, &child).into_iter().filter(|(n, _)| &**n != "_").collect();
+                            result = Some(match names.as_slice() {
+                                [(n, v)] => list_of(vec![string(n), v.clone()]),
+                                _ => list_of(names.iter().map(|(n, v)| list_of(vec![string(n), v.clone()])).collect()),
+                            });
                             break;
                         }
                         self.run_statement(s, &mut child)?;
@@ -3016,7 +3036,7 @@ impl Engine {
                     k += 1;
                     cur = t;
                 }
-                err(format!("index {} is out of range", n_text(n)))
+                err(format!("index {} out of range", n_text(n)))
             }
             _ => err(format!("cannot call a non-function ({})", show::kind_name(v))),
         }
@@ -3323,6 +3343,15 @@ impl Engine {
             Value::Map(pairs) => pairs.split_first().map(|((k, x), rest)| (list_of(vec![k.clone(), x.clone()]), Rc::new(Value::Map(rest.to_vec())))),
             _ => return err(format!("expected a list, got {}", show::kind_name(&v))),
         })
+    }
+    // A cons's tail: a list (a String, a record, a HashMap, a named one), or
+    // a type of lists.
+    fn listy_tail(&mut self, tail: &V) -> Result<V> {
+        let v = self.force(tail)?;
+        if matches!(&*v, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) | Value::Record(_) | Value::Map(_) | Value::Type(_)) || self.is_list(&v)? {
+            return Ok(v);
+        }
+        err(format!("cons tail expected a list, got {}", show::kind_name(&v)))
     }
     pub fn is_list(&mut self, v: &V) -> Result<bool> {
         let v = self.base_value(v)?;
@@ -3676,7 +3705,10 @@ impl Engine {
                     // Union fs, several clauses' one-clause functions.)
                     // (A natural number is Succ k, read as (n : UInt) converts:
                     // k one less, a UInt.)
-                    Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, applied)) if applied.is_empty() && &**n == "intrinsics.successor" && args.len() == 1 => {
+                    Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, applied)) if applied.is_empty() && &**n == "intrinsics.successor" => {
+                        if args.len() != 1 {
+                            return err(format!("{} takes 1 field, not {}", tag, args.len()));
+                        }
                         let x = self.base_value(v)?;
                         let natural = match &*x {
                             Value::Num(n, _) => numbers::cast_numeric("UInt", n, false).ok(),
@@ -3689,6 +3721,42 @@ impl Engine {
                             }
                             _ => Ok(false),
                         }
+                    }
+                    // (The list's own constructor, by another name: Link x
+                    // rest after Link = Cons.)
+                    Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, applied)) if applied.is_empty() && &**n == "intrinsics.cons" && args.len() == 2 => {
+                        let cons = Pattern::Cons { head: Box::new(args[0].clone()), tail: Box::new(args[1].clone()), op: None };
+                        self.matches(&cons, v, env, binds)
+                    }
+                    // (A union of types is Union of its members; a refinement
+                    // Refine of its type and its condition.)
+                    Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, applied)) if applied.is_empty() && matches!(&**n, "intrinsics.union" | "intrinsics.refine") && matches!(&*self.force(v)?, Value::Type(_)) => {
+                        let mut x = self.force(v)?;
+                        // (A named one is what it names: Positive = (n : Int) | n > 0.)
+                        if let Value::Type(t) = &*x {
+                            if let Some(base) = t.family.as_ref().and_then(|f| f.base.clone()) {
+                                let b = self.force(&base)?;
+                                if matches!(&*b, Value::Type(_)) {
+                                    x = b;
+                                }
+                            }
+                        }
+                        let Value::Type(t) = &*x else { unreachable!() };
+                        let intersection = matches!(t.refine.as_deref(), Some(Value::Native(Native { kind: NativeKind::Named(c), .. }, _)) if &**c == "$intersection");
+                        let fields = match (&**n, &t.refine) {
+                            ("intrinsics.union", None) if t.choices.len() > 1 => vec![list_of(t.choices.clone())],
+                            ("intrinsics.refine", Some(cond)) if t.choices.len() == 1 && !intersection => vec![t.choices[0].clone(), cond.clone()],
+                            _ => return Ok(false),
+                        };
+                        if fields.len() != args.len() {
+                            return Ok(false);
+                        }
+                        for (q, f) in args.iter().zip(&fields) {
+                            if !self.matches(q, f, env, binds)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
                     }
                     Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, applied)) if applied.is_empty() && (&**n == "intrinsics.lambda" || &**n == "intrinsics.union") => {
                         let x = self.force(v)?;
@@ -3707,6 +3775,13 @@ impl Engine {
                         }
                         Ok(true)
                     }
+                    // (A type's pattern around a value is written (x : Int);
+                    // (Int x), the type first, is no pattern: a type takes
+                    // only its parameters, a list or record of types none.)
+                    Some(b) if !args.is_empty() && (matches!(b, Value::Type(t) if type_arity(t) < args.len()) || matches!(b, Value::Cons(..) | Value::Record(_)) && self.is_type_value(bound.as_ref().unwrap())?) => {
+                        let shown = Pattern::Constr { tag: tag.clone(), args: args.clone(), typed: true, head: false };
+                        Err(runtime("a typed pattern writes its type after the value").hint(format!("write {}", crate::printer::pattern_source(&shown))))
+                    }
                     _ => {
                         // (A name bound to a constructor is that constructor:
                         // after NewBox = Box, NewBox x takes a Box apart.)
@@ -3717,6 +3792,10 @@ impl Engine {
                         };
                         let x = self.force(v)?;
                         match &*x {
+                            Value::Variant { tag: t, fields, .. } if t == tag && fields.len() != args.len() => {
+                                let n = fields.len();
+                                err(format!("{} takes {} field{}, not {}", tag, n, if n == 1 { "" } else { "s" }, args.len()))
+                            }
                             Value::Variant { tag: t, fields, .. } if t == tag && fields.len() == args.len() => {
                                 let fields = fields.clone();
                                 for (q, f) in args.iter().zip(&fields) {
@@ -3809,6 +3888,7 @@ impl Engine {
             let next = match &*tail {
                 Value::Thunk(cell, _) => match &*cell.borrow() {
                     Thunk::Done(x) => Some(x.clone()),
+                    Thunk::Tail(x) => Some(x.clone()),
                     Thunk::Pending(e, env) => match &**e {
                         Expr::Var(n) => env.get(n),
                         _ => None,
@@ -5636,9 +5716,10 @@ impl Engine {
         Ok(match &*v {
             Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) => Some("sequence"),
             Value::Record(_) | Value::Map(_) => Some("graph"),
+            // (A function is its clauses, a type only where one is expected.)
+            Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) => Some("function"),
             _ if self.is_type_value(&v)? => Some("type"),
             Value::Num(..) | Value::Char(_) | Value::Bool(_) => Some("ordered"),
-            Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) => Some("function"),
             _ => None,
         })
     }
@@ -5823,6 +5904,10 @@ impl Engine {
             let (Some((mut x, env)), Some((y, _))) = (self.function_clauses(a)?, self.function_clauses(b)?) else {
                 return err("'|' joins functions given no arguments yet");
             };
+            let (m, n) = (x[0].params.len(), y[0].params.len());
+            if m != n {
+                return err(format!("'|' joins functions taking as many arguments: {m} and {n}"));
+            }
             let texts: Vec<String> = x.iter().map(Engine::clause_text).collect();
             x.extend(y.into_iter().filter(|c| !texts.contains(&Engine::clause_text(c))));
             return Ok(self.function_of(x, env));
@@ -5980,7 +6065,11 @@ impl Engine {
                         w.item.set(true);
                     }
                 }
-                cons(args[0].clone(), args[1].clone())
+                // (A tail that is no list is an error where it is read: head
+                // (1 :: missing) is productive.)
+                let tail = args[1].clone();
+                let checked = if ready(&tail, 0) { self.listy_tail(&tail)? } else { Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tail(tail)), None)) };
+                cons(args[0].clone(), checked)
             }
             "intrinsics.append" => {
                 let x = self.force(&args[0])?;
@@ -6735,12 +6824,18 @@ impl Engine {
             }
             "take" => {
                 let n = self.number(&args[0])?;
-                let Numeric::Int(n) = n else { return err("take expects an exact integer") };
+                let Numeric::Int(n) = n.clone() else { return err("take expects a non-negative int count") };
+                if n.is_negative() {
+                    return err("take expects a non-negative int count");
+                }
                 take(n.to_i64().unwrap_or(i64::MAX), args[1].clone())
             }
             "drop" => {
                 let n = self.number(&args[0])?;
-                let Numeric::Int(n) = n else { return err("drop expects an exact integer") };
+                let Numeric::Int(n) = n.clone() else { return err("drop expects a non-negative int count") };
+                if n.is_negative() {
+                    return err("drop expects a non-negative int count");
+                }
                 let mut cur = args[1].clone();
                 for _ in 0..n.to_i64().unwrap_or(0) {
                     match self.cell(&cur)? {
@@ -7092,7 +7187,7 @@ impl Drop for Engine {
                 Value::Thunk(cell, _) => {
                     if let Ok(state) = cell.try_borrow() {
                         match &*state {
-                            Thunk::Done(x) => values.push(x.clone()),
+                            Thunk::Done(x) | Thunk::Tail(x) => values.push(x.clone()),
                             Thunk::Pending(_, env) => scopes.push(env.clone()),
                             _ => {}
                         }
@@ -7286,6 +7381,7 @@ fn ready(x: &V, depth: usize) -> bool {
     match &**x {
         Value::Thunk(cell, _) => match &*cell.borrow() {
             Thunk::Done(_) => true,
+            Thunk::Tail(t) if depth < 64 => ready(t, depth + 1),
             Thunk::Pending(e, env) if depth < 64 => match &**e {
                 Expr::Var(n) => env.get(n).is_some_and(|y| ready(&y, depth + 1)),
                 _ => false,
@@ -7675,3 +7771,8 @@ enum Alternative {
     Constructor,
     Type,
 }
+
+// The natives a pattern takes apart, as it does a declared constructor's
+// value: a natural (Succ k), a function or type (Lambda, Union, Refine), a
+// list (::).
+const TAKEN_APART: [&str; 5] = ["intrinsics.successor", "intrinsics.lambda", "intrinsics.union", "intrinsics.refine", "intrinsics.cons"];

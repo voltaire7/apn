@@ -28,7 +28,7 @@
 {"test":"floats keep fractional arithmetic","checked":false,"steps":[{"source":"[7.0 / 2.0, 0.5 + 0.25]","stdout":"","value":"[3.5,0.75]"}]}
 {"test":"huge positive indexes fail without rounding","checked":false,"steps":[{"source":"[1,2] 9007199254740993","stdout":"","error":"runtime: index 9007199254740993 out of range"}]}
 {"test":"huge negative indexes fail without rounding","checked":false,"steps":[{"source":"[1,2] -9007199254740993","stdout":"","error":"runtime: index -9007199254740993 out of range"}]}
-{"test":"huge record indexes fail without rounding","checked":false,"steps":[{"source":"[a = 1] 9007199254740993","stdout":"","error":"host: Runtime: index 9007199254740993 out of range (len 1)"}]}
+{"test":"huge record indexes fail without rounding","checked":false,"steps":[{"source":"[a = 1] 9007199254740993","stdout":"","error":"runtime: index 9007199254740993 out of range (len 1)"}]}
 {"test":"integer division by zero has an APN error","checked":false,"steps":[{"source":"1 / 0","stdout":"","error":"runtime: division by zero"}]}
 {"test":"integer remainder by zero has an APN error","checked":false,"steps":[{"source":"1 % 0","stdout":"","error":"runtime: remainder by zero"}]}
 {"test":"huge exit codes are rejected before host conversion","checked":false,"steps":[{"source":"exit 9007199254740993","stdout":"","error":"runtime: exit status must fit a signed 32-bit integer"}]}
