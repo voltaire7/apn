@@ -3659,9 +3659,19 @@ impl Engine {
     // What a function makes of a list, named String where that list is
     // text: decided when it is read (a non-empty result has read its
     // source; an empty one reads it only if it is known already).
+    // (Made from a named list, it has its name: take 2 n is a Name for
+    // Name = String.)
     fn text_like(&mut self, source: V, made: V) -> V {
         deferred(move |e| {
             let m = e.force(&made)?;
+            if matches!(&*m, Value::Cons(..) | Value::Nil) && (ready(&source, 0) || matches!(&*m, Value::Cons(..))) {
+                if let Value::Variant { family: Some(f), .. } = &*e.force(&source)? {
+                    if f.base.is_some() {
+                        let t = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })));
+                        return e.ascribe(&t, m);
+                    }
+                }
+            }
             let text = match &*m {
                 Value::Cons(..) => e.textual(&source)?,
                 Value::Nil => ready(&source, 0) && e.textual(&source)?,
@@ -8624,8 +8634,14 @@ impl Engine {
                 let tail = args[1].clone();
                 let checked = if ready(&tail, 0) { self.listy_tail(&tail)? } else { Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tail(tail)), None)) };
                 let made = cons(args[0].clone(), checked.clone());
-                // (A Char onto text is text: 'x' :: "yz" is "xyz".)
-                if ready(&args[0], 0) && ready(&checked, 0) && matches!(&*self.force(&args[0])?, Value::Char(_)) && self.textual(&checked)? {
+                // (A Char onto text is text: 'x' :: "yz" is "xyz", and
+                // (120 : Char) :: "yz", a Char as written.)
+                let char_head = if ready(&args[0], 0) {
+                    matches!(&*self.force(&args[0])?, Value::Char(_))
+                } else {
+                    matches!(&*args[0], Value::Thunk(_, Some(w)) if matches!(&*w.expr, Expr::App { f, ascribed: true, .. } if matches!(&**f, Expr::Var(n) if w.env.get(n).is_some_and(|t| matches!(&*t, Value::Type(u) if &*u.name == "Char" && u.family.is_none())))))
+                };
+                if char_head && ready(&checked, 0) && self.textual(&checked)? {
                     self.named_string(made)
                 } else {
                     made
