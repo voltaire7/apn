@@ -89,7 +89,7 @@ std-import.jsonl 1-12
 stdlib-length.jsonl 1-6
 strict-checking.jsonl 1
 sugar.jsonl 1-190
-syntax.jsonl 1-6 9-17 19-51 53-96 98-120
+syntax.jsonl 1-120
 tail-call.jsonl 1-8 10
 template-application.jsonl 1-21 23-35 37-74 76-118 120-162 164-208
 ternary.jsonl 1-10

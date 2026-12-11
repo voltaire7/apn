@@ -1515,6 +1515,40 @@ impl Engine {
         }
         let before = here.clone();
         let mut scope_after = scope(Some(here), false);
+        // (An item taking a value apart matches when a name it binds is
+        // read: parse "x :: xs = ys" reads no ys.)
+        if let Expr::PatDef { pattern, value, eager: false, update: None } = &**x {
+            if !matches!(pattern, Pattern::Var(_)) {
+                let value = thunk(value, here);
+                let matched: Rc<std::cell::RefCell<Option<Vec<(Rc<str>, V)>>>> = Default::default();
+                let at = here.clone();
+                let (p, v, m) = (pattern.clone(), value.clone(), matched.clone());
+                let take = Rc::new(move |e: &mut Engine| -> Result<Vec<(Rc<str>, V)>> {
+                    if let Some(b) = &*m.borrow() {
+                        return Ok(b.clone());
+                    }
+                    let mut binds = vec![];
+                    let forced = e.force(&v)?;
+                    if !e.matches(&p, &forced, &at, &mut binds)? {
+                        return err(format!("the item {} = ... did not match its value", crate::printer::pattern_source(&p)));
+                    }
+                    *m.borrow_mut() = Some(binds.clone());
+                    Ok(binds)
+                });
+                let names = pattern_names(pattern);
+                for n in &names {
+                    let (take, n2) = (take.clone(), n.clone());
+                    scope_after.set(n, deferred(move |e| {
+                        let binds = take(e)?;
+                        Ok(binds.into_iter().rev().find(|(m, _)| *m == n2).map(|(_, v)| v).unwrap_or_else(nil))
+                    }));
+                }
+                *here = scope_after.clone();
+                let pairs: Vec<V> = names.iter().map(|n| list_of(vec![string(n), scope_after.get(n).unwrap()])).collect();
+                let value = if pairs.len() == 1 { pairs[0].clone() } else { list_of(pairs) };
+                return Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written { expr: x.clone(), env: before, item: std::cell::Cell::new(true), call: false }))));
+            }
+        }
         self.run_statement(x, &mut scope_after)?;
         let mut names: Vec<(Rc<str>, V)> = vec![];
         let mut s = Some(scope_after.clone());
@@ -7092,6 +7126,13 @@ impl Engine {
                 }));
             }
             "intrinsics.syntax" => {
+                // (A record written as items is the code it was written as:
+                // toAST [f n = n * 2].)
+                let given = self.force(&a)?;
+                let a = match self.record_code_of(&given)? {
+                    Some(code) => code,
+                    None => a.clone(),
+                };
                 if !self.is_list(&a)? {
                     return Err(runtime("toAST reads code, a list").hint("write toAST [x + 1]"));
                 }
