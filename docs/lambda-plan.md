@@ -518,14 +518,19 @@ green (AGENTS.md, Run / verify):
    they were written; `toAST`, `written`, `eval`, `Lambda`, `debug`, code
    lists and joining code), the printer, operators over collections,
    templates, the numeric types, HashMaps, assignment, `Mutable`, `to`/`from`,
-   list families (`Vect`). 2,994 of 4,943 corpus sessions pass (December
-   2026); `apn --corpus --verbose` lists the others, checked ones marked
-   (they wait for step 4). Next: function types and contracts, monads beyond
-   IO and lists (`return` decided by context), named subtypes, the
-   remaining natives; much of the rest (a function's or action's type)
-   needs inference. Known gaps: cycles between values (an engine frees them
-   when it is dropped, not before), speed (a declared function's checks,
-   thunks per argument). The engine for unchecked programs: the rewriting design of 5b (outermost
+   list families (`Vect`), function types and contracts, type variables in
+   typed patterns, the numeric natives, `typeOf` of functions (a port of
+   `describeType`), monads through method instances with undecided `return`
+   and `throw`. 3,743 of 4,943 corpus sessions pass (December 2026), and
+   `examples/features.apn` runs to its end; `apn --corpus --verbose` lists
+   the others, checked ones marked (they wait for step 4). Until the checker
+   exists, an undecided value is decided by `describeType`'s inference of
+   its expression where TypeScript reads the checker's. Next: named
+   subtypes, ranges as values that know they are endless (`[Int..]`), the
+   remaining natives; much of the rest (a String named by its type, an
+   action's type) needs inference. Known gaps: cycles between values (an
+   engine frees them when it is dropped, not before), speed (a declared
+   function's checks, thunks per argument). The engine for unchecked programs: the rewriting design of 5b (outermost
    first, sharing so that a term is rewritten once, inert actions and the
    runner loop), the numeric tower, the natives, the prelude. The corpus's
    unchecked sessions without an error (about 3,500 of 4,943) come first,
