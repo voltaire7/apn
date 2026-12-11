@@ -213,6 +213,9 @@ pub struct TypeV {
     pub counts: Option<usize>,
     // A function's type as typeOf describes it (a -> b -> a).
     pub description: Option<Rc<str>>,
+    // Read off a value (List a's a): what reading it gives, which nothing is
+    // checked against (a type variable's type is the checker's to compare).
+    pub read: bool,
 }
 
 // How a value was written: its expression, the scope it was written in, and
@@ -305,7 +308,7 @@ pub fn deferred(f: impl FnOnce(&mut crate::engine::Engine) -> Result<V> + 'stati
     Rc::new(Value::Thunk(RefCell::new(Thunk::Deferred(Box::new(f))), None))
 }
 pub fn type_named(name: &str) -> V {
-    Rc::new(Value::Type(Rc::new(TypeV { name: name.into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None })))
+    Rc::new(Value::Type(Rc::new(TypeV { name: name.into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })))
 }
 pub fn list_of(items: Vec<V>) -> V {
     let mut l = nil();

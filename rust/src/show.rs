@@ -369,7 +369,7 @@ fn function_text(e: &mut Engine, v: &V) -> Result<String> {
         Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _) => tag.to_string() + &args,
         Value::Native(Native { kind: NativeKind::Contract { target, from, to }, .. }, _) => {
             let (target, from, to) = (target.clone(), from.clone(), to.clone());
-            let t = Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, to], family: None, choices: vec![], refine: None, counts: None, description: None })));
+            let t = Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, to], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })));
             format!("(({}) ({}))", render(e, &t, false)?, render(e, &target, false)?)
         }
         Value::Clauses(f, _) => f.clauses.iter().map(|c| if args.is_empty() { clause_source(c) } else { format!("({}){}", clause_source(c), args) }).collect::<Vec<_>>().join("\n"),
