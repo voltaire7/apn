@@ -3128,10 +3128,13 @@ impl Engine {
                         let spread = self.force(&spread)?;
                         let (Value::Record(base), Value::Record(more)) = (&*r, &*spread) else { return err("record flattening expects a record") };
                         let mut out = base.clone();
-                        for (k, x) in more {
-                            match out.iter_mut().find(|(f, _)| f == k) {
+                        for (k, x) in more.clone() {
+                            match out.iter_mut().find(|(f, _)| *f == k) {
                                 Some(f) => f.1 = x.clone(),
-                                None => out.push((k.clone(), x.clone())),
+                                None => {
+                                    self.new_field(&r, &k)?;
+                                    out.push((k.clone(), x.clone()))
+                                }
                             }
                         }
                         return Ok(Rc::new(Value::Record(out)));
@@ -4130,6 +4133,25 @@ impl Engine {
         }
         self.with(collection, key, value)
     }
+    // A field added to a record: refused where a record type made it, which
+    // keeps that type's fields.
+    fn new_field(&mut self, record: &V, name: &str) -> Result<()> {
+        let Some(t) = self.declared_of(record) else { return Ok(()) };
+        let Value::Record(slots) = &*t else { return Ok(()) };
+        let Value::Record(fields) = &**record else { return Ok(()) };
+        // (Its fields as declared, not the name it was written by.)
+        let mut parts = vec![];
+        for (k, x) in slots.clone() {
+            parts.push(format!("{} : {}", show::key_source(&k), show::render(self, &x, false)?));
+        }
+        let shown = format!("[{}]", parts.join(", "));
+        let keys: Vec<String> = fields.iter().map(|(k, _)| k.to_string()).collect();
+        let hint = match crate::error::did_you_mean(name, &keys) {
+            Some(near) => format!("did you mean '{near}'?"),
+            None => format!("a record its type made keeps its fields; copy it to add one: [_: record, {name}: value]"),
+        };
+        Err(runtime(format!("{shown} has no field '{name}'")).hint(hint))
+    }
     pub fn with(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
         let c = self.force(collection)?;
         let k = self.force(key)?;
@@ -4201,23 +4223,7 @@ impl Engine {
                     out[i].1 = self.assign_field(&slot, value, held)?;
                 }
                 None => {
-                    // (A record a record type made keeps that type's fields.)
-                    if let Some(t) = &declared {
-                        if let Value::Record(slots) = &**t {
-                            // (Its fields as declared, not the name it was written by.)
-                            let mut parts = vec![];
-                            for (k, x) in slots.clone() {
-                                parts.push(format!("{} : {}", show::key_source(&k), show::render(self, &x, false)?));
-                            }
-                            let shown = format!("[{}]", parts.join(", "));
-                            let keys: Vec<String> = fields.iter().map(|(k, _)| k.to_string()).collect();
-                            let hint = match crate::error::did_you_mean(&name, &keys) {
-                                Some(near) => format!("did you mean '{near}'?"),
-                                None => format!("a record its type made keeps its fields; copy it to add one: [_: record, {name}: value]"),
-                            };
-                            return Err(runtime(format!("{shown} has no field '{name}'")).hint(hint));
-                        }
-                    }
+                    self.new_field(&c, &name)?;
                     out.push((name.as_str().into(), value));
                     bound.push(name.as_str().into());
                 }
