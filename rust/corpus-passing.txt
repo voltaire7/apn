@@ -1,21 +1,21 @@
 advent-of-code.jsonl 1
 array.jsonl 1-48
 arrow-expression.jsonl 1-5
-ascription.jsonl 1-35 39-55
+ascription.jsonl 1-35 38-55
 association-list-lookup.jsonl 1-18
 bigint.jsonl 1-33 35-37
 brace-lambda.jsonl 1-6
 cli-options.jsonl 1-2
-collection-shapes.jsonl 1-2 4 10-17 20-24 26 32-40
+collection-shapes.jsonl 1-40
 combinator.jsonl 1-31
 compile.jsonl 1-8
 complex-literal.jsonl 1-13
 composition.jsonl 1-15
 computed-assignment.jsonl 1-4 7-8 10-22 26-35
-constructor-function.jsonl 1-4 6-7 9-14 18-20 22-30 32-33 35-40 44-46 48-53 55 58
+constructor-function.jsonl 1-58
 continuation-lines.jsonl 1-8
-conversion.jsonl 1-9 11-13 15-19 22-24 27-29
-core.jsonl 1-31 33-34 36 38-70 72-78 80-86 89-120 122-123 125 127-159 161-167 169-178 180-181 183-184 187-189 191-208
+conversion.jsonl 1-9 11-19 21-24 26-29
+core.jsonl 1-31 33-34 36 38-70 72-78 80-86 89-120 122-123 125 127-159 161-167 169-178 180-181 183-184 187-208
 declaration-forms.jsonl 1-11 13-14
 default-checking.jsonl 1-20 23 25-45 48-67 69-94 123-137 155-156 161 168 170-191 207-217 223-224 226-230 241-244 249-256 260-270 279-287 292-294 300-307 315-322 329-342 348-358 363-378 384-398 407-414 422-429 434-447 459-469 478-492 499-521 531-540 546-565 574-579 583-584 586-587 589-591 593-598 600-626 659-663 665-678 683-689 699 710 712 714-722 729-738 740 742-798 866-872 878-880 882-900 902 906-914 916-919 924 927-932 936-940 944-947 949
 do.jsonl 1-24 27-40
@@ -80,7 +80,7 @@ repl-colors.jsonl 1-10
 repl-regressions.jsonl 1-10
 scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-25 27-29 31-57 59-62
-semantics.jsonl 1-19 21-31 33-69 74-75 79-97 99-101 103-111 118-121 123-127 131 134 137-139 141-142 144-151 153 161-170 172
+semantics.jsonl 1-19 21-31 33-69 74-75 79-97 99-101 103-111 115 118-121 123-127 131 134 137-139 141-142 144-151 153 161-170 172
 single-field-assignment.jsonl 1-9
 sk.jsonl 3-4 7-14
 slot-replacement.jsonl 2-13

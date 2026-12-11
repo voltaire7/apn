@@ -2817,6 +2817,12 @@ impl Engine {
             _ => false,
         })
     }
+    // The type a value was made as, if ascription made it.
+    fn declared_of(&self, v: &V) -> Option<V> {
+        let (held, t) = self.declared.get(&(Rc::as_ptr(v) as *const u8 as usize))?;
+        held.upgrade().filter(|h| Rc::ptr_eq(h, v))?;
+        Some(t.clone())
+    }
     // Remembers the type a value was made as (see declared).
     fn remember_type(&mut self, v: &V, t: V) {
         if self.declared.len() >= self.declared_kept {
@@ -3437,6 +3443,7 @@ impl Engine {
             // (A copy keeps which fields are bound; a new field is bound, as
             // assignment binds.)
             let mut bound = self.bound_keys(&c);
+            let declared = self.declared_of(&c);
             match out.iter().position(|(f, _)| **f == *name) {
                 Some(i) => {
                     let slot = out[i].1.clone();
@@ -3444,12 +3451,33 @@ impl Engine {
                     out[i].1 = self.assign_field(&slot, value, held)?;
                 }
                 None => {
+                    // (A record a record type made keeps that type's fields.)
+                    if let Some(t) = &declared {
+                        if let Value::Record(slots) = &**t {
+                            // (Its fields as declared, not the name it was written by.)
+                            let mut parts = vec![];
+                            for (k, x) in slots.clone() {
+                                parts.push(format!("{} : {}", show::key_source(&k), show::render(self, &x, false)?));
+                            }
+                            let shown = format!("[{}]", parts.join(", "));
+                            let keys: Vec<String> = fields.iter().map(|(k, _)| k.to_string()).collect();
+                            let hint = match crate::error::did_you_mean(&name, &keys) {
+                                Some(near) => format!("did you mean '{near}'?"),
+                                None => format!("a record its type made keeps its fields; copy it to add one: [_: record, {name}: value]"),
+                            };
+                            return Err(runtime(format!("{shown} has no field '{name}'")).hint(hint));
+                        }
+                    }
                     out.push((name.as_str().into(), value));
                     bound.push(name.as_str().into());
                 }
             }
             let made = Rc::new(Value::Record(out));
             self.mark_bound(&made, bound);
+            // (A copy keeps the type that made the record.)
+            if let Some(t) = declared {
+                self.remember_type(&made, t);
+            }
             return Ok(made);
         }
         if !self.is_list(&c)? {
@@ -3922,6 +3950,37 @@ impl Engine {
             Pattern::Constr { tag, args, typed: true, .. } => {
                 // ((Box t) x: as the typed pattern (x : Box t).)
                 let (types, last) = args.split_at(args.len() - 1);
+                // (A type a capitalized function computes, (xs : Pairs n a),
+                // takes a value made as that type, its arguments as written;
+                // with its arguments all known, any value of the type it
+                // computes. An argument still unknown matches nothing else.)
+                if let Some(head) = env.get(tag) {
+                    if matches!(&*self.force(&head)?, Value::Clauses(cf, a) if a.is_empty() && cf.arity == types.len() && cf.arity > 0 && cf.name == *tag) {
+                        let x = self.force(v)?;
+                        let written = self.declared_of(&x).and_then(|t| self.written_type(&t)).filter(|(name, w, _)| name == tag && w.len() == types.len());
+                        if let Some((_, written, _)) = written {
+                            let mut taken = binds.clone();
+                            let mut fits = true;
+                            for (p, a) in types.iter().zip(&written) {
+                                if !self.matches(p, a, env, &mut taken)? {
+                                    fits = false;
+                                    break;
+                                }
+                            }
+                            if fits {
+                                *binds = taken;
+                                return self.matches(&last[0], v, env, binds);
+                            }
+                        }
+                        let unknown = types.iter().any(|p| match p {
+                            Pattern::Var(n) => !binds.iter().any(|(m, _)| m == n) && env.get(n).is_none(),
+                            _ => false,
+                        });
+                        if unknown {
+                            return Ok(false);
+                        }
+                    }
+                }
                 let written: Option<Vec<E>> = types.iter().map(|p| match p {
                     Pattern::Wildcard => Some(rc(Expr::Placeholder)),
                     _ => assignment_key(p).ok(),
@@ -4089,6 +4148,18 @@ impl Engine {
                             _ => tag,
                         };
                         let x = self.force(v)?;
+                        // (A type as written takes apart as written: Pairs n a
+                        // takes Pairs 3 Int.)
+                        if let Some((name, written, _)) = self.written_type(&x) {
+                            if name == *tag && written.len() == args.len() && !args.is_empty() {
+                                for (q, a) in args.iter().zip(&written) {
+                                    if !self.matches(q, a, env, binds)? {
+                                        return Ok(false);
+                                    }
+                                }
+                                return Ok(true);
+                            }
+                        }
                         match &*x {
                             Value::Variant { tag: t, fields, .. } if t == tag && fields.len() != args.len() => {
                                 let n = fields.len();
@@ -5484,12 +5555,29 @@ impl Engine {
             }
             _ => {
                 let given = self.force(v)?;
-                let items = match &*given {
-                    Value::Record(fields) => list_of(fields.iter().map(|(_, x)| x.clone()).collect()),
-                    _ if self.is_list(&given)? => given.clone(),
-                    _ => return err("list template expects a list, record, or string"),
-                };
-                Ok(template_list(t.clone(), items))
+                // (A record keeps its shape, each field converted by the
+                // template's item in its place: ([x = 1] : [Float]) is [x = 1.0].)
+                if let Value::Record(fields) = &*given {
+                    let slots = match self.repeated_type(&t)? {
+                        Some(item) => vec![item; fields.len()],
+                        None => self.elements(&t)?,
+                    };
+                    if slots.len() != fields.len() {
+                        return err("list template and input must have the same length");
+                    }
+                    let out: Vec<(Rc<str>, V)> = fields.iter().zip(slots).map(|((k, x), slot)| {
+                        let x = x.clone();
+                        (k.clone(), deferred(move |e| e.fill(&slot, &x)))
+                    }).collect();
+                    let keys = out.iter().map(|(k, _)| k.clone()).collect();
+                    let made = Rc::new(Value::Record(out));
+                    self.mark_bound(&made, keys);
+                    return Ok(made);
+                }
+                if !self.is_list(&given)? {
+                    return err("list template expects a list, record, or string");
+                }
+                Ok(template_list(t.clone(), given))
             }
         }
     }
@@ -5650,6 +5738,13 @@ impl Engine {
         }
         if let Value::Type(ty) = &*tf {
             if ty.family.is_none() && ty.choices.is_empty() && numbers::numeric_type_name(&ty.name) {
+                // (A value of a type the program declares is no number: it
+                // converts as its to instance says, East : Int.)
+                if matches!(&*self.force(&v)?, Value::Variant { family: Some(f), .. } if f.base.is_none()) {
+                    if let Some(x) = self.declared_conversion(&tf, &v)? {
+                        return Ok(x);
+                    }
+                }
                 return self.cast(&ty.name, &v);
             }
         }
@@ -5659,8 +5754,12 @@ impl Engine {
             None => match self.declared_conversion(&tf, &v)? {
                 Some(x) => Ok(x),
                 None => {
-                    let v = self.force(&v)?;
-                    err(format!("a {} is not a {}", show::kind_name(&v), show::render(self, &tf, false)?))
+                    // (Named by its type: Int is not a Bool; a union's
+                    // members, Float is not one of Int | String.)
+                    let given = self.type_of(&v)?;
+                    let given = show::render(self, &given, false)?;
+                    let union = matches!(&*tf, Value::Type(u) if u.choices.len() > 1 && u.refine.is_none());
+                    err(format!("{} is not {} {}", given, if union { "one of" } else { "a" }, show::render(self, &tf, false)?))
                 }
             },
         }
@@ -5698,11 +5797,23 @@ impl Engine {
                 }
             }
         }
+        // (One named type's value is no other's, unwrapped or not: Age's for
+        // Count.)
+        if let (Value::Type(ty), Value::Variant { family: Some(g), .. }) = (&*self.force(t)?, &*self.force(v)?) {
+            if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
+                // (A refinement's base may be named: Small = (n : Pos) | n < 10
+                // takes a Pos.)
+                let refined = matches!(&*self.force(f.base.as_ref().unwrap())?, Value::Type(b) if b.refine.is_some());
+                if g.base.is_some() && !Rc::ptr_eq(f, g) && !refined {
+                    return Ok(None);
+                }
+            }
+        }
         if let Some(x) = self.member(t, v)? {
             // (A record template's fields already known are read to decide:
             // [x = "a"] is no [x : Int]; one still to compute waits.)
             let given = self.force(v)?;
-            if let (Value::Record(_), Value::Record(fields), Value::Record(original)) = (&*self.force(t)?, &*self.force(&x)?, &*given) {
+            if let (Value::Record(_) | Value::Nil | Value::Cons(..), Value::Record(fields), Value::Record(original)) = (&*self.force(t)?, &*self.force(&x)?, &*given) {
                 let known: Vec<V> = fields.iter().filter(|(k, _)| original.iter().any(|(o, f)| o == k && ready(f, 0))).map(|(_, f)| f.clone()).collect();
                 for f in known {
                     match self.force(&f) {
@@ -5721,7 +5832,10 @@ impl Engine {
             let plain = self.base_value(&x)?;
             return self.member(t, &plain);
         }
-        if !matches!(&*self.force(t)?, Value::Type(ty) if ty.family.is_some()) {
+        // (A type the program declares takes what its to instance makes;
+        // so does any type, given a value of one: (n : Int) takes East.)
+        let declared = matches!(&*x, Value::Variant { family: Some(f), .. } if f.base.is_none());
+        if !declared && !matches!(&*self.force(t)?, Value::Type(ty) if ty.family.is_some()) {
             return Ok(None);
         }
         match self.declared_conversion(t, v)? {
