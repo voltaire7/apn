@@ -44,6 +44,12 @@ const MODELED: &[(&str, &str)] = &[
     ("take", "take"), ("foldl", "foldl"), ("foldr", "foldr"), ("length", "length"), ("enumerate", "enumerate"), ("zipWith", "zipWith"),
     ("$", "intrinsics.apply"), ("\\", "intrinsics.compose"), ("&&", "intrinsics.and"), ("||", "intrinsics.or"),
 ];
+// The natives a module sees beside the prelude (src/natives.ts STANDARD_NATIVES).
+const STANDARD_NATIVES: &[(&str, usize)] = &[
+    ("readFile", 1), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
+    ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0),
+];
+
 // The built-in types (src/type-system.ts TYPE_NAMES, less the prelude's).
 const TYPE_NAMES: &[&str] = &[
     "Int", "Float", "Number", "Rational", "Complex", "String", "Char", "Bool", "Record", "Type", "Function", "IO", "Dynamic",
@@ -85,6 +91,10 @@ pub struct Engine {
     attachments: FastMap<FnKey, Vec<(V, usize, Rc<str>)>>,
     // Conversions under way (a to instance ascribing again stops).
     converting: usize,
+    // The standard natives a module sees beside the prelude.
+    standard: Env,
+    // What readStdin gives, where the host's stdin is not read (the corpus).
+    pub stdin: Option<String>,
 }
 
 fn err<T>(message: impl Into<String>) -> Result<T> {
@@ -107,7 +117,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0 };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let statements: Vec<TopLevel> = prelude.statements.into_iter().filter(|s| !matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name))).collect();
@@ -147,7 +157,14 @@ impl Engine {
             prelude_names.set(&k, v);
         }
         engine.program = program;
+        engine.standard = scope(Some(&prelude_names), false);
         engine.prelude = prelude_names;
+        for (name, arity) in STANDARD_NATIVES {
+            let native = Rc::new(Value::Native(Native { kind: NativeKind::Named((*name).into()), arity: (*arity).max(1) }, vec![]));
+            // (A native of no arguments is an action: currentTime.)
+            let v = if *arity == 0 { engine.call_native(name, vec![nil()]).map(|s| match s { Step::Val(v) => v, Step::Tail(..) => nil() })? } else { native };
+            engine.standard.set(name, v);
+        }
         engine.stdout.clear();
         Ok(engine)
     }
@@ -276,7 +293,7 @@ impl Engine {
     fn run_module_file(&mut self, path: &std::path::Path) -> Result<V> {
         let source = std::fs::read_to_string(path).map_err(|_| runtime(format!("load: cannot read '{}'", path.display())))?;
         let program = parser::parse(&source)?;
-        let mut env = scope(Some(&self.prelude), false);
+        let mut env = scope(Some(&self.standard), false);
         let saved = std::mem::replace(&mut self.source_dir, path.parent().map(|p| p.to_path_buf()).unwrap_or_default());
         let r = self.run_in(&program.statements, &program.fixities, &mut env);
         self.source_dir = saved;
@@ -4331,6 +4348,55 @@ impl Engine {
                     e.stdout.push('\n');
                     Ok(IoStep::Done(nil()))
                 }));
+            }
+            "currentTime" | "zoneOffset" | "entropy" | "getArgs" | "readStdin" => {
+                let which = name.to_string();
+                return Ok(self.action(move |e| {
+                    Ok(IoStep::Done(match which.as_str() {
+                        "currentTime" => int(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)),
+                        "zoneOffset" => int(0),
+                        "entropy" => {
+                            use std::hash::{BuildHasher, Hasher};
+                            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+                            h.write_u64(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0));
+                            int((h.finish() & 0xffff_ffff) as i64)
+                        }
+                        "getArgs" => nil(),
+                        _ => match &e.stdin {
+                            Some(t) => string(t),
+                            None => {
+                                let mut text = String::new();
+                                let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
+                                string(&text)
+                            }
+                        },
+                    }))
+                }));
+            }
+            "readFile" => {
+                let path = self.text_of(&a).map_err(|_| runtime("readFile expects strings"))?;
+                return Ok(self.action(move |_| match std::fs::read_to_string(&path) {
+                    Ok(t) => Ok(IoStep::Done(string(&t))),
+                    Err(e) => err(format!("readFile: {}", e)),
+                }));
+            }
+            "chars" => {
+                let t = self.text_of(&a).map_err(|_| runtime("chars expects strings"))?;
+                list_of(t.chars().map(|c| Rc::new(Value::Char(c))).collect())
+            }
+            "fromChars" => {
+                let mut out = String::new();
+                for x in self.elements(&a)? {
+                    match &*self.force(&x)? {
+                        Value::Char(c) => out.push(*c),
+                        _ => return err("a String is a list of Char values"),
+                    }
+                }
+                string(&out)
+            }
+            "upper" | "lower" => {
+                let t = self.text_of(&a).map_err(|_| runtime(format!("{} expects strings", name)))?;
+                string(&if name == "upper" { t.to_uppercase() } else { t.to_lowercase() })
             }
             "intrinsics.successor" => {
                 let n = self.number(&a)?;

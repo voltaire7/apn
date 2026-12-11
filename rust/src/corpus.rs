@@ -15,6 +15,7 @@ pub fn replay(session: &Json) -> Option<String> {
         Err(e) => return Some(format!("engine: {}", e)),
     };
     engine.budget = Some(20_000_000);
+    engine.stdin = Some(String::new());
     for (n, step) in session.get("steps").map(|s| s.arr()).unwrap_or(&[]).iter().enumerate() {
         let source = step.get("source").and_then(|s| s.str()).unwrap_or("");
         let wanted_value = step.get("value").and_then(|v| v.str());
