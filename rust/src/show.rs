@@ -188,6 +188,20 @@ fn render_in(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Re
 }
 
 fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Result<String> {
+    // (A type as written shows so: Pairs 2 Int, Point.)
+    if let Some((name, args, _)) = e.written_type(v) {
+        let mut out = name.to_string();
+        for a in args {
+            let text = render_in(e, &a, false, ancestors)?;
+            if compound(e, &a)? {
+                out.push_str(&format!(" ({})", text));
+            } else {
+                out.push(' ');
+                out.push_str(&text);
+            }
+        }
+        return Ok(out);
+    }
     Ok(match &**v {
         Value::Num(n, name) => number_text(n, name.as_deref() == Some("Float32")),
         Value::Bool(b) => if *b { "True".into() } else { "False".into() },

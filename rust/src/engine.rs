@@ -113,6 +113,9 @@ pub struct Engine {
     // The cells a List T conversion made, with T: a tail already converted
     // to the type is kept as it is, so a list made by recursion converts once.
     converted: HashMap<usize, (std::rc::Weak<Value>, V)>,
+    // A type a capitalized definition gives, as written (Pairs 2 Int, Point):
+    // the name, its arguments and the type it makes, by the named copy.
+    as_written: HashMap<usize, (std::rc::Weak<Value>, Rc<str>, Vec<V>, V)>,
     converted_kept: usize,
     describing: HashSet<Rc<str>>,
     // The standard natives a module sees beside the prelude.
@@ -141,7 +144,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, converted: HashMap::new(), converted_kept: 64, describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -599,7 +602,7 @@ impl Engine {
     // wherever one is accepted, keeping its name), as does a refinement of
     // one (Positive = (n : Int) | n > 0), its values the refinement's.
     fn named(&mut self, name: &Rc<str>, v: V, env: &Env) -> Result<V> {
-        let Value::Type(t) = &*v else { return Ok(v) };
+        let Value::Type(t) = &*v else { return self.remembered(name, vec![], v) };
         let scalar = t.family.is_none() && t.arguments.is_empty() && t.choices.is_empty() && t.refine.is_none() && t.counts.is_none() && t.description.is_none()
             && (numbers::numeric_type_name(&t.name) && !numbers::NUMERIC_CLASSES.contains(&&*t.name) || matches!(&*t.name, "String" | "Char" | "Bool"));
         let base = if scalar {
@@ -607,11 +610,36 @@ impl Engine {
         } else if t.refine.is_some() {
             Rc::new(Value::Type(Rc::new(TypeV { name: name.clone(), arguments: t.arguments.clone(), family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts, description: None, read: false })))
         } else {
-            return Ok(v);
+            return self.remembered(name, vec![], v);
         };
         let def = DataDef { name: name.clone(), parameters: vec![], variants: vec![], extends: false };
         let family = Rc::new(Family { name: name.clone(), def, env: env.clone(), base: Some(base) });
         Ok(Rc::new(Value::Type(Rc::new(TypeV { name: name.clone(), arguments: vec![], family: Some(family), choices: vec![], refine: None, counts: None, description: None, read: false }))))
+    }
+    // A type a capitalized name gives, remembering how it was written: a
+    // type (not a scalar, named as Count = Int is) or a list or record of
+    // types; the values made as it remember it.
+    fn remembered(&mut self, name: &Rc<str>, args: Vec<V>, made: V) -> Result<V> {
+        let remembers = match &*made {
+            Value::Type(t) => !lower(&t.name) && !t.read && !(t.family.is_none() && t.arguments.is_empty() && t.choices.is_empty() && (numbers::numeric_type_name(&t.name) || matches!(&*t.name, "String" | "Char" | "Bool"))),
+            Value::Record(_) | Value::Cons(..) => self.is_type_value(&made)?,
+            _ => false,
+        };
+        if !remembers {
+            return Ok(made);
+        }
+        let named = shallow_copy(&made);
+        if self.as_written.len() >= 64 && self.as_written.len().is_power_of_two() {
+            self.as_written.retain(|_, (r, ..)| r.strong_count() > 0);
+        }
+        self.as_written.insert(Rc::as_ptr(&named) as *const u8 as usize, (Rc::downgrade(&named), name.clone(), args, made));
+        Ok(named)
+    }
+    // How a type was written, if a capitalized definition gave it.
+    pub fn written_type(&self, v: &V) -> Option<(Rc<str>, Vec<V>, V)> {
+        let (held, name, args, made) = self.as_written.get(&(Rc::as_ptr(v) as *const u8 as usize))?;
+        held.upgrade().filter(|h| Rc::ptr_eq(h, v))?;
+        Some((name.clone(), args.clone(), made.clone()))
     }
     // The name two operands share, where either is a named value: an error
     // for two different names.
@@ -2564,6 +2592,20 @@ impl Engine {
                     return Ok(step);
                 }
                 if let Some(step) = self.try_clauses(cf, &args)? {
+                    // (A capitalized function giving a type gives it as
+                    // written: Pairs 2 Int.)
+                    if upper(&cf.name) {
+                        let v = match step {
+                            Step::Val(v) => v,
+                            Step::Tail(e, env) => self.eval(&e, &env)?,
+                        };
+                        let v = self.force(&v)?;
+                        if self.is_type_value(&v)? {
+                            let args: Vec<V> = args.iter().map(|a| self.force(a)).collect::<Result<_>>()?;
+                            return Ok(Step::Val(self.remembered(&cf.name, args, v)?));
+                        }
+                        return Ok(Step::Val(v));
+                    }
                     return Ok(step);
                 }
                 if let Some(fallback) = &cf.fallback {
@@ -4302,6 +4344,17 @@ impl Engine {
     // v as a member of type t (converted losslessly), or None.
     pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
+        // (A type as written: what it makes, the value remembering it.)
+        if let Some((_, _, made)) = self.written_type(&t) {
+            return Ok(match self.member(&made, v)? {
+                Some(x) => {
+                    let x = shallow_copy(&x);
+                    self.remember_type(&x, t.clone());
+                    Some(x)
+                }
+                None => None,
+            });
+        }
         // (A type read off a value takes any value: it is what reading gave.)
         if matches!(&*t, Value::Type(u) if u.read) {
             return Ok(Some(v.clone()));
@@ -4850,6 +4903,13 @@ impl Engine {
     // A slot not given: its type's zero value.
     fn default_field(&mut self, slot: &V) -> Result<V> {
         let s = self.force(slot)?;
+        // (A type as written: its type's zero value, remembering it.)
+        if let Some((_, _, made)) = self.written_type(&s) {
+            let x = self.default_field(&made)?;
+            let x = shallow_copy(&x);
+            self.remember_type(&x, s.clone());
+            return Ok(x);
+        }
         match &*s {
             Value::Type(t) => Ok(match &*t.name {
                 "Char" => Rc::new(Value::Char('\0')),
@@ -4920,6 +4980,20 @@ impl Engine {
 
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
         let tf = self.force(t)?;
+        // (A type as written: what it makes, the value remembering it; a
+        // Type given one is the type it makes.)
+        if let Some((_, _, made)) = self.written_type(&tf) {
+            let x = self.ascribe(&made, v)?;
+            let x = shallow_copy(&x);
+            self.remember_type(&x, tf.clone());
+            return Ok(x);
+        }
+        if matches!(&*tf, Value::Type(t) if &*t.name == "Type" && t.family.is_none()) {
+            let x = self.force(&v)?;
+            if let Some((_, _, made)) = self.written_type(&x) {
+                return Ok(made);
+            }
+        }
         if matches!(&*tf, Value::Record(_) | Value::Nil | Value::Cons(..)) && self.is_type_value(&tf)? {
             return self.template(&tf, &v);
         }
@@ -7297,4 +7371,17 @@ fn flat_clause(mut c: Clause) -> Clause {
 // A type value's fields, to make a changed copy.
 fn clone_type(t: &TypeV) -> TypeV {
     TypeV { name: t.name.clone(), arguments: t.arguments.clone(), family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts, description: t.description.clone(), read: t.read }
+}
+
+// A new value holding what v holds, so it can be told apart from v.
+fn shallow_copy(v: &V) -> V {
+    Rc::new(match &**v {
+        Value::Type(t) => Value::Type(t.clone()),
+        Value::Record(f) => Value::Record(f.clone()),
+        Value::Cons(h, t) => Value::Cons(h.clone(), t.clone()),
+        Value::Nil => Value::Nil,
+        Value::Variant { tag, fields, family } => Value::Variant { tag: tag.clone(), fields: fields.clone(), family: family.clone() },
+        Value::Map(p) => Value::Map(p.clone()),
+        _ => return v.clone(),
+    })
 }
