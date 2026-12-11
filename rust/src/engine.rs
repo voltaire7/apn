@@ -612,6 +612,16 @@ impl Engine {
             other => fail(format!("cannot encode a {} value", show::kind_name(other))),
         }
     }
+    // Whether an index fits what is wanted: numbers by value; a type the
+    // value's elements did not decide (VNil's a) fits any type.
+    fn same_index(&mut self, wanted: &V, actual: &V) -> Result<bool> {
+        let (a, b) = (self.force(wanted)?, self.force(actual)?);
+        let open = |v: &Value| matches!(v, Value::Type(t) if t.family.is_none() && t.arguments.is_empty() && (matches!(&*t.name, "_" | "$any") || lower(&t.name)));
+        if open(&a) || open(&b) {
+            return Ok(true);
+        }
+        self.equal(&a, &b)
+    }
     // A named subtype's value as its base (Money 1.2 is 1.2 to builtins);
     // any other value as it is.
     pub fn base_value(&mut self, v: &V) -> Result<V> {
@@ -965,8 +975,10 @@ impl Engine {
             let t = &parser::bare_type(t);
             match &**t {
                 Expr::Var(p) if lower(p) => {
-                    let ty = self.type_of(&value)?;
-                    here.set(p, ty);
+                    if here.vars.borrow().get(p).is_none() {
+                        let ty = self.type_of(&value)?;
+                        here.set(p, ty);
+                    }
                 }
                 _ => {
                     let mut args = vec![];
@@ -977,9 +989,10 @@ impl Engine {
                     }
                     if matches!(&*head, Expr::Var(n) if *n == f.name) {
                         if let Some(idx) = self.indices(&value)? {
+                            // (A name a field gave already keeps it: VNil's a is any.)
                             for (a, i) in args.iter().zip(idx) {
                                 if let Expr::Var(n) = &**a {
-                                    if lower(n) {
+                                    if lower(n) && here.vars.borrow().get(n).is_none() {
                                         here.set(n, i);
                                     }
                                 }
@@ -996,11 +1009,12 @@ impl Engine {
             head = g.clone();
         }
         let mut out = vec![];
-        for a in args {
-            // (An index no field gives is any: VNil's a.)
+        for (at, a) in args.into_iter().enumerate() {
+            // (An index no field gives is any type, a variable named as the
+            // family's parameter there: VNil's a.)
             if let Expr::Var(n) = &*parser::bare_type(&a) {
                 if lower(n) && here.get(n).is_none() {
-                    out.push(type_named("_"));
+                    out.push(type_named(f.def.parameters.get(at).unwrap_or(n)));
                     continue;
                 }
             }
@@ -1018,7 +1032,7 @@ impl Engine {
                     let known = binds.iter().rev().find(|(m, _)| m == n).map(|(_, x)| x.clone()).or_else(|| env.get(n));
                     match known {
                         Some(k) => {
-                            if !self.equal(&k, &i)? {
+                            if !self.same_index(&k, &i)? {
                                 return Ok(false);
                             }
                         }
@@ -1028,7 +1042,7 @@ impl Engine {
                 other => {
                     let e = assignment_key(other)?;
                     let k = self.eval(&e, env)?;
-                    if !self.equal(&k, &i)? {
+                    if !self.same_index(&k, &i)? {
                         return Ok(false);
                     }
                 }
@@ -3097,21 +3111,37 @@ impl Engine {
                 }
                 Ok(self.is_list(&cur)? && self.cell(&cur)?.is_none())
             }
-            Pattern::Cons { head, tail, op: None } => {
-                if !self.is_list(v)? {
-                    return Ok(false);
-                }
-                let Some((h, t)) = self.cell(v)? else { return Ok(false) };
-                Ok(self.matches(head, &h, env, binds)? && self.matches(tail, &t, env, binds)?)
-            }
-            Pattern::Cons { head, tail, op: Some(op) } => {
-                let x = self.force(v)?;
-                match &*x {
-                    Value::Variant { tag, fields, .. } if tag == op && fields.len() == 2 => {
-                        let (a, b) = (fields[0].clone(), fields[1].clone());
-                        Ok(self.matches(head, &a, env, binds)? && self.matches(tail, &b, env, binds)?)
+            // (An operator's pattern takes apart what the operator is bound
+            // to: x :+ y after (:+) = MkP is MkP x y, and x :: xs a list's
+            // cell unless :: is bound to a constructor.)
+            Pattern::Cons { head, tail, op } => {
+                let name: &str = op.as_deref().unwrap_or("::");
+                let made_by = match env.get(name).map(|b| self.force(&b)).transpose()? {
+                    Some(b) => match &*b {
+                        Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, applied) if applied.is_empty() => Some(tag.clone()),
+                        _ => None,
+                    },
+                    None => None,
+                };
+                let tag: Option<Rc<str>> = made_by.or_else(|| op.clone());
+                match tag {
+                    None => {
+                        if !self.is_list(v)? {
+                            return Ok(false);
+                        }
+                        let Some((h, t)) = self.cell(v)? else { return Ok(false) };
+                        Ok(self.matches(head, &h, env, binds)? && self.matches(tail, &t, env, binds)?)
                     }
-                    _ => Ok(false),
+                    Some(tag) => {
+                        let x = self.force(v)?;
+                        match &*x {
+                            Value::Variant { tag: t, fields, .. } if *t == tag && fields.len() == 2 => {
+                                let (a, b) = (fields[0].clone(), fields[1].clone());
+                                Ok(self.matches(head, &a, env, binds)? && self.matches(tail, &b, env, binds)?)
+                            }
+                            _ => Ok(false),
+                        }
+                    }
                 }
             }
             Pattern::As { left, right } => Ok(self.matches(left, v, env, binds)? && self.matches(right, v, env, binds)?),
@@ -3619,7 +3649,7 @@ impl Engine {
                         here.set(n, x.clone());
                     }
                     let wanted = e.eval(a, &here)?;
-                    e.equal(&wanted, &found)
+                    e.same_index(&wanted, &found)
                 }
             }
         };
@@ -4047,12 +4077,7 @@ impl Engine {
             if family.def.variants.iter().any(|w| w.result.is_some()) {
                 let Some(found) = self.indices(&x)? else { return Ok(None) };
                 for (want, got) in ty.arguments.clone().iter().zip(found) {
-                    let w = self.force(want)?;
-                    let any = |v: &Value| matches!(v, Value::Type(t) if &*t.name == "_" || &*t.name == "$any");
-                    if any(&w) || any(&got) {
-                        continue;
-                    }
-                    if !self.equal(&w, &got)? {
+                    if !self.same_index(want, &got)? {
                         return Ok(None);
                     }
                 }
@@ -4195,6 +4220,13 @@ impl Engine {
             // (A named subtype's value is of its name: (5 : Count) is a Count.)
             Value::Variant { family: Some(f), .. } if f.base.is_some() => {
                 return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None }))));
+            }
+            // (An indexed family's value: the indices its constructors make,
+            // Vec 2 Int for 1 :: 2 :: VNil.)
+            Value::Variant { family: Some(f), .. } if f.def.variants.iter().any(|w| w.result.is_some()) => {
+                let f = f.clone();
+                let arguments = self.indices(&v)?.unwrap_or_default();
+                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments, family: Some(f), choices: vec![], refine: None, counts: None, description: None }))));
             }
             Value::Variant { family: Some(f), tag, fields } => {
                 // (A type's arguments are its parameters' types, from the
