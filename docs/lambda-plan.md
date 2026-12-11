@@ -525,16 +525,17 @@ green (AGENTS.md, Run / verify):
    conversions, records that know their bound fields from their slots,
    clauses tried most specific first (`clausePlaces`), resources (`bracket`,
    `withFile`), unions of list types that unfold as they are read, a
-   partly applied function shown as what is left of it. 4,357 of 4,943
-   corpus sessions pass (December 2026), and
+   partly applied function shown as what is left of it, a list of text's
+   Chars named String where a type variable read off text names it. 4,711
+   of 4,943 corpus sessions pass (December 2026), and
    `examples/features.apn` runs to its end; `apn --corpus --verbose` lists
    the others, checked ones marked (they wait for step 4). Until the checker
    exists, an undecided value is decided by `describeType`'s inference of
    its expression where TypeScript reads the checker's. Of the rest, about
    half need the checker (sessions run checked, or expecting a type error);
-   of the 586 sessions left, 270 expect a static type error (108 of them a
-   list length the checker computes by evaluating pure code, `g [a,b] = a;
-   g (map f [1,2,3])`), and of the unchecked ones most need inference: a list
+   of the 232 sessions left, most need inference (step 4): typed patterns
+   that choose by the type the checker inferred, a choice used as each type
+   it may be, overloads chosen by result, and of the unchecked ones a list
    of Chars the checker types as a String shows as one, typed patterns
    choose by the type the checker inferred, overloads chosen by result. 107 of the 121
    programs in `examples/` print what the TypeScript interpreter prints. Known gaps: cycles between values (an
