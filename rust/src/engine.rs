@@ -396,6 +396,17 @@ impl Engine {
         if let Some(joined) = self.travelling(name, clauses, env)? {
             return Ok(joined);
         }
+        // (One whose length its index makes, F 0 a = [] and F (Succ k) a =
+        // a :: F k a, is a family of lists, known by that length; those
+        // counting n are one type, Vect.)
+        if upper(name) {
+            if let Some(step) = self.counting_of(name, clauses, env)? {
+                let shown: Rc<str> = if step == 1 { "Vect".into() } else { name.clone() };
+                let t = Rc::new(Value::Type(Rc::new(TypeV { name: shown, arguments: vec![], family: None, choices: vec![], refine: None, counts: Some(step), description: None })));
+                self.bind_names(env, vec![(name.clone(), t.clone())]);
+                return Ok(t);
+            }
+        }
         let previous = env.get(name);
         // (A collection's name given a parameter assigns an item: arr i = 9
         // reads i as the index, an expression.)
@@ -488,6 +499,67 @@ impl Engine {
         Ok(held)
     }
 
+    // How many items each step of a type function of lists adds, read off
+    // its two clauses by induction (src/ast.ts countingOf): a base of no
+    // items at zero, and a step of so many items before the function at k.
+    fn counting_of(&mut self, name: &Rc<str>, clauses: &[Clause], env: &Env) -> Result<Option<usize>> {
+        if clauses.len() != 2 || clauses.iter().any(|c| c.params.len() != 2) {
+            return Ok(None);
+        }
+        // (The names a pattern writes, read: Zero is 0, Succ the successor.)
+        let bound = |e: &mut Engine, p: &Pattern| -> Result<Option<V>> {
+            match p {
+                Pattern::Constr { tag, .. } => match env.get(tag) {
+                    Some(v) => Ok(Some(e.force(&v)?)),
+                    None => Ok(None),
+                },
+                _ => Ok(None),
+            }
+        };
+        let mut zero = vec![];
+        for c in clauses {
+            let z = match &c.params[0] {
+                Pattern::Int(k) => k.is_zero(),
+                p @ Pattern::Constr { args, .. } if args.is_empty() => matches!(bound(self, p)?.as_deref(), Some(Value::Num(Numeric::Int(k), _)) if k.is_zero()),
+                _ => false,
+            };
+            zero.push(z);
+        }
+        let Some(at) = zero.iter().position(|z| *z) else { return Ok(None) };
+        let (base, step) = (&clauses[at], &clauses[1 - at]);
+        let (Pattern::Var(_), Pattern::Var(element)) = (&base.params[1], &step.params[1]) else { return Ok(None) };
+        let successor = matches!(bound(self, &step.params[0])?.as_deref(), Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, a)) if &**n == "intrinsics.successor" && a.is_empty());
+        let k = match &step.params[0] {
+            Pattern::Constr { args, .. } if args.len() == 1 && successor => match &args[0] {
+                Pattern::Var(k) => k.clone(),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        // (The base: no items; the step: elements :: F k a.)
+        if !matches!(&*bare_block(&base.body), Expr::List { v, .. } if v.is_empty()) {
+            return Ok(None);
+        }
+        let is = |e: &E, v: &str| matches!(&*bare_block(e), Expr::Var(n) if &**n == v);
+        let mut scale = 0;
+        let mut rest = bare_block(&step.body);
+        while let Expr::Binop { op, l, r, .. } = &*rest.clone() {
+            if &**op != "::" || !is(l, element) {
+                break;
+            }
+            scale += 1;
+            rest = bare_block(r);
+        }
+        let mut args = vec![];
+        while let Expr::App { f, a, .. } = &*rest.clone() {
+            args.insert(0, a.clone());
+            rest = bare_block(f);
+        }
+        if scale == 0 || !is(&rest, name) || args.len() != 2 || !is(&args[0], &k) || !is(&args[1], element) {
+            return Ok(None);
+        }
+        Ok(Some(scale))
+    }
     // A capitalized definition names the type it gives (a lowercase one binds
     // it as it is): a scalar type names a subtype (Money = Float: a Float
     // wherever one is accepted, keeping its name), as does a refinement of
@@ -3303,6 +3375,22 @@ impl Engine {
                     // (A function is taken apart by the intrinsics that build
                     // one: Lambda ps b, one clause's patterns and body as code;
                     // Union fs, several clauses' one-clause functions.)
+                    // (A natural number is Succ k, read as (n : UInt) converts:
+                    // k one less, a UInt.)
+                    Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, applied)) if applied.is_empty() && &**n == "intrinsics.successor" && args.len() == 1 => {
+                        let x = self.base_value(v)?;
+                        let natural = match &*x {
+                            Value::Num(n, _) => numbers::cast_numeric("UInt", n, false).ok(),
+                            _ => None,
+                        };
+                        match natural {
+                            Some(Numeric::Int(k)) if !k.is_zero() => {
+                                let less = typed_num(Numeric::Int(k.sub(&BigInt::from_i64(1))), Some("UInt".into()));
+                                self.matches(&args[0], &less, env, binds)
+                            }
+                            _ => Ok(false),
+                        }
+                    }
                     Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, applied)) if applied.is_empty() && (&**n == "intrinsics.lambda" || &**n == "intrinsics.union") => {
                         let x = self.force(v)?;
                         if !Engine::callable(&x) {

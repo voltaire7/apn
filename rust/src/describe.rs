@@ -1176,3 +1176,8 @@ pub fn expr_head(engine: &mut Engine, e: &E, env: &Env) -> Option<Rc<str>> {
         _ => None,
     }
 }
+
+// A value as it stands, through thunks already evaluated.
+pub fn settled_value(v: &V) -> V {
+    settled(v)
+}
