@@ -18,7 +18,7 @@ const STACK_LIMIT: usize = 20_000;
 // The natives: name and arity. Those the prelude also defines (MODELED in
 // src/natives.ts) run as themselves; their definitions are what they mean.
 const NATIVES: &[(&str, usize)] = &[
-    ("intrinsics.match", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
+    ("intrinsics.match", 2), ("$intersection", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
     ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
     ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
     ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3), ("intrinsics.bind", 2),
@@ -4988,6 +4988,19 @@ impl Engine {
             self.remember_type(&x, tf.clone());
             return Ok(x);
         }
+        // (A refinement's value is its base's, for which its condition holds.)
+        if let Value::Type(ty) = &*tf {
+            if let (Some(cond), [base]) = (&ty.refine, ty.choices.as_slice()) {
+                let (cond, base, name) = (cond.clone(), base.clone(), ty.name.clone());
+                let made = self.ascribe(&base, v)?;
+                let ok = self.apply_value(&cond, made.clone())?;
+                if self.truthy(&ok)? {
+                    return Ok(made);
+                }
+                let shown = show::render(self, &made, false)?;
+                return err(format!("{shown} is not in {}", if name.is_empty() { "the refinement" } else { &name }));
+            }
+        }
         if matches!(&*tf, Value::Type(t) if &*t.name == "Type" && t.family.is_none()) {
             let x = self.force(&v)?;
             if let Some((_, _, made)) = self.written_type(&x) {
@@ -6302,8 +6315,33 @@ impl Engine {
                     }
                     acc
                 } else {
-                    return err("an intersection of types is not yet supported by the Rust interpreter");
+                    // (Of types: the first's values that are in each other.)
+                    for t in &forced {
+                        if !self.is_type_value(t)? {
+                            let shown = show::render(self, t, false)?;
+                            return err(format!("an intersection is of types or of values, and {shown} is not a type"));
+                        }
+                    }
+                    if forced.len() == 1 {
+                        return Ok(Step::Val(forced[0].clone()));
+                    }
+                    let mut names = vec![];
+                    for t in &forced {
+                        names.push(show::render(self, t, false)?);
+                    }
+                    let test = Rc::new(Value::Native(Native { kind: NativeKind::Named("$intersection".into()), arity: 2 }, vec![list_of(forced[1..].to_vec())]));
+                    Rc::new(Value::Type(Rc::new(TypeV { name: names.join(" & ").into(), arguments: vec![], family: None, choices: vec![forced[0].clone()], refine: Some(test), counts: None, description: None, read: false })))
                 }
+            }
+            "$intersection" => {
+                let mut all = true;
+                for t in self.elements(&args[0])? {
+                    if self.member(&t, &args[1])?.is_none() {
+                        all = false;
+                        break;
+                    }
+                }
+                boolean(all)
             }
             "intrinsics.refine" => {
                 let base = self.force(&args[0])?;
