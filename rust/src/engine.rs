@@ -1064,14 +1064,25 @@ impl Engine {
         if !self.is_list(v)? {
             return Ok(false);
         }
-        let known = |p: &Pattern, binds: &Vec<(Rc<str>, V)>| -> Option<V> {
-            match p {
+        // (A name the clause bound already is known; one bound outside it is
+        // known when it is a size or a type, else the pattern's own name.)
+        let known = |e: &mut Engine, p: &Pattern, binds: &Vec<(Rc<str>, V)>| -> Result<Option<V>> {
+            Ok(match p {
                 Pattern::Int(k) => Some(num(Numeric::Int(k.clone()))),
-                Pattern::Var(n) => binds.iter().rev().find(|(m, _)| m == n).map(|(_, x)| x.clone()).or_else(|| env.get(n)),
+                Pattern::Var(n) => match binds.iter().rev().find(|(m, _)| m == n) {
+                    Some((_, x)) => Some(x.clone()),
+                    None => match env.get(n) {
+                        Some(x) => {
+                            let y = e.force(&x)?;
+                            (matches!(&*y, Value::Num(..)) || e.is_type_value(&y)?).then_some(x)
+                        }
+                        None => None,
+                    },
+                },
                 _ => None,
-            }
+            })
         };
-        let wanted = match known(size, binds) {
+        let wanted = match known(self, size, binds)? {
             Some(n) => match &*self.force(&n)? {
                 Value::Num(Numeric::Int(k), _) => Some(k.to_i64().unwrap_or(-1).max(-1) as i128 * step as i128),
                 _ => return Ok(false),
@@ -1099,11 +1110,19 @@ impl Engine {
             }
             _ => {}
         }
+        // (An element type an empty list left open, the variable itself, is
+        // settled by these items.)
         let element_type = match element {
-            Pattern::Var(n) => known(element, binds).or_else(|| {
-                let _ = n;
-                None
-            }),
+            Pattern::Var(n) => {
+                let open = binds.iter().rposition(|(m, x)| m == n && matches!(&**x, Value::Type(t) if t.name == *n && t.family.is_none()));
+                match open {
+                    Some(i) if !items.is_empty() => {
+                        binds.remove(i);
+                        None
+                    }
+                    _ => known(self, element, binds)?,
+                }
+            }
             Pattern::Constr { tag, args, .. } if args.is_empty() => Some(self.lookup(tag, env)?),
             _ => None,
         };
@@ -1120,9 +1139,20 @@ impl Engine {
             None => {
                 if let Pattern::Var(n) = element {
                     // (A type variable reads no element: a is the elements'
-                    // type, computed only if used.)
+                    // type, computed only if used; an empty list's is the one
+                    // it was made as, else a itself.)
+                    let given = self.force(v)?;
+                    let declared = self.declared_of(&given).and_then(|t| match &*t {
+                        Value::Type(u) if u.counts.is_some() && u.arguments.len() == 2 => Some(u.arguments[1].clone()),
+                        _ => None,
+                    });
                     let held = items.clone();
-                    let t = deferred(move |e| if held.is_empty() { Ok(type_named("_")) } else { e.union_of_types(&held) });
+                    let name = n.clone();
+                    let t = if held.is_empty() {
+                        declared.unwrap_or_else(|| type_named(&name))
+                    } else {
+                        deferred(move |e| e.union_of_types(&held))
+                    };
                     binds.push((n.clone(), t));
                 }
                 converted = items;
