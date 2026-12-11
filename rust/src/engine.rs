@@ -3919,14 +3919,27 @@ impl Engine {
                 match &n.kind {
                     NativeKind::Named(name) => self.call_native(name, args),
                     NativeKind::Contract { target, from, to } => {
-                        let (target, from, to) = (target.clone(), from.clone(), to.clone());
+                        let (target, from, written) = (target.clone(), from.clone(), to.clone());
+                        let mut to = written.clone();
                         let input = self.conform(&from, args[0].clone())?;
+                        // (Each call decides the contract's type variable from
+                        // its argument: with a -> a, 1 makes a Int, so the
+                        // result must be one.)
+                        if let Value::Type(v) = &*self.force(&from)? {
+                            if lower(&v.name) && v.arguments.is_empty() && v.family.is_none() && !matches!(&*v.name, "_" | "$any") {
+                                let x = self.force(&input)?;
+                                if !matches!(&*x, Value::Nil | Value::Cons(..) | Value::Range(..) | Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) | Value::Io(_) | Value::Pending(_)) {
+                                    let t = self.type_of(&x)?;
+                                    to = self.substituted(&to, &v.name, &t)?;
+                                }
+                            }
+                        }
                         let result = self.apply_value(&target, input)?;
                         match self.conform(&to, result) {
                             Ok(x) => Ok(Step::Val(x)),
                             // (A function contract names itself when its result fails.)
                             Err(e) if e.kind == Kind::Runtime => {
-                                let t = Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, to.clone()], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })));
+                                let t = Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, written], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })));
                                 let (whole, result) = (show::render(self, &t, false)?, show::render(self, &to, false)?);
                                 Err(runtime(format!("function contract {whole}: the result is not {result} ({})", e.message)))
                             }
@@ -4371,6 +4384,22 @@ impl Engine {
         }
     }
 
+    // A type with a type variable replaced: a in List a, a -> a.
+    fn substituted(&mut self, t: &V, name: &str, with: &V) -> Result<V> {
+        let x = self.force(t)?;
+        let Value::Type(u) = &*x else { return Ok(x) };
+        if &*u.name == name && u.arguments.is_empty() && u.family.is_none() {
+            return Ok(with.clone());
+        }
+        if u.arguments.is_empty() {
+            return Ok(x);
+        }
+        let mut arguments = vec![];
+        for a in u.arguments.clone() {
+            arguments.push(self.substituted(&a, name, with)?);
+        }
+        Ok(Rc::new(Value::Type(Rc::new(TypeV { arguments, ..clone_type(u) }))))
+    }
     // name as a scope extends the prelude's: other than the prelude's own,
     // clauses defined on it. A function merely named so (get url = ...)
     // extends nothing.
@@ -7072,9 +7101,13 @@ impl Engine {
         } else {
             env
         };
-        let to = match self.eval(&body, &env) {
-            Ok(t) => t,
-            Err(_) => return Ok(None),
+        // (_ as the result is any type: Int -> _.)
+        let to = match &*parser::bare_type(&body) {
+            Expr::Placeholder => type_named("_"),
+            _ => match self.eval(&body, &env) {
+                Ok(t) => t,
+                Err(_) => return Ok(None),
+            },
         };
         let to = match self.function_type(&to)? {
             Some(t) => t,
