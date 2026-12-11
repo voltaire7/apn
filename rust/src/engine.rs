@@ -762,12 +762,26 @@ impl Engine {
         self.importing.insert(key.clone());
         let value = match file {
             Some(path) => self.run_module_file(&path),
+            // (A folder's modules are all imported with it, their instances
+            // joining their methods; the folder is its record already while
+            // they run, as they may import it.)
             None => {
-                let fields = entries.into_iter().map(|(name, spec)| {
+                let fields: Vec<(Rc<str>, V)> = entries.iter().map(|(name, spec)| {
+                    let spec = spec.clone();
                     let v = deferred(move |e| e.import_module(&spec));
                     (Rc::<str>::from(name.as_str()), v)
                 }).collect();
-                Ok(Rc::new(Value::Record(fields)))
+                let record = Rc::new(Value::Record(fields.clone()));
+                self.modules.insert(key.clone(), record.clone());
+                // (Imported by one of its own entries, std/sequence importing
+                // std, it imports each when first read: another may need the
+                // one being imported.)
+                let running = self.importing.iter().any(|k| *k != key && k.starts_with(&key));
+                let imported = if running { Ok(()) } else { fields.iter().try_for_each(|(_, v)| self.force(v).map(|_| ())) };
+                if imported.is_err() {
+                    self.modules.remove(&key);
+                }
+                imported.map(|()| record)
             }
         };
         self.importing.remove(&key);

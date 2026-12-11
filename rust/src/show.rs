@@ -164,6 +164,8 @@ fn compound(e: &mut Engine, v: &V) -> Result<bool> {
         }
         Value::Variant { fields, .. } => !fields.is_empty(),
         Value::Io(_) | Value::Closure { .. } | Value::Clauses(..) => true,
+        // (A function under its type's contract shows as both.)
+        Value::Native(Native { kind: NativeKind::Contract { .. }, .. }, _) => true,
         Value::Native(_, applied) => !applied.is_empty(),
         Value::Num(_, _) | Value::Type(_) => render(e, &v, false)?.contains(char::is_whitespace),
         _ => false,
@@ -385,11 +387,31 @@ fn undecided_text(e: &mut Engine, v: &V, nested: bool) -> Result<String> {
             if nested {
                 return Ok(format!("{} {}", op, argument_text(e, x)?));
             }
+            // (The list's value first, lists being built in, then each
+            // instance's, as its source given the value.)
             let list = if throw { nil() } else { list_of(vec![x.clone()]) };
             let mut lines = vec![render(e, &list, false)?];
             for f in e.instances_of(op) {
-                let made = e.apply_value(&f, x.clone())?;
-                let text = render(e, &made, false)?;
+                let f = e.force(&f)?;
+                let text = match &*f {
+                    Value::Clauses(cf, applied) => {
+                        let mut given = applied.clone();
+                        given.push(x.clone());
+                        let partial = Rc::new(Value::Clauses(cf.clone(), given));
+                        match residual_text(e, &partial)? {
+                            Some(t) => t,
+                            None => {
+                                let made = e.apply_value(&f, x.clone())?;
+                                render(e, &made, false)?
+                            }
+                        }
+                    }
+                    Value::Native(..) => {
+                        let made = e.apply_value(&f, x.clone())?;
+                        render(e, &made, false)?
+                    }
+                    _ => format!("{} {}", render(e, &f, false)?, argument_text(e, x)?),
+                };
                 if !lines.contains(&text) {
                     lines.push(text);
                 }
