@@ -1,7 +1,7 @@
 advent-of-code.jsonl 1
 array.jsonl 1-48
 arrow-expression.jsonl 1-5
-ascription.jsonl 1-35 38-55
+ascription.jsonl 1-55
 association-list-lookup.jsonl 1-18
 bigint.jsonl 1-37
 brace-lambda.jsonl 1-6
@@ -97,12 +97,12 @@ top-level-layout.jsonl 1-5
 truthiness.jsonl 1-22
 type-description.jsonl 1-45
 type-level-evaluation.jsonl 1-5
-type-shape-pattern.jsonl 1-4 6-15 17-20
+type-shape-pattern.jsonl 1-20
 type-system.jsonl 1-99
 typed-pattern-forms.jsonl 1-29 42-47 57-62
-use.jsonl 1-12 15-20
+use.jsonl 1-13 15-20
 variant-arithmetic.jsonl 1-18
-variant-index.jsonl 1-12 15
+variant-index.jsonl 1-15
 variant-type.jsonl 1-34
 vect-pattern.jsonl 1-17 19-22 24-35
 wildcard-schema.jsonl 1-8 10-18 21-28 30-35

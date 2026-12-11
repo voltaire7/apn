@@ -1925,7 +1925,7 @@ impl Engine {
         }
         *here = scope_after;
         let value = match names.as_slice() {
-            [(n, v)] if matches!(&**x, Expr::StmDef { .. } | Expr::PatDef { .. }) => list_of(vec![string(n), v.clone()]),
+            [(n, v)] if matches!(&**x, Expr::StmDef { .. } | Expr::PatDef { .. }) || is_use(x).is_some() => list_of(vec![string(n), v.clone()]),
             _ => list_of(names.iter().map(|(n, v)| list_of(vec![string(n), v.clone()])).collect()),
         };
         Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written { expr: x.clone(), env: before, item: std::cell::Cell::new(true), call: false }))))
@@ -3913,6 +3913,7 @@ impl Engine {
                 }
                 err(format!("index {} out of range", n_text(n)))
             }
+            (Value::Nil | Value::Cons(..) | Value::Range(..), _) => err("indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates"),
             _ => err(format!("cannot call a non-function ({})", show::kind_name(v))),
         }
     }
@@ -3921,8 +3922,9 @@ impl Engine {
     // (North is 0 in Direction = North | East | ...).
     fn enumeration_index(&mut self, k: &V) -> Result<Option<i64>> {
         let k = self.force(k)?;
+        // (An enumeration's value: its type's constructors all take nothing.)
         if let Value::Variant { tag, fields, family: Some(f) } = &*k {
-            if fields.is_empty() {
+            if fields.is_empty() && f.def.parameters.is_empty() && f.def.variants.iter().all(|v| v.arity == 0 && v.result.is_none()) {
                 return Ok(f.def.variants.iter().position(|v| v.tag == *tag).map(|i| i as i64));
             }
         }
@@ -4617,6 +4619,37 @@ impl Engine {
                 args.push((**value).clone());
                 let Expr::Var(tag) = &*head else { return Ok(false) };
                 self.type_apart(tag, &args, v, env, binds)
+            }
+            // (A record type whose fields name free type variables binds each
+            // to its field's type: (v : [x = t]) given [x = 1] binds t to Int.)
+            Pattern::Schema { type_, value, .. } if matches!(&*parser::bare_type(type_), Expr::Record { v, .. } if v.iter().any(|(_, x)| matches!(&**x, Expr::Var(n) if lower(n) && env.get(n).is_none() && !binds.iter().any(|(m, _)| m == n)))) => {
+                let Expr::Record { v: slots, .. } = &*parser::bare_type(type_) else { unreachable!() };
+                let x = self.force(v)?;
+                let Value::Record(fields) = &*x else { return Ok(false) };
+                let fields = fields.clone();
+                for (k, t) in slots {
+                    let Some((_, f)) = fields.iter().rev().find(|(n, _)| n == k) else { return Ok(false) };
+                    match &**t {
+                        Expr::Var(n) if lower(n) && env.get(n).is_none() => {
+                            let found = self.type_of(f)?;
+                            if let Some((_, bound)) = binds.iter().rev().find(|(m, _)| m == n) {
+                                let bound = bound.clone();
+                                if !self.equal(&bound, &found)? {
+                                    return Ok(false);
+                                }
+                            } else {
+                                binds.push((n.clone(), found));
+                            }
+                        }
+                        _ => {
+                            let want = self.eval(t, env)?;
+                            if self.pattern_member(&want, f)?.is_none() {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                }
+                self.matches(value, v, env, binds)
             }
             Pattern::Schema { type_, value, .. } => {
                 // (A lowercase name the type leaves unbound captures the value's type.)
@@ -6895,7 +6928,11 @@ impl Engine {
                     let given = self.type_of(&v)?;
                     let given = show::render(self, &given, false)?;
                     let union = matches!(&*tf, Value::Type(u) if u.choices.len() > 1 && u.refine.is_none());
-                    // (A built-in type's constructor names what it expects.)
+                    // (A built-in type's constructor names what it expects;
+                    // a String's are Chars.)
+                    if matches!(&*tf, Value::Type(u) if &*u.name == "String" && u.family.is_none()) && self.is_list(&v)? {
+                        return err("a String is a list of Char values");
+                    }
                     if let Value::Type(u) = &*tf {
                         if self.checking.is_none() && u.family.is_none() && u.arguments.is_empty() && u.choices.is_empty() && u.refine.is_none() && u.counts.is_none() && upper(&u.name) && &*u.name != "Bool" && TYPE_NAMES.contains(&&*u.name) {
                             return err(format!("{0} constructor expects a {0} value", u.name));
