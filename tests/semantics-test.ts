@@ -328,6 +328,20 @@ print (to String [[1 + 1], [3]])
 print (format "% %" [1 + 2, [4 + 5]])
 `, ["[[0,10],[1,20]]", "[x = 1, y = 2]", "[[2],[3]]", "3 [9]"]);
 
+// A String joined with a parameter given a String is a String, as with the
+// String itself: the parameter names a value already made, so reading it runs
+// nothing (a computed argument, not read yet, gives no name).
+example("a String joined with a String parameter is a String", `
+greet who = {
+    print ("hi " ++ who)
+    return (length who)
+}
+letters <- greet "Ada"
+print letters
+shout who = print (who ++ "!")
+shout "Bo"
+`, ["hi Ada", "3", "Bo!"]);
+
 failure("a demanded invalid tail reports a list error",
     "print (take 2 (1::2))", "expected a list");
 example("cons patterns bind at statement level", `

@@ -1045,10 +1045,15 @@ export class Interpreter {
         return text?.kind === "string" ? text.v : undefined;
     }
     // Whether a value is evaluated already (reading it runs nothing).
-    // (A literal, written in place, is made without reading anything.)
-    private known(v: Value): boolean {
-        if (v.kind === "thunk" && !v.value) return ["list", "record", "string", "int", "float", "char", "bool"].includes(v.body.t);
-        return v.kind !== "thunk" && v.kind !== "deferred" || !!v.value && this.known(v.value);
+    // (A literal, written in place, is made without reading anything; so is
+    // a name for a value that is known, a parameter given "Ada".)
+    private known(v: Value, depth = 0): boolean {
+        if (v.kind === "thunk" && !v.value) {
+            if (["list", "record", "string", "int", "float", "char", "bool"].includes(v.body.t)) return true;
+            const bound = v.body.t === "var" && v.env && depth < 64 ? v.env.get(v.body.name) : undefined;
+            return !!bound && this.known(bound, depth + 1);
+        }
+        return v.kind !== "thunk" && v.kind !== "deferred" || !!v.value && this.known(v.value, depth + 1);
     }
     // A list carrying the String name, its cells read as they are needed: a
     // String not stored as text. "" when it is empty.

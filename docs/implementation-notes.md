@@ -31,7 +31,10 @@ alongside the code, and don't restate the user-facing rules here.
   tail calls names after it ends (`namedBy`, lazily: items of a `List
   String` cell by cell, a variant's fields by its constructor's field types).
   A place recorded only while typing one call's body (`callTyped`) holds that
-  call's types, not every run's, so it says nothing. The prelude's places are
+  call's types, not every run's, so it says nothing. Where no type names a
+  join, its sides' names do (`operate`), read only from a side that is
+  `known`: evaluated, a literal, or a name for one that is (a parameter
+  given `"Ada"`), so naming never evaluates an operand. The prelude's places are
   recorded once, under `PRELUDE_FILE` (`PRELUDE_PLACES`).
   A String not stored as text is a `cons` whose cells carry `named:
   "String"` (`lazyString`), which display and `typeOf` take as a String, and
