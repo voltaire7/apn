@@ -295,7 +295,8 @@ impl Engine {
             || m.starts_with("lossy conversion to Int; round explicitly")
             || m.starts_with("unbound variable '")
             || m.starts_with("operator '") && m.contains("' cannot combine ")
-            || m.starts_with("cannot append ");
+            || m.starts_with("cannot append ")
+            || m.starts_with("cannot use ") && m.ends_with(" is required");
         if let Some(rest) = m.strip_prefix("Vect length mismatch: ") {
             e.message = format!("length mismatch: {rest}");
         } else if !decided {
@@ -457,7 +458,17 @@ impl Engine {
                         last = v;
                     }
                 }
-                TopLevel::Def { name, clauses } => last = self.eval_def(name, clauses, env)?,
+                TopLevel::Def { name, clauses } => {
+                    last = self.eval_def(name, clauses, env)?;
+                    // (A static run reads a typed value where it is defined:
+                    // x : Int8 = 300 fails there.)
+                    if self.checking.is_some() && clauses.len() == 1 && clauses[0].params.is_empty() && matches!(&*clauses[0].body, Expr::App { ascribed: true, .. }) {
+                        let v = self.reference(&last)?;
+                        if !matches!(&*v, Value::Io(_) | Value::Pending(_)) {
+                            show::render(self, &v, false)?;
+                        }
+                    }
+                }
                 TopLevel::PatDef { pattern, value, eager, update } => last = self.pattern_binding(pattern, value, *eager, env, update.as_ref())?,
                 TopLevel::Expr(e) => {
                     if let Some(opened) = is_use(e) {
@@ -6377,6 +6388,11 @@ impl Engine {
         let (n, given) = match &*x {
             Value::Num(n, t) => (n.clone(), t.clone()),
             Value::Char(c) => (Numeric::Int(BigInt::from_i64(*c as i64)), Some("Char".into())),
+            _ if self.checking.is_some() => {
+                let t = self.type_of(&x)?;
+                let shown = show::render(self, &t, false)?;
+                return err(format!("cannot use {shown} where {name} is required"));
+            }
             _ => return err(format!("{} expects a number", name)),
         };
         let explicit = ["Float", "Float32", "Float64"].contains(&name);
@@ -6502,6 +6518,9 @@ impl Engine {
                     let given = self.type_of(&v)?;
                     let given = show::render(self, &given, false)?;
                     let union = matches!(&*tf, Value::Type(u) if u.choices.len() > 1 && u.refine.is_none());
+                    if self.checking.is_some() && !union {
+                        return err(format!("cannot use {} where {} is required", given, show::render(self, &tf, false)?));
+                    }
                     err(format!("{} is not {} {}", given, if union { "one of" } else { "a" }, show::render(self, &tf, false)?))
                 }
             },
