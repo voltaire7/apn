@@ -3055,7 +3055,16 @@ impl Engine {
                         let (target, from, to) = (target.clone(), from.clone(), to.clone());
                         let input = self.conform(&from, args[0].clone())?;
                         let result = self.apply_value(&target, input)?;
-                        Ok(Step::Val(self.conform(&to, result)?))
+                        match self.conform(&to, result) {
+                            Ok(x) => Ok(Step::Val(x)),
+                            // (A function contract names itself when its result fails.)
+                            Err(e) if e.kind == Kind::Runtime => {
+                                let t = Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, to.clone()], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })));
+                                let (whole, result) = (show::render(self, &t, false)?, show::render(self, &to, false)?);
+                                Err(runtime(format!("function contract {whole}: the result is not {result} ({})", e.message)))
+                            }
+                            Err(e) => Err(e),
+                        }
                     }
                     // (A constructor given a type for each field is the type
                     // of the values it makes: Box Int.)
@@ -4024,6 +4033,20 @@ impl Engine {
                 }
                 self.matches(value, v, env, binds)
             }
+            Pattern::Schema { type_, value, .. } if free_head(type_).is_some_and(|h| env.get(&h).is_none() && !binds.iter().any(|(n, _)| *n == h)) => {
+                // (The same written as a lambda's parameter: t x -> ... is
+                // (x : t), t free.)
+                let mut args = vec![];
+                let mut head = parser::bare_type(type_);
+                while let Expr::App { f, a, .. } = &*head.clone() {
+                    let Some(p) = expr_pattern(&parser::bare_type(a)) else { return Ok(false) };
+                    args.insert(0, p);
+                    head = f.clone();
+                }
+                args.push((**value).clone());
+                let Expr::Var(tag) = &*head else { return Ok(false) };
+                self.type_apart(tag, &args, v, env, binds)
+            }
             Pattern::Schema { type_, value, .. } => {
                 // (A lowercase name the type leaves unbound captures the value's type.)
                 // (On a record, the names of a list pattern take its fields:
@@ -4164,6 +4187,11 @@ impl Engine {
                     Some(x) => self.matches(&value[0], &x, env, binds),
                     None => Ok(false),
                 }
+            }
+            // (A pattern headed by a free name takes a type apart: t x given
+            // List Int binds t to List and x to Int; t1 n t2, Vect 3 Float.)
+            Pattern::Constr { tag, args, head: true, .. } if env.get(tag).is_none() && !binds.iter().any(|(n, _)| n == tag) => {
+                self.type_apart(tag, args, v, env, binds)
             }
             Pattern::Constr { tag, args, .. } => {
                 let bound = env.get(tag);
@@ -4494,6 +4522,30 @@ impl Engine {
     // A method's instances, oldest first.
     pub fn instances_of(&self, method: &str) -> Vec<V> {
         self.instances.get(method).cloned().unwrap_or_default()
+    }
+    // A type value taken apart by a pattern headed by a free name: the
+    // name binds the type's head, the patterns after it its arguments.
+    fn type_apart(&mut self, tag: &Rc<str>, args: &[Pattern], v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        let x = self.force(v)?;
+        let (head, arguments) = if let Some((name, written, made)) = self.written_type(&x) {
+            let _ = made;
+            (type_named(&name), written)
+        } else {
+            match &*x {
+                Value::Type(t) if !t.arguments.is_empty() => (Rc::new(Value::Type(Rc::new(TypeV { name: t.name.clone(), arguments: vec![], family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts, description: None, read: false }))), t.arguments.clone()),
+                _ => return Ok(false),
+            }
+        };
+        if arguments.len() != args.len() {
+            return Ok(false);
+        }
+        binds.push((tag.clone(), head));
+        for (p, a) in args.iter().zip(&arguments) {
+            if !self.matches(p, a, env, binds)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
     // The type an instance makes: its constructor's, or its result's head.
     fn instance_head(&mut self, f: &V) -> Result<Option<Rc<str>>> {
@@ -6187,6 +6239,9 @@ impl Engine {
 
     fn array_arithmetic(&mut self, op: &str, left: &V, right: &V, broadcast: bool) -> Result<V> {
         let (l, r) = (self.force(left)?, self.force(right)?);
+        // (An item of a type the program declares is what its to instance
+        // makes: [North,East] + 1.)
+        let (l, r) = (self.arithmetic_value(&l)?, self.arithmetic_value(&r)?);
         // (Two plain numbers of one exactness: their arithmetic, read in place.)
         if let (Value::Num(x, None), Value::Num(y, None)) = (&*l, &*r) {
             if op != "%" && op != "^" && numbers::exact(x) == numbers::exact(y) {
@@ -8568,3 +8623,27 @@ fn ambiguous(p: &Pending) -> crate::error::Error {
 
 // What a dot on a list is told (src/errors.ts LIST_FIELDS).
 const LIST_FIELDS: &str = "a list's items are its positions (xs 0); apply each function to its value with zipWith ($) fs xs";
+
+// The lowercase name heading a type expression applied to arguments (t x,
+// t1 1), if it is one.
+fn free_head(t: &E) -> Option<Rc<str>> {
+    let mut head = parser::bare_type(t);
+    while let Expr::App { f, .. } = &*head.clone() {
+        head = f.clone();
+    }
+    match &*head {
+        Expr::Var(n) if lower(n) => Some(n.clone()),
+        _ => None,
+    }
+}
+// An expression written where a pattern goes: a name, a literal.
+fn expr_pattern(e: &E) -> Option<Pattern> {
+    Some(match &**e {
+        Expr::Var(n) if &**n == "_" => Pattern::Wildcard,
+        Expr::Var(n) if lower(n) => Pattern::Var(n.clone()),
+        Expr::Var(n) => Pattern::Constr { tag: n.clone(), args: vec![], typed: false, head: false },
+        Expr::Int(k) => Pattern::Int(k.clone()),
+        Expr::Placeholder => Pattern::Wildcard,
+        _ => return None,
+    })
+}
