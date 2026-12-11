@@ -3003,6 +3003,19 @@ impl Engine {
 
     pub fn type_of(&mut self, v: &V) -> Result<V> {
         let v = self.force(v)?;
+        // (A list's type is its items' types, exactly: [Int,String].)
+        if matches!(&*v, Value::Nil | Value::Cons(..)) {
+            let mut types = vec![];
+            let mut cur = v.clone();
+            while let Some((h, t)) = self.cell(&cur)? {
+                if types.len() > 100_000 {
+                    return Ok(type_named("List"));
+                }
+                types.push(self.type_of(&h)?);
+                cur = t;
+            }
+            return Ok(list_of(types));
+        }
         Ok(type_named(match &*v {
             Value::Num(n, t) => return Ok(type_named(numbers::numeric_type(n, t.as_deref()))),
             Value::Bool(_) => "Bool",
