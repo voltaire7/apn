@@ -129,6 +129,9 @@ pub struct Engine {
     // The list cells a String's type named: a list of Chars that is a
     // String, shown and typed as one (String = List Char).
     strings: HashMap<usize, std::rc::Weak<Value>>,
+    // The item types of empty lists made from lists that had items
+    // (tail ["a"] holds Strings, none of them).
+    empty_items: HashMap<usize, (std::rc::Weak<Value>, V)>,
     // The Char types type variables read off text (see text_char).
     text_chars: Vec<std::rc::Weak<Value>>,
     // Each union of list types given its arguments, made once (Pairs Int).
@@ -169,7 +172,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -1479,7 +1482,7 @@ impl Engine {
                     let held = items.clone();
                     let name = n.clone();
                     let t = if held.is_empty() {
-                        declared.unwrap_or_else(|| type_named(&name))
+                        declared.or_else(|| self.empty_item_type(&given)).unwrap_or_else(|| type_named(&name))
                     } else if self.textual(&given)? {
                         // (Text's items are Chars, read off a String.)
                         self.text_char()
@@ -3366,6 +3369,42 @@ impl Engine {
             }
             let named = e.named_string(m);
             e.force(&named)
+        })
+    }
+    // An empty list made from one whose items were of type t: of t still.
+    fn empty_of(&mut self, item_type: V) -> V {
+        let made = nil();
+        self.empty_items.retain(|_, (w, _)| w.strong_count() > 0);
+        self.empty_items.insert(Rc::as_ptr(&made) as *const u8 as usize, (Rc::downgrade(&made), item_type));
+        made
+    }
+    // The item type an empty list was made with, if it was.
+    fn empty_item_type(&self, v: &V) -> Option<V> {
+        self.empty_items.get(&(Rc::as_ptr(v) as *const u8 as usize)).filter(|(w, _)| w.upgrade().is_some_and(|h| Rc::ptr_eq(&h, v))).map(|(_, t)| t.clone())
+    }
+    // A list's result where it may be empty: an empty one keeps the item
+    // type of the list it came from (that list's first item's).
+    fn keep_item_type(&mut self, source: V, made: V) -> V {
+        deferred(move |e| {
+            let m = e.force(&made)?;
+            // (A list written there is read for it: its items still wait.)
+            let written = matches!(&*source, Value::Thunk(_, Some(w)) if matches!(&*w.expr, Expr::List { .. }));
+            if !matches!(&*m, Value::Nil) || !ready(&source, 0) && !written {
+                return Ok(m);
+            }
+            let src = e.force(&source)?;
+            if let Some(t) = e.empty_item_type(&src) {
+                return Ok(e.empty_of(t));
+            }
+            match e.cell(&src)? {
+                // (Only an item evaluated or written as a literal: take 0
+                // [fail 1] is [].)
+                Some((h, _)) if ready(&h, 0) || matches!(&*h, Value::Thunk(c, _) if matches!(&*c.borrow(), Thunk::Pending(x, _) if literal(x))) => {
+                    let t = e.type_of(&h)?;
+                    Ok(e.empty_of(t))
+                }
+                _ => Ok(m),
+            }
         })
     }
     // Whether a list cell is one a String's type named.
@@ -6093,7 +6132,8 @@ impl Engine {
             if items.len() as i64 != wanted {
                 return Ok(None);
             }
-            let made = list_of(items);
+            let open = matches!(&*self.force(&element)?, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any"));
+            let made = if items.is_empty() && !open { self.empty_of(element.clone()) } else { list_of(items) };
             self.remember_type(&made, t.clone());
             // (A Vect of text's Chars is a String.)
             if self.is_text_char(&element)? {
@@ -6218,6 +6258,14 @@ impl Engine {
                 if !self.is_list(&x)? {
                     None
                 } else {
+                    // (An empty list made from one of other items is none of
+                    // this list's: tail ["a"] is no List Int.)
+                    if let (Some(element), Some(held)) = (ty.arguments.first(), self.empty_item_type(&x)) {
+                        let open = matches!(&*self.force(element)?, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any"));
+                        if !open && !self.within(&held, element)? {
+                            return Ok(None);
+                        }
+                    }
                     match ty.arguments.first() {
                         // (A list of the Chars of text, a type variable read
                         // off a String, is a String: g "ab" with g (xs : List
@@ -8839,10 +8887,18 @@ impl Engine {
             },
             // (Text's tail is text.)
             "tail" => match self.cell(&a)? {
-                Some((_, t)) => {
+                Some((h, t)) => {
                     let whole = self.force(&a)?;
                     let named = self.is_named_string(&whole);
-                    if named { self.named_string(t) } else { t }
+                    if named {
+                        self.named_string(t)
+                    } else if ready(&t, 0) && matches!(&*self.force(&t)?, Value::Nil) {
+                        // (The rest of a one-item list holds its item's type.)
+                        let ty = self.type_of(&h)?;
+                        self.empty_of(ty)
+                    } else {
+                        t
+                    }
                 }
                 None => return err("tail of empty list"),
             },
@@ -8869,6 +8925,7 @@ impl Engine {
                 }
                 // (Taken from text, it is text: take 2 "abc" is "ab".)
                 let made = take(n.to_i64().unwrap_or(i64::MAX), args[1].clone());
+                let made = self.keep_item_type(args[1].clone(), made);
                 self.text_like(args[1].clone(), made)
             }
             "drop" => {
@@ -8889,6 +8946,7 @@ impl Engine {
             "filter" => {
                 let (f, xs) = (args[0].clone(), args[1].clone());
                 let made = filter_list(self, f, xs.clone())?;
+                let made = self.keep_item_type(xs.clone(), made);
                 return Ok(Step::Val(self.text_like(xs, made)));
             }
             "foldl" => {

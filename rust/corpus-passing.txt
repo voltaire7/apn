@@ -80,7 +80,7 @@ repl-colors.jsonl 1-10
 repl-regressions.jsonl 1-10
 scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
-semantics.jsonl 1-19 21-72 74-75 79-101 103-111 115 118-121 123-128 131-134 137-151 153 161-170 172
+semantics.jsonl 1-19 21-72 74-75 79-101 103-111 115 118-121 123-128 131-134 137-151 153-170 172
 single-field-assignment.jsonl 1-9
 sk.jsonl 3-14
 slot-replacement.jsonl 1-13
