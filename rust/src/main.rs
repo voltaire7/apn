@@ -40,6 +40,9 @@ fn run() -> i32 {
     if args.first().map(String::as_str) == Some("--corpus") {
         return if corpus::run(&args[1..]) { 0 } else { 1 };
     }
+    // (--check: the program is checked before it runs, as TypeScript's apn does.)
+    let checked = args.first().map(String::as_str) == Some("--check");
+    let args: Vec<String> = if checked { args[1..].to_vec() } else { args };
     let Some(file) = args.first() else {
         eprintln!("usage: apn FILE.apn | apn --corpus [--update] [--verbose] [NAME.jsonl ...]");
         return 2;
@@ -51,7 +54,7 @@ fn run() -> i32 {
             return 1;
         }
     };
-    let mut engine = match engine::Engine::new(false) {
+    let mut engine = match engine::Engine::new(checked) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("{}", e);

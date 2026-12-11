@@ -258,6 +258,7 @@ impl Engine {
         let mut env = scope(Some(&self.program), false);
         let result = self.run_in(&program.statements, &program.fixities, &mut env);
         let state = self.checking.take().unwrap_or_default();
+        if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("check: {:?} unknown={}", result.as_ref().err().map(|e| e.to_string()), state.unknown); }
         (self.instances, self.attachments, self.fixities, self.modules, self.budget) = saved;
         match result {
             Err(e) if e.kind == Kind::Runtime && !state.unknown => match self.type_error(e) {
@@ -301,15 +302,19 @@ impl Engine {
         Ok(match p {
             Pattern::Constr { tag, args, typed: true, .. } if args.len() == 1 => {
                 let Some(t) = env.get(tag) else { return Ok(None) };
-                let t = self.force(&t)?;
-                let x = self.force(v)?;
-                if !matches!(&*t, Value::Type(_)) || !matches!(&*x, Value::Num(..)) {
-                    return Ok(None);
+                match self.type_reason(&t, v)? {
+                    Some(r) => Some(r),
+                    None => self.mismatch_reason(&args[0], v, env)?,
                 }
-                match self.ascribe(&t, x.clone()) {
-                    Err(e) if e.kind == Kind::Runtime => Some(e.message),
-                    Err(e) => return Err(e),
-                    Ok(_) => self.mismatch_reason(&args[0], &x, env)?,
+            }
+            Pattern::Schema { type_, value, .. } => {
+                let t = match self.eval(type_, env) {
+                    Ok(t) => t,
+                    Err(_) => return Ok(None),
+                };
+                match self.type_reason(&t, v)? {
+                    Some(r) => Some(r),
+                    None => self.mismatch_reason(value, v, env)?,
                 }
             }
             Pattern::List(ps) => {
@@ -319,7 +324,7 @@ impl Engine {
                 }
                 let items = self.elements(&x)?;
                 if items.len() != ps.len() {
-                    return Ok(None);
+                    return Ok(Some(format!("length mismatch: expected {}, got {}", ps.len(), items.len())));
                 }
                 for (q, y) in ps.iter().zip(&items) {
                     if let Some(r) = self.mismatch_reason(q, y, env)? {
@@ -341,6 +346,35 @@ impl Engine {
                     }
                     _ => None,
                 }
+            }
+            _ => None,
+        })
+    }
+    // Why a type cannot take a value, where a number in it is out of a
+    // numeric type's range or a refinement: that failure, through a record
+    // template's fields.
+    fn type_reason(&mut self, t: &V, v: &V) -> Result<Option<String>> {
+        let mut t = self.force(t)?;
+        if let Some((_, _, made)) = self.written_type(&t) {
+            t = self.force(&made)?;
+        }
+        let x = self.force(v)?;
+        Ok(match (&*t, &*x) {
+            (Value::Type(_), Value::Num(..)) => match self.ascribe(&t, x.clone()) {
+                Err(e) if e.kind == Kind::Runtime => Some(e.message),
+                Err(e) => return Err(e),
+                Ok(_) => None,
+            },
+            (Value::Record(slots), Value::Record(fields)) => {
+                let fields = fields.clone();
+                for (k, st) in slots.clone() {
+                    if let Some((_, f)) = fields.iter().rev().find(|(n, _)| *n == k) {
+                        if let Some(r) = self.type_reason(&st, f)? {
+                            return Ok(Some(r));
+                        }
+                    }
+                }
+                None
             }
             _ => None,
         })
@@ -6353,6 +6387,20 @@ impl Engine {
             let x = shallow_copy(&x);
             self.remember_type(&x, tf.clone());
             return Ok(x);
+        }
+        // (A named refinement's failure names it: -1 is not in Positive.)
+        if let Value::Type(ty) = &*tf {
+            if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
+                let base = self.force(f.base.as_ref().unwrap())?;
+                if matches!(&*base, Value::Type(b) if b.refine.is_some()) && !matches!(&*self.force(&v)?, Value::Variant { family: Some(_), .. }) {
+                    if let Err(e) = self.ascribe(&base, v.clone()) {
+                        return Err(match e.message.split_once(" is not in ") {
+                            Some((shown, _)) => runtime(format!("{shown} is not in {}", f.name)),
+                            None => e,
+                        });
+                    }
+                }
+            }
         }
         // (A refinement's value is its base's, for which its condition holds.)
         if let Value::Type(ty) = &*tf {
