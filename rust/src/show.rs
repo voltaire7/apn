@@ -187,6 +187,10 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
         Value::Bool(b) => if *b { "True".into() } else { "False".into() },
         Value::Str(s, at) => if raw { s[*at..].to_string() } else { string_literal(&s[*at..]) },
         Value::Char(c) => if raw { c.to_string() } else { char_literal(*c) },
+        Value::Cons(..) if e.repeated_type(v)?.is_some() => {
+            let t = e.repeated_type(v)?.unwrap();
+            format!("[{}..]", render_in(e, &t, false, ancestors)?)
+        }
         Value::Nil | Value::Cons(..) => {
             let mut items: Vec<String> = vec![];
             let mut separator: Option<&str> = None;

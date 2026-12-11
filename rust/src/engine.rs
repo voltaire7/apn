@@ -2917,6 +2917,82 @@ impl Engine {
         }
     }
 
+    // typeOf a list: the list of its items' types, made as it is read ([1,"a"]
+    // gives [Int,String]); one whose cells come again repeats its type (ones =
+    // 1 :: ones gives [Int..]). Cells already made are followed at once, so
+    // such a list gives one; a tail still to compute is typed when read.
+    // (made holds each cell met, so no other takes its address meanwhile.)
+    fn item_types(&mut self, list: V, made: Rc<std::cell::RefCell<HashMap<usize, (V, V)>>>) -> Result<V> {
+        let mut first: Option<V> = None;
+        let mut open: Option<V> = None;
+        let link = |first: &mut Option<V>, open: &mut Option<V>, x: V| match open.take() {
+            Some(t) => {
+                if let Value::Thunk(cell, _) = &*t {
+                    *cell.borrow_mut() = Thunk::Done(x);
+                }
+            }
+            None => *first = Some(x),
+        };
+        let mut rest = list;
+        loop {
+            // (Cells come again only through tails already known: a tail
+            // still to compute starts afresh, so an endless list holds none.)
+            if first.is_some() && !ready(&rest, 0) {
+                let tail = rest.clone();
+                link(&mut first, &mut open, deferred(move |e| e.item_types(tail, Default::default())));
+                break;
+            }
+            let spine = self.force(&rest)?;
+            let key = Rc::as_ptr(&spine) as *const u8 as usize;
+            let known = made.borrow().get(&key).map(|(_, out)| out.clone());
+            if let Some(k) = known {
+                link(&mut first, &mut open, k);
+                break;
+            }
+            match self.cell(&spine)? {
+                None => {
+                    link(&mut first, &mut open, nil());
+                    break;
+                }
+                Some((h, t)) => {
+                    let tail = Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Busy), None));
+                    let out = cons(deferred(move |e| e.type_of(&h)), tail.clone());
+                    made.borrow_mut().insert(key, (spine.clone(), out.clone()));
+                    link(&mut first, &mut open, out);
+                    open = Some(tail);
+                    rest = t;
+                }
+            }
+        }
+        Ok(first.unwrap())
+    }
+    // [T..]: a list of a type that is its own tail, T repeated. Told without
+    // evaluating the tail, as far as it is known.
+    pub fn repeated_type(&mut self, v: &V) -> Result<Option<V>> {
+        let Value::Cons(head, tail) = &**v else { return Ok(None) };
+        let mut tail = tail.clone();
+        for _ in 0..64 {
+            if Rc::ptr_eq(&tail, v) {
+                return Ok(if self.is_type_value(head)? { Some(head.clone()) } else { None });
+            }
+            let next = match &*tail {
+                Value::Thunk(cell, _) => match &*cell.borrow() {
+                    Thunk::Done(x) => Some(x.clone()),
+                    Thunk::Pending(e, env) => match &**e {
+                        Expr::Var(n) => env.get(n),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            match next {
+                Some(x) => tail = x,
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
     // An operand of a type the program defines, met by one of another type,
     // converts the other through a to instance the program gave, and the
     // operator runs again: with to (Mod7 Int) (n : Int) = Mod7 n, Mod7 5 + 4
@@ -3399,16 +3475,7 @@ impl Engine {
         let v = self.force(v)?;
         // (A list's type is its items' types, exactly: [Int,String].)
         if matches!(&*v, Value::Nil | Value::Cons(..)) {
-            let mut types = vec![];
-            let mut cur = v.clone();
-            while let Some((h, t)) = self.cell(&cur)? {
-                if types.len() > 100_000 {
-                    return Ok(type_named("List"));
-                }
-                types.push(self.type_of(&h)?);
-                cur = t;
-            }
-            return Ok(list_of(types));
+            return self.item_types(v.clone(), Rc::new(std::cell::RefCell::new(HashMap::new())));
         }
         Ok(type_named(match &*v {
             Value::Num(n, t) => return Ok(type_named(numbers::numeric_type(n, t.as_deref()))),
@@ -5497,4 +5564,20 @@ fn canonical_type_text(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+// Whether a value is known without running anything: evaluated, or a name
+// for one that is.
+fn ready(x: &V, depth: usize) -> bool {
+    match &**x {
+        Value::Thunk(cell, _) => match &*cell.borrow() {
+            Thunk::Done(_) => true,
+            Thunk::Pending(e, env) if depth < 64 => match &**e {
+                Expr::Var(n) => env.get(n).is_some_and(|y| ready(&y, depth + 1)),
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => true,
+    }
 }
