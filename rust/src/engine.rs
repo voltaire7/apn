@@ -110,6 +110,10 @@ pub struct Engine {
     // (([1,2] : Vect 2 Int) is a Vect 2 Int), by the value.
     declared: HashMap<usize, (std::rc::Weak<Value>, V)>,
     declared_kept: usize,
+    // The cells a List T conversion made, with T: a tail already converted
+    // to the type is kept as it is, so a list made by recursion converts once.
+    converted: HashMap<usize, (std::rc::Weak<Value>, V)>,
+    converted_kept: usize,
     describing: HashSet<Rc<str>>,
     // The standard natives a module sees beside the prelude.
     standard: Env,
@@ -137,7 +141,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, converted: HashMap::new(), converted_kept: 64, describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -2406,6 +2410,31 @@ impl Engine {
         self.record_code.insert(Rc::as_ptr(&record) as *const u8 as usize, (Rc::downgrade(&record), items.to_vec(), outer));
         Ok(record)
     }
+    // A list with each item converted to a type as it is read; a tail already
+    // converted to the list's type kept as it is.
+    fn converted_list(&mut self, element: V, xs: V, list_type: V) -> V {
+        deferred(move |e| {
+            let given = e.force(&xs)?;
+            let key = Rc::as_ptr(&given) as *const u8 as usize;
+            let done = e.converted.get(&key).filter(|(held, _)| held.upgrade().is_some_and(|h| Rc::ptr_eq(&h, &given))).map(|(_, t)| t.clone());
+            if let Some(t) = done {
+                if e.equal(&t, &list_type)? {
+                    return Ok(given);
+                }
+            }
+            let Some((h, t)) = e.cell(&given)? else { return Ok(nil()) };
+            let el = element.clone();
+            let head = deferred(move |e| e.conform(&el, h.clone()));
+            let tail = e.converted_list(element.clone(), t, list_type.clone());
+            let out = cons(head, tail);
+            if e.converted.len() >= e.converted_kept {
+                e.converted.retain(|_, (r, _)| r.strong_count() > 0);
+                e.converted_kept = 2 * e.converted.len().max(32);
+            }
+            e.converted.insert(Rc::as_ptr(&out) as *const u8 as usize, (Rc::downgrade(&out), list_type.clone()));
+            Ok(out)
+        })
+    }
     // Remembers the type a value was made as (see declared).
     fn remember_type(&mut self, v: &V, t: V) {
         if self.declared.len() >= self.declared_kept {
@@ -3977,7 +4006,7 @@ impl Engine {
                     let list = v.clone();
                     binds.push((n.clone(), deferred(move |e| {
                         if matches!(&*e.force(&list)?, Value::Str(..)) {
-                            return Ok(type_named("Char"));
+                            return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "Char".into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None, read: true }))));
                         }
                         let items = e.elements(&list)?;
                         e.union_of_types(&items)
@@ -4487,7 +4516,20 @@ impl Engine {
                 Value::Pending(_) => Some(self.realize(&x, "IO")?),
                 _ => None,
             },
-            "List" => self.is_list(&x)?.then_some(x.clone()),
+            // (List T: each item converted to T as it is read; a String is a
+            // List a as it is.)
+            "List" => {
+                if !self.is_list(&x)? {
+                    None
+                } else {
+                    match ty.arguments.first() {
+                        Some(element) if !matches!(&*self.force(element)?, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any")) => {
+                            Some(self.converted_list(element.clone(), x.clone(), t.clone()))
+                        }
+                        _ => Some(x.clone()),
+                    }
+                }
+            }
             // (A record or association list as a HashMap k v: each key a k,
             // each value a v converted when read; a type variable or _ checks
             // nothing.)
