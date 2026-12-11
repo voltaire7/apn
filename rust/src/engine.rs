@@ -100,6 +100,10 @@ pub struct Engine {
     // Clause functions a program defines for the methods (see METHODS), by
     // method, newest last: tried newest first.
     instances: HashMap<&'static str, Vec<V>>,
+    // The code a record was written as ([x = 1] keeps x = 1), by the
+    // record, which ++ reads: [x = 1] ++ [x + 1] is the code [x = 1, x + 1].
+    record_code: HashMap<usize, (std::rc::Weak<Value>, Vec<E>, Env)>,
+    record_code_kept: usize,
     describing: HashSet<Rc<str>>,
     // The standard natives a module sees beside the prelude.
     standard: Env,
@@ -127,7 +131,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -1016,6 +1020,80 @@ impl Engine {
             s = sc.parent.clone();
         }
         names
+    }
+    // The item of code that binds name last (what the code leaves it as):
+    // its position, the value, and whether it binds name alone (x = ...).
+    // Only items written as code are walked; x <- m binds x only when do
+    // runs the code.
+    fn code_binding(&mut self, code: &V, name: &str) -> Result<Option<(usize, V, bool)>> {
+        let mut found = None;
+        let mut cur = code.clone();
+        let mut at = 0;
+        while let Some((h, t)) = self.cell(&cur)? {
+            let Some((e, _)) = self.written(&h) else { break };
+            if item_binds(&e) || matches!(&*e, Expr::PatDef { eager: true, .. }) {
+                let names = match &*e {
+                    Expr::StmDef { name: n, .. } => vec![n.clone()],
+                    Expr::PatDef { pattern, .. } => pattern_names(pattern),
+                    _ => vec![],
+                };
+                if names.iter().any(|n| &**n == name) {
+                    if matches!(&*e, Expr::PatDef { eager: true, .. }) {
+                        return Err(runtime(format!("code binds {name} only when it runs")).hint("do runs the code: x <- m binds x for the items after it"));
+                    }
+                    let simple = matches!(&*e, Expr::StmDef { name: n, .. } if &**n == name) || matches!(&*e, Expr::PatDef { pattern: Pattern::Var(_), .. });
+                    let value = self.force(&h)?;
+                    let pairs = self.elements(&value)?;
+                    let value = if simple && pairs.len() == 2 {
+                        pairs[1].clone()
+                    } else {
+                        let mut v = None;
+                        for p in pairs {
+                            let pair = self.elements(&p)?;
+                            if pair.len() == 2 && self.text_of(&pair[0]).ok().as_deref() == Some(name) {
+                                v = Some(pair[1].clone());
+                            }
+                        }
+                        match v {
+                            Some(v) => v,
+                            None => break,
+                        }
+                    };
+                    found = Some((at, value, simple));
+                }
+            }
+            at += 1;
+            cur = t;
+        }
+        Ok(found)
+    }
+    // How an assigned value was written, where it was: its expression and
+    // scope, unless it names a value already made.
+    fn given(&self, v: &V) -> Option<(E, Env)> {
+        match &**v {
+            Value::Thunk(_, Some(w)) if !matches!(&*w.expr, Expr::Var(_)) => Some((w.expr.clone(), w.env.clone())),
+            _ => None,
+        }
+    }
+    // Code with the item at a place replaced by an item as written, which
+    // runs as the code's items do; the items after it run again with it.
+    fn replace_item(&mut self, code: &V, at: usize, e: &E, env: &Env) -> Result<V> {
+        let mut before = vec![];
+        let mut cur = code.clone();
+        loop {
+            let Some((h, t)) = self.cell(&cur)? else { return err(format!("index {at} out of range")) };
+            if before.len() == at {
+                let mut here = env.clone();
+                before.push(self.code_item(e, &mut here)?);
+                let left = list_of(before);
+                return Ok(match self.append_code(&left, &t)? {
+                    Some(joined) => joined,
+                    None => append(self, left, t)?,
+                });
+            }
+            before.push(h);
+            cur = t;
+        }
     }
     // xs ++ ys where xs is code: the items of ys run again after xs's
     // bindings, each binding of xs in scope for them (not where it would
@@ -2027,7 +2105,23 @@ impl Engine {
             }
         }
         let fields = order.into_iter().filter_map(|n| here.get(&n).map(|v| (n, v))).collect();
-        Ok(Rc::new(Value::Record(fields)))
+        let record = Rc::new(Value::Record(fields));
+        // (Records no longer held are dropped as the table grows.)
+        if self.record_code.len() >= self.record_code_kept {
+            self.record_code.retain(|_, (r, _, _)| r.strong_count() > 0);
+            self.record_code_kept = 2 * self.record_code.len().max(32);
+        }
+        self.record_code.insert(Rc::as_ptr(&record) as *const u8 as usize, (Rc::downgrade(&record), items.to_vec(), outer));
+        Ok(record)
+    }
+    // The code a record was written as, as code.
+    fn record_code_of(&mut self, v: &V) -> Result<Option<V>> {
+        let key = Rc::as_ptr(v) as *const u8 as usize;
+        let Some((r, items, env)) = self.record_code.get(&key).cloned() else { return Ok(None) };
+        if !r.upgrade().is_some_and(|r| Rc::ptr_eq(&r, v)) {
+            return Ok(None);
+        }
+        Ok(Some(self.code_list(&items, &env)?))
     }
 
     // do-block expansion: { s1; e; rest } is { s1; e >>= _ -> { rest } }.
@@ -2199,12 +2293,59 @@ impl Engine {
                             }
                             Ok(Step::Val(g))
                         }
-                        None => Ok(Step::Val(Rc::new(Value::Variant { tag: tag.clone(), fields: args, family: family.clone() }))),
+                        None => {
+                            let fields = match family {
+                                Some(f) => self.typed_fields(f, tag, args),
+                                None => args,
+                            };
+                            Ok(Step::Val(Rc::new(Value::Variant { tag: tag.clone(), fields, family: family.clone() })))
+                        }
                     },
                 }
                         }
             _ => unreachable!(),
         }
+    }
+
+    // A constructor's fields, each converted to the type its declaration
+    // gives it when read (Circle 1 holds 1.0 for Circle Float); one naming a
+    // parameter, or an index of an indexed family, takes its value as given.
+    fn typed_fields(&mut self, family: &Rc<Family>, tag: &Rc<str>, args: Vec<V>) -> Vec<V> {
+        let Some(variant) = family.def.variants.iter().find(|v| v.tag == *tag) else { return args };
+        let indexed = family.def.variants.iter().any(|v| v.result.is_some());
+        args.into_iter().enumerate().map(|(n, value)| {
+            let Some(spec) = variant.fields.get(n).map(parser::bare_type) else { return value };
+            let open = match &*spec {
+                Expr::Var(x) => lower(x),
+                Expr::Placeholder => true,
+                _ => indexed,
+            };
+            if open {
+                return value;
+            }
+            // (The family's parameters, not given, are any type: [a,a] is [_,_].)
+            let env = scope(Some(&family.env), false);
+            for p in &family.def.parameters {
+                env.set(p, type_named("_"));
+            }
+            let tag = tag.clone();
+            deferred(move |e| {
+                let t = e.eval(&spec, &env)?;
+                let t = match e.function_type(&t)? {
+                    Some(ft) => ft,
+                    None => t,
+                };
+                if !e.is_type_value(&t)? {
+                    return err(format!("constructor {tag} field must describe a type"));
+                }
+                // (Given a type for a field of values, the constructor makes
+                // the type of the values it makes: UserId Int.)
+                if e.is_type_value(&value)? {
+                    return e.force(&value);
+                }
+                e.conform(&t, value.clone())
+            })
+        }).collect()
     }
 
     // f given two arguments at once (an operator's call), no partial
@@ -2317,6 +2458,11 @@ impl Engine {
         if listy {
             if let Value::Str(..) = &*k {
                 let key = self.text_of(&k)?;
+                // (Code given a name is the value its binding of it gives:
+                // [x = 1, x + 1] "x" is 1.)
+                if let Some((_, value, _)) = self.code_binding(v, &key)? {
+                    return Ok(value);
+                }
                 return self.association(v, &key);
             }
             if matches!(&*k, Value::Nil | Value::Cons(..)) {
@@ -2498,6 +2644,27 @@ impl Engine {
             Some(i) => int(i),
             None => k,
         };
+        // (Code given a name it binds replaces that item with name = value,
+        // code.x = v: the items after it see it.)
+        if let (false, Value::Str(..)) = (text, &*k) {
+            let name = self.text_of(&k)?;
+            if let (Some((at, _, simple)), Some((e, env))) = (self.code_binding(&c, &name)?, self.given(&value)) {
+                if !simple {
+                    return err(format!("code binds {name} with a pattern; replace the item: code {at} = (...)"));
+                }
+                let item = rc(Expr::StmDef { name: name.as_str().into(), clauses: vec![Clause { params: vec![], body: e, guard: None }], declared: false });
+                return self.replace_item(&c, at, &item, &env);
+            }
+        }
+        // (An item replaced by a binding, code 0 = (x = 10), runs as the
+        // code's items do, and the items after it run again.)
+        if let (false, Value::Num(Numeric::Int(i), _), Some((e, env))) = (text, &*k, self.given(&value)) {
+            if item_binds(&bare_block(&e)) {
+                if let Some(at) = i.to_i64().filter(|i| *i >= 0) {
+                    return self.replace_item(&c, at as usize, &bare_block(&e), &env);
+                }
+            }
+        }
         // (A list's item at a place from its start: the cells before it
         // copied, the rest shared, so an endless list is read no further.)
         if let (false, Value::Num(Numeric::Int(i), _)) = (text, &*k) {
@@ -4676,6 +4843,11 @@ impl Engine {
                     }
                     return Ok(Step::Val(Rc::new(Value::Record(out))));
                 }
+                // (A record is the code it keeps.)
+                let x = match &*x {
+                    Value::Record(_) => self.record_code_of(&x)?.unwrap_or(x),
+                    _ => x,
+                };
                 if let Some(joined) = self.append_code(&x, &args[1])? {
                     return Ok(Step::Val(joined));
                 }
@@ -5848,4 +6020,16 @@ fn makes_declared(e: &E, env: &Env) -> bool {
 // An action, as a value.
 fn io_value(f: impl Fn(&mut Engine) -> Result<IoStep> + 'static) -> V {
     Rc::new(Value::Io(Rc::new(f)))
+}
+
+// An expression without the parentheses around it: (x = 10) is x = 10.
+fn bare_block(e: &E) -> E {
+    let mut e = e.clone();
+    while let Expr::Block { stmts, .. } = &*e.clone() {
+        if stmts.len() != 1 {
+            break;
+        }
+        e = stmts[0].clone();
+    }
+    e
 }
