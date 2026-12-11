@@ -121,6 +121,11 @@ pub struct Engine {
     bound_fields_kept: usize,
     // The places of a match's alternatives (see clause_places), by their code.
     match_places: HashMap<Vec<usize>, Vec<usize>>,
+    // The list cells a String's type named: a list of Chars that is a
+    // String, shown and typed as one (String = List Char).
+    strings: HashMap<usize, std::rc::Weak<Value>>,
+    // The Char types type variables read off text (see text_char).
+    text_chars: Vec<std::rc::Weak<Value>>,
     // Each union of list types given its arguments, made once (Pairs Int).
     shape_cache: HashMap<String, V>,
     // The unions of list types unfolding makes, by their members.
@@ -159,7 +164,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -1446,6 +1451,9 @@ impl Engine {
                     let name = n.clone();
                     let t = if held.is_empty() {
                         declared.unwrap_or_else(|| type_named(&name))
+                    } else if self.textual(&given)? {
+                        // (Text's items are Chars, read off a String.)
+                        self.text_char()
                     } else {
                         deferred(move |e| e.union_of_types(&held))
                     };
@@ -3258,6 +3266,45 @@ impl Engine {
             }
             _ => false,
         })
+    }
+    // A list named String where it is read: the String it is (an empty one
+    // the empty String).
+    pub fn named_string(&mut self, xs: V) -> V {
+        deferred(move |e| {
+            let x = e.force(&xs)?;
+            Ok(match &*x {
+                Value::Nil => string(""),
+                Value::Cons(..) => {
+                    if e.strings.len() > 4096 {
+                        e.strings.retain(|_, w| w.strong_count() > 0);
+                    }
+                    e.strings.insert(Rc::as_ptr(&x) as *const u8 as usize, Rc::downgrade(&x));
+                    x
+                }
+                _ => x,
+            })
+        })
+    }
+    // The type of a String's items, as a type variable reads it off text:
+    // Char, remembered as text's (see is_text_char).
+    fn text_char(&mut self) -> V {
+        let t = Rc::new(Value::Type(Rc::new(TypeV { name: "Char".into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None, read: true })));
+        self.text_chars.retain(|w| w.strong_count() > 0);
+        self.text_chars.push(Rc::downgrade(&t));
+        t
+    }
+    fn is_text_char(&mut self, t: &V) -> Result<bool> {
+        let t = self.force(t)?;
+        Ok(self.text_chars.iter().any(|w| w.upgrade().is_some_and(|h| Rc::ptr_eq(&h, &t))))
+    }
+    // Whether a list cell is one a String's type named.
+    pub fn is_named_string(&self, v: &V) -> bool {
+        self.strings.get(&(Rc::as_ptr(v) as *const u8 as usize)).and_then(|w| w.upgrade()).is_some_and(|h| Rc::ptr_eq(&h, v))
+    }
+    // Whether a value is text: a String, or a list named one.
+    fn textual(&mut self, v: &V) -> Result<bool> {
+        let x = self.force(v)?;
+        Ok(matches!(&*x, Value::Str(..)) || self.is_named_string(&x))
     }
     // The type a value was made as, if ascription made it.
     fn declared_of(&self, v: &V) -> Option<V> {
@@ -5376,8 +5423,8 @@ impl Engine {
                 if let Expr::Var(n) = &*args[0] {
                     let list = v.clone();
                     binds.push((n.clone(), deferred(move |e| {
-                        if matches!(&*e.force(&list)?, Value::Str(..)) {
-                            return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "Char".into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None, read: true }))));
+                        if e.textual(&list)? {
+                            return Ok(e.text_char());
                         }
                         let items = e.elements(&list)?;
                         e.union_of_types(&items)
@@ -5828,6 +5875,10 @@ impl Engine {
             }
             let made = list_of(items);
             self.remember_type(&made, t.clone());
+            // (A Vect of text's Chars is a String.)
+            if self.is_text_char(&element)? {
+                return Ok(Some(self.named_string(made)));
+            }
             return Ok(Some(made));
         }
         if let Some(family) = &ty.family {
@@ -5948,6 +5999,10 @@ impl Engine {
                     None
                 } else {
                     match ty.arguments.first() {
+                        // (A list of the Chars of text, a type variable read
+                        // off a String, is a String: g "ab" with g (xs : List
+                        // a) : List a.)
+                        Some(element) if self.is_text_char(element)? => Some(self.named_string(x.clone())),
                         Some(element) if !matches!(&*self.force(element)?, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any")) => {
                             Some(self.converted_list(element.clone(), x.clone(), t.clone()))
                         }
@@ -6081,6 +6136,9 @@ impl Engine {
             return Ok(type_named("Mutable"));
         }
         let v = self.force(v)?;
+        if self.is_named_string(&v) {
+            return Ok(type_named("String"));
+        }
         // (A value made by ascription is of the type it was made as.)
         let key = Rc::as_ptr(&v) as *const u8 as usize;
         if let Some((held, t)) = self.declared.get(&key) {
@@ -7498,7 +7556,13 @@ impl Engine {
                 // (1 :: missing) is productive.)
                 let tail = args[1].clone();
                 let checked = if ready(&tail, 0) { self.listy_tail(&tail)? } else { Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tail(tail)), None)) };
-                cons(args[0].clone(), checked)
+                let made = cons(args[0].clone(), checked.clone());
+                // (A Char onto text is text: 'x' :: "yz" is "xyz".)
+                if ready(&args[0], 0) && ready(&checked, 0) && matches!(&*self.force(&args[0])?, Value::Char(_)) && self.textual(&checked)? {
+                    self.named_string(made)
+                } else {
+                    made
+                }
             }
             "intrinsics.append" => {
                 let x = self.force(&args[0])?;
@@ -8377,7 +8441,9 @@ impl Engine {
                 if n.is_negative() {
                     return err("take expects a non-negative int count");
                 }
-                take(n.to_i64().unwrap_or(i64::MAX), args[1].clone())
+                // (Taken from text, it is text: take 2 "abc" is "ab".)
+                let made = take(n.to_i64().unwrap_or(i64::MAX), args[1].clone());
+                if ready(&args[1], 0) && self.textual(&args[1])? { self.named_string(made) } else { made }
             }
             "drop" => {
                 let n = self.number(&args[0])?;
@@ -8396,7 +8462,9 @@ impl Engine {
             }
             "filter" => {
                 let (f, xs) = (args[0].clone(), args[1].clone());
-                return Ok(Step::Val(filter_list(self, f, xs)?));
+                let text = ready(&xs, 0) && self.textual(&xs)?;
+                let made = filter_list(self, f, xs)?;
+                return Ok(Step::Val(if text { self.named_string(made) } else { made }));
             }
             "foldl" => {
                 let (f, mut acc) = (args[0].clone(), args[1].clone());
