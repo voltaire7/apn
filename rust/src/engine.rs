@@ -5028,6 +5028,10 @@ impl Engine {
             });
             let Step::Val(v) = self.typed_action(result, move |e| {
                 let r = e.run_io(m.clone())?;
+                let g = e.force(&f)?;
+                if !Engine::callable(&g) {
+                    return err(format!("'>>=' needs a function on its right, not a {}", value_noun(&g)));
+                }
                 let next = e.apply_value(&f, r)?;
                 Ok(IoStep::Then(e.in_monad(&next, "IO")?))
             }) else { unreachable!() };
@@ -6988,13 +6992,29 @@ impl Engine {
             // (a -> a) == typeOf (x -> x).)
             (Value::Type(_), Value::Closure { .. } | Value::Clauses(..)) | (Value::Closure { .. } | Value::Clauses(..), Value::Type(_)) => {
                 let (t, f) = if matches!(&*a, Value::Type(_)) { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
-                match self.function_type(&f)? {
-                    Some(ft) => {
-                        let (p, q) = (show::render(self, &t, false)?, show::render(self, &ft, false)?);
-                        canonical_type_text(&p) == canonical_type_text(&q)
-                    }
-                    None => false,
+                // (A lambda not read as a type is compared as it is written.)
+                let ft = self.function_type(&f)?.unwrap_or(f);
+                let (p, q) = (show::render(self, &t, false)?, show::render(self, &ft, false)?);
+                canonical_type_text(&p) == canonical_type_text(&q)
+            }
+            // (A family of lists given its length is the list of that many
+            // item types: Vect 3 Int == [Int,Int,Int].)
+            (Value::Type(t), Value::Nil | Value::Cons(..)) | (Value::Nil | Value::Cons(..), Value::Type(t)) if t.counts == Some(1) && t.arguments.len() == 2 => {
+                let (t, l) = (t.clone(), if matches!(&*a, Value::Type(_)) { b.clone() } else { a.clone() });
+                let items = self.elements(&l)?;
+                let n = match &*self.force(&t.arguments[0])? {
+                    Value::Num(Numeric::Int(k), _) => k.to_i64().unwrap_or(-1),
+                    _ => -1,
+                };
+                if n != items.len() as i64 {
+                    return Ok(false);
                 }
+                for i in items {
+                    if !self.equal(&i, &t.arguments[1])? {
+                        return Ok(false);
+                    }
+                }
+                true
             }
             // (A union is the set of its members' values, in any order; types
             // of lists are equal when each is within the other.)
@@ -8650,6 +8670,10 @@ impl Engine {
             // f given what a bind passes it, its result made in the monad.
             "$in_monad" => {
                 let target = self.text_of(&args[1])?;
+                let f = self.force(&args[0])?;
+                if !Engine::callable(&f) {
+                    return err(format!("'>>=' needs a function on its right, not a {}", value_noun(&f)));
+                }
                 let r = self.apply_value(&args[0], args[2].clone())?;
                 self.in_monad(&r, &target)?
             }
@@ -9883,3 +9907,11 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
 }
 // What a static run reports where a condition it needed could not be decided.
 const UNRESOLVED: &str = "cannot establish static types: 1 unresolved dynamic boundaries; mark runtime code with Dynamic";
+
+// What a value is, said in a message: a number of any kind is a number.
+fn value_noun(v: &Value) -> &'static str {
+    match v {
+        Value::Num(..) => "number",
+        _ => show::kind_name(v),
+    }
+}
