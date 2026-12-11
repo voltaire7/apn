@@ -65,7 +65,7 @@ operators.jsonl 1-51
 p5.jsonl 1-5
 p5js-examples.jsonl 1-7
 package-import.jsonl 1-5
-pattern-functions.jsonl 1-17 19-36 38-53
+pattern-functions.jsonl 1-17 19-53
 placeholder.jsonl 1-8
 planned.jsonl 4-5
 polar-literal.jsonl 1-20
@@ -75,7 +75,7 @@ record-keys.jsonl 1-66
 record-pattern-checking.jsonl 1-14
 record-scope.jsonl 1-31
 recursive-inference.jsonl 1-2
-repeated-pattern.jsonl 1-26 28-43 45
+repeated-pattern.jsonl 1-45
 repl-colors.jsonl 1-10
 repl-regressions.jsonl 1-10
 scalar-application.jsonl 1-22
@@ -83,7 +83,7 @@ selection-symmetry.jsonl 1-62
 semantics.jsonl 1-19 21-75 79-101 103-111 115 118-121 123-134 137-151 153-170 172
 single-field-assignment.jsonl 1-9
 sk.jsonl 3-14
-slot-replacement.jsonl 1-13
+slot-replacement.jsonl 1-14
 standard-library.jsonl 1-89 91-133
 std-import.jsonl 1-12
 stdlib-length.jsonl 1-6

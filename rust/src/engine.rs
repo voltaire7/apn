@@ -1937,9 +1937,15 @@ impl Engine {
             if !fits || !self.consistent(&binds)? {
                 continue;
             }
+            // (A name bound twice is one value, which consistent checked: the
+            // definition's own name stays itself, x x = x.)
             let child = parameters(&cf.env);
+            let mut set: Vec<Rc<str>> = vec![];
             for (n, v) in binds {
-                child.set(&n, v);
+                if !set.contains(&n) {
+                    child.set(&n, v);
+                    set.push(n);
+                }
             }
             if let Some(g) = &c.guard {
                 let t = self.eval(g, &child)?;
@@ -4148,6 +4154,7 @@ impl Engine {
                 _ => mismatch(self, &data),
             },
             Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) if !Engine::callable(&data) => mismatch(self, &data),
+            Value::Io(_) | Value::Pending(_) if !matches!(&*data, Value::Io(_) | Value::Pending(_)) => mismatch(self, &data),
             Value::Variant { family: Some(f), .. } => {
                 let t = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })));
                 self.ascribe(&t, data)
@@ -9057,8 +9064,8 @@ impl Engine {
                     let clauses: Option<Vec<(Clause, Env)>> = match &*f {
                         Value::Clauses(cf, applied) if applied.is_empty() && cf.arity == 1 => Some(cf.clauses.iter().map(|c| (c.clone(), cf.env.clone())).collect()),
                         Value::Closure { params, at, body, env, .. } if params.len() - at == 1 => Some(vec![(Clause { params: vec![Pattern::Var(params[*at].clone())], body: body.clone(), guard: None }, env.clone())]),
-                        Value::Clauses(..) | Value::Closure { .. } => return err("match expects alternatives with one remaining argument"),
-                        _ => None,
+                        Value::Native(n, applied) if n.arity == applied.len() + 1 => None,
+                        _ => return err("match expects alternatives with one remaining argument"),
                     };
                     match clauses {
                         Some(cs) => {
