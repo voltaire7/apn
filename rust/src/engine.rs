@@ -2487,6 +2487,12 @@ impl Engine {
                     if v.iter().any(|x| item_binds(x) || matches!(&**x, Expr::PatDef { eager: true, .. })) {
                         return self.code_list(v, &env);
                     }
+                    // (A written list is its expansion, a :: b :: [], read
+                    // through the :: bound here: a program's own makes its own.)
+                    if !v.is_empty() && !self.prelude_cons(&env)? {
+                        e = v.iter().rev().fold(rc(Expr::List { v: vec![], types: false }), |tail, x| binop("::", x.clone(), tail));
+                        continue;
+                    }
                     let mut l = nil();
                     for x in v.iter().rev() {
                         l = cons(item(x, &env), l);
@@ -3659,6 +3665,12 @@ impl Engine {
         }
         err(format!("cons tail expected a list, got {}", show::kind_name(&v)))
     }
+    // Whether :: here is the list's own constructor (or not bound yet), so a
+    // written list is the list it writes rather than its expansion.
+    fn prelude_cons(&mut self, env: &Env) -> Result<bool> {
+        let Some(b) = env.get("::") else { return Ok(true) };
+        Ok(matches!(&*self.force(&b)?, Value::Native(Native { kind: NativeKind::Named(n), .. }, a) if a.is_empty() && &**n == "intrinsics.cons"))
+    }
     pub fn is_list(&mut self, v: &V) -> Result<bool> {
         let v = self.base_value(v)?;
         Ok(matches!(&*v, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..)))
@@ -3789,6 +3801,12 @@ impl Engine {
                 Ok(self.text_of(v).is_ok_and(|t| *t == **s))
             }
             Pattern::List(ps) => {
+                // (A written list pattern is its expansion, read through the
+                // :: bound here.)
+                if !ps.is_empty() && !self.prelude_cons(env)? {
+                    let expanded = ps.iter().rev().fold(Pattern::List(vec![]), |tail, p| Pattern::Cons { head: Box::new(p.clone()), tail: Box::new(tail), op: None });
+                    return self.matches(&expanded, v, env, binds);
+                }
                 // (On a record, names take its fields: [x,y] = [x = 1, y = 2].)
                 let x = self.force(v)?;
                 if let Value::Record(fields) = &*x {
@@ -3825,7 +3843,8 @@ impl Engine {
                 let made_by = match env.get(name).map(|b| self.force(&b)).transpose()? {
                     Some(b) => match &*b {
                         Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, applied) if applied.is_empty() => Some(tag.clone()),
-                        _ => None,
+                        Value::Native(Native { kind: NativeKind::Named(n), .. }, applied) if applied.is_empty() && &**n == "intrinsics.cons" => None,
+                        _ => return err(format!("'{name}' is not a constructor, so it cannot take a value apart")),
                     },
                     None => None,
                 };
@@ -6048,7 +6067,7 @@ impl Engine {
                 _ => typed_num(result, name.map(|n| n.as_str().into())),
             });
         }
-        let listy = |v: &Value| matches!(v, Value::Nil | Value::Cons(..) | Value::Range(..));
+        let listy = |v: &Value| matches!(v, Value::Nil | Value::Cons(..) | Value::Range(..) | Value::Str(..));
         if listy(&l) && listy(&r) {
             let op = op.to_string();
             return Ok(deferred(move |e| {

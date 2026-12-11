@@ -123,6 +123,8 @@ pub fn run(args: &[String]) -> bool {
                     let was = listed.get(file).is_some_and(|s| s.contains(&(n + 1)));
                     if was {
                         regressed += 1;
+                        // (A regressed session stays listed: the list only grows.)
+                        set.insert(n + 1);
                     }
                     if was || verbose {
                         let test = session.get("test").and_then(|t| t.str()).unwrap_or("");

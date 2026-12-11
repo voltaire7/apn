@@ -41,7 +41,7 @@ implicit-slot-type.jsonl 1-11
 index-assignment.jsonl 1-13
 indexed-family.jsonl 1-14
 infix-constructor.jsonl 1-12
-intrinsics.jsonl 1-157 159-185 187-200 204-205 211-213 215-219 223-224 230-232 234 236 238-242
+intrinsics.jsonl 1-200 204-205 211-213 215-219 223-224 230-232 234 236 238-242
 io.jsonl 1-16 21-57
 iterate-char-range.jsonl 1-10
 keyed-dot.jsonl 1-22 25 28-46
@@ -88,7 +88,7 @@ standard-library.jsonl 1-24 27-77 79 81 89 91-93 96 99-113 115-116 118-120 122-1
 std-import.jsonl 1-5 7-9
 stdlib-length.jsonl 1-6
 strict-checking.jsonl 1
-sugar.jsonl 1-4 9-66 68 70 72 74 76-182 185-186 189-190
+sugar.jsonl 1-190
 syntax.jsonl 1-6 9-17 19-51 53-96 98-120
 tail-call.jsonl 1-8 10
 template-application.jsonl 1-21 23-35 37-74 76-81 83-118 120-162 164-208
