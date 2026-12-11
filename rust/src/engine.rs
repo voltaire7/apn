@@ -114,6 +114,8 @@ pub struct Engine {
     // declared with a type, a slot (x : Float), by the record's address.
     bound_fields: HashMap<usize, (std::rc::Weak<Value>, Rc<Vec<Rc<str>>>)>,
     bound_fields_kept: usize,
+    // The places of a match's alternatives (see clause_places), by their code.
+    match_places: HashMap<Vec<usize>, Vec<usize>>,
     // The cells a List T conversion made, with T: a tail already converted
     // to the type is kept as it is, so a list made by recursion converts once.
     converted: HashMap<usize, (std::rc::Weak<Value>, V)>,
@@ -148,7 +150,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -955,10 +957,11 @@ impl Engine {
         if !typed {
             if let Some(t) = &ty {
                 let v = self.force(arg)?;
-                return Ok(match &*v {
-                    Value::Type(u) if u.name == t.name => 1,
-                    _ => -1000,
-                });
+                if !matches!(&*v, Value::Type(_) | Value::Nil | Value::Cons(..)) || !self.is_type_value(&v)? {
+                    return Ok(-1000);
+                }
+                let t = Rc::new(Value::Type(t.clone()));
+                return Ok(if self.equal(&v, &t)? || self.within(&v, &t)? { 1 } else { -1000 });
             }
         }
         if typed && args.len() > 1 {
@@ -3847,6 +3850,16 @@ impl Engine {
                 Ok(true)
             }
             Pattern::TypeBind { name, value } => {
+                // (A lowercase name is the type it is bound to, a type, a
+                // function (its type) or a list or record of types; else a
+                // type variable.)
+                if let Some(bound) = env.get(name) {
+                    let b = self.force(&bound)?;
+                    if matches!(&*b, Value::Type(_) | Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)) || matches!(&*b, Value::Nil | Value::Cons(..) | Value::Record(_)) && self.is_type_value(&b)? {
+                        let schema = Pattern::Schema { type_: var(name), value: value.clone(), written_first: None };
+                        return self.matches(&schema, v, env, binds);
+                    }
+                }
                 if &**name != "_" {
                     let t = self.type_of(v)?;
                     binds.push((name.clone(), t));
@@ -3971,7 +3984,17 @@ impl Engine {
                 };
                 match bound.as_deref() {
                     // A name bound to a value that is no constructor matches that value.
-                    Some(Value::Type(_)) | Some(Value::Nil) | Some(Value::Num(_, _)) | Some(Value::Bool(_)) | Some(Value::Str(..)) if args.is_empty() => {
+                    // (A type's bare name matches each type within it, as <=
+                    // compares types: Number takes Int.)
+                    Some(Value::Type(_)) if args.is_empty() => {
+                        let b = bound.clone().unwrap();
+                        let given = self.force(v)?;
+                        if !matches!(&*given, Value::Type(_) | Value::Nil | Value::Cons(..)) || !self.is_type_value(&given)? {
+                            return Ok(false);
+                        }
+                        Ok(self.equal(&b, &given)? || self.within(&given, &b)?)
+                    }
+                    Some(Value::Nil) | Some(Value::Num(_, _)) | Some(Value::Bool(_)) | Some(Value::Str(..)) if args.is_empty() => {
                         let b = bound.clone().unwrap();
                         self.equal(&b, v)
                     }
@@ -5316,6 +5339,18 @@ impl Engine {
                         t
                     }
                     Pattern::Schema { type_, value, .. } if matches!(**value, Pattern::Wildcard) => self.eval(type_, &cf.env)?,
+                    // ((n : Float) -> ...: the parameter's type; with a guard,
+                    // (n : Float) | n > 0, its refinement.)
+                    Pattern::Constr { tag, args, typed: true, .. } if args.len() == 1 && matches!(&args[0], Pattern::Var(_) | Pattern::Wildcard) => {
+                        let t = self.lookup(tag, &cf.env)?;
+                        match &c.guard {
+                            Some(g) => {
+                                let test = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: "<refinement>".into(), clauses: vec![Clause { params: vec![args[0].clone()], body: g.clone(), guard: None }], arity: 1, env: cf.env.clone(), fallback: None, shape: Default::default() }), vec![]));
+                                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: vec![t], refine: Some(test), counts: None, description: None, read: false })))
+                            }
+                            None => t,
+                        }
+                    }
                     Pattern::Var(n) if lower(n) => {
                         let v = type_named(n);
                         here.set(n, v.clone());
@@ -5664,6 +5699,19 @@ impl Engine {
             }
         }
         if let Some(x) = self.member(t, v)? {
+            // (A record template's fields already known are read to decide:
+            // [x = "a"] is no [x : Int]; one still to compute waits.)
+            let given = self.force(v)?;
+            if let (Value::Record(_), Value::Record(fields), Value::Record(original)) = (&*self.force(t)?, &*self.force(&x)?, &*given) {
+                let known: Vec<V> = fields.iter().filter(|(k, _)| original.iter().any(|(o, f)| o == k && ready(f, 0))).map(|(_, f)| f.clone()).collect();
+                for f in known {
+                    match self.force(&f) {
+                        Ok(_) => {}
+                        Err(e) if e.kind == Kind::Runtime => return Ok(None),
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
             return Ok(Some(x));
         }
         // (A named value matches its base's patterns, as its base value:
@@ -6969,6 +7017,33 @@ impl Engine {
                             let n = ranked.len();
                             ranked.push((0, n, None, f.clone()));
                         }
+                    }
+                }
+                // (Ties go most specific first, as a function's clauses do; an
+                // alternative that is no clause takes anything.)
+                if ranked.len() > 1 {
+                    let key: Vec<usize> = ranked.iter().map(|(_, _, c, f)| match c {
+                        Some((c, _)) => Rc::as_ptr(&c.body) as *const u8 as usize,
+                        None => Rc::as_ptr(f) as *const u8 as usize,
+                    }).collect();
+                    let places = match self.match_places.get(&key) {
+                        Some(p) => p.clone(),
+                        None => {
+                            let clauses: Vec<Clause> = ranked.iter().map(|(_, _, c, _)| match c {
+                                Some((c, _)) => c.clone(),
+                                None => Clause { params: vec![Pattern::Wildcard], body: rc(Expr::Placeholder), guard: None },
+                            }).collect();
+                            let env = ranked.iter().find_map(|(_, _, c, _)| c.as_ref().map(|(_, e)| e.clone())).unwrap_or_else(|| self.program.clone());
+                            let p = self.clause_places(&clauses, &env)?;
+                            if self.match_places.len() > 4096 {
+                                self.match_places.clear();
+                            }
+                            self.match_places.insert(key, p.clone());
+                            p
+                        }
+                    };
+                    for (n, r) in ranked.iter_mut().enumerate() {
+                        r.1 = places[n];
                     }
                 }
                 ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
