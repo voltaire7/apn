@@ -1878,7 +1878,7 @@ impl Engine {
         let mut binds = vec![];
         for r in records {
             let r = self.force(&r)?;
-            let Value::Record(fields) = &*r else { return err("[..] opens a record") };
+            let Value::Record(fields) = &*r else { return err("[..] opens a record, code, or a list of records") };
             binds.extend(fields.iter().cloned());
         }
         self.bind_names(env, binds);
@@ -1929,6 +1929,18 @@ impl Engine {
                 };
                 env.root().set(&v.tag, value.clone());
                 family.env.set(&v.tag, value);
+            }
+            // (An enumeration has to Int by declaration: each constructor its
+            // position, to Int East is 1.)
+            if !def.variants.is_empty() && def.parameters.is_empty() && def.variants.iter().all(|v| v.arity == 0 && v.result.is_none() && v.logic.is_none()) {
+                let clauses: Vec<Clause> = def.variants.iter().enumerate().map(|(n, v)| Clause {
+                    params: vec![Pattern::Constr { tag: "Int".into(), args: vec![], typed: false, head: false }, Pattern::Constr { tag: v.tag.clone(), args: vec![], typed: false, head: false }],
+                    body: rc(Expr::Int(BigInt::from_i64(n as i64))),
+                    guard: None,
+                }).collect();
+                let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: "to".into(), clauses, arity: 2, env: family.env.clone(), fallback: None, shape: Default::default() }), vec![]));
+                let written = Rc::as_ptr(&env.root()) as usize;
+                self.attachments.entry(FnKey::Native("to".into())).or_default().push((f, written, "to".into()));
             }
             return Ok(None);
         }
@@ -3714,6 +3726,20 @@ impl Engine {
         Ok(None)
     }
 
+    // A value of a type the program defines where arithmetic needs a number:
+    // what its to instance makes, to Int else to Float (North + 1 is 1).
+    fn arithmetic_value(&mut self, v: &V) -> Result<V> {
+        let x = self.force(v)?;
+        if !matches!(&*x, Value::Variant { family: Some(f), .. } if f.base.is_none()) {
+            return Ok(x);
+        }
+        for t in ["Int", "Float"] {
+            if let Some(made) = self.declared_conversion(&type_named(t), &x)? {
+                return Ok(made);
+            }
+        }
+        Ok(x)
+    }
     // An operand of a type the program defines, met by one of another type,
     // converts the other through a to instance the program gave, and the
     // operator runs again: with to (Mod7 Int) (n : Int) = Mod7 n, Mod7 5 + 4
@@ -4950,6 +4976,7 @@ impl Engine {
         if let Some(v) = self.promote(op, &l, &r)? {
             return Ok(v);
         }
+        let (l, r) = (self.arithmetic_value(&l)?, self.arithmetic_value(&r)?);
         if op == "*" {
             if Engine::callable(&r) {
                 return self.iterate_over(&l, &r);
@@ -5415,7 +5442,10 @@ impl Engine {
             "intrinsics.div" => self.operate("/", &args[0], &args[1])?,
             "intrinsics.mod" => self.operate("%", &args[0], &args[1])?,
             "intrinsics.pow" => self.operate("^", &args[0], &args[1])?,
-            "intrinsics.negate" => num(numbers::negate(&self.number(&a)?)),
+            "intrinsics.negate" => {
+                let x = self.arithmetic_value(&a)?;
+                num(numbers::negate(&self.number(&x)?))
+            }
             "intrinsics.eq" => boolean(self.equal(&args[0], &args[1])?),
             "intrinsics.ne" => boolean(!self.equal(&args[0], &args[1])?),
             "intrinsics.lt" | "intrinsics.gt" | "intrinsics.le" | "intrinsics.ge" => {
@@ -5477,6 +5507,19 @@ impl Engine {
                     };
                     return Ok(Step::Val(if keeps { Rc::new(Value::Variant { tag: f.name.clone(), fields: vec![joined], family: Some(f) }) } else { joined }));
                 }
+                // (A record ++ a record written there: its items see the
+                // record's fields, as code joins code: r ++ [x = a + 1].)
+                if let (Value::Record(fields), Value::Thunk(_, Some(w))) = (&*x, &*args[1]) {
+                    if matches!(&*w.expr, Expr::Record { items: Some(_), .. }) {
+                        let here = scope(Some(&w.env), false);
+                        for (k, v) in fields {
+                            here.set(k, v.clone());
+                        }
+                        let right = self.eval(&w.expr, &here)?;
+                        let right = self.force(&right)?;
+                        return Ok(Step::Val(merge_records(&x, &right)));
+                    }
+                }
                 // (The right side waits: xs ++ rest may be an endless list.)
                 let y = if matches!(&*x, Value::Str(..) | Value::Record(_)) { self.force(&args[1])? } else { args[1].clone() };
                 // (Text joins as text: "ab" ++ ['c'] is "abc", a list of Chars
@@ -5487,13 +5530,8 @@ impl Engine {
                         return Ok(Step::Val(string(&s)));
                     }
                 }
-                if let (Value::Record(f), Value::Record(g)) = (&*x, &*y) {
-                    let mut out = f.clone();
-                    for (k, v) in g {
-                        out.retain(|(n, _)| n != k);
-                        out.push((k.clone(), v.clone()));
-                    }
-                    return Ok(Step::Val(Rc::new(Value::Record(out))));
+                if let (Value::Record(_), Value::Record(_)) = (&*x, &*y) {
+                    return Ok(Step::Val(merge_records(&x, &y)));
                 }
                 // (A record is the code it keeps.)
                 let x = match &*x {
@@ -6313,6 +6351,13 @@ fn int_range(lo: i64, step: i64, hi: Option<i64>) -> V {
 }
 
 fn range(lo: Numeric, step: Numeric, hi: Option<Numeric>) -> V {
+    // (A bounded one with a float in it is all floats, each lo + n * step,
+    // the last within a rounding of the bound taken as the bound.)
+    if let Some(h) = &hi {
+        if [&lo, &step, h].iter().any(|n| matches!(n, Numeric::Float(_))) {
+            return float_range(numbers::as_float(&lo), numbers::as_float(&step), numbers::as_float(h), 0);
+        }
+    }
     // (An endless one is a range value; a float one steps in floats.)
     if hi.is_none() {
         return Rc::new(match (&lo, &step) {
@@ -6976,4 +7021,34 @@ fn fresh(v: &V) -> V {
         Value::Thunk(_, Some(w)) if w.call => call_thunk(&w.expr, &w.env),
         _ => v.clone(),
     }
+}
+
+// A record ++ a record: the left's fields in their places, the right's
+// values for the keys both have, then the right's new keys.
+fn merge_records(l: &V, r: &V) -> V {
+    let (Value::Record(f), Value::Record(g)) = (&**l, &**r) else { return l.clone() };
+    let mut out = f.clone();
+    for (k, v) in g {
+        match out.iter_mut().find(|(n, _)| n == k) {
+            Some(slot) => slot.1 = v.clone(),
+            None => out.push((k.clone(), v.clone())),
+        }
+    }
+    Rc::new(Value::Record(out))
+}
+
+// A bounded float range from its nth item on (src/interp.ts floatRange).
+fn float_range(lo: f64, step: f64, hi: f64, n: u64) -> V {
+    deferred(move |_| {
+        let current = lo + n as f64 * step;
+        let tolerance = if step == 0.0 { 0.0 } else { (step.abs() / 2.0).min(4.0 * f64::EPSILON * 1f64.max(current.abs()).max(hi.abs())) };
+        if if step >= 0.0 { current > hi + tolerance } else { current < hi - tolerance } {
+            return Ok(nil());
+        }
+        if !current.is_finite() || (n > 0 && step != 0.0 && current == lo + (n - 1) as f64 * step) {
+            return err("float range cannot advance at this precision");
+        }
+        let value = if (current - hi).abs() <= tolerance { hi } else { current };
+        Ok(cons(num(Numeric::Float(value)), float_range(lo, step, hi, n + 1)))
+    })
 }
