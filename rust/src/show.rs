@@ -188,6 +188,11 @@ fn render_in(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Re
 }
 
 fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Result<String> {
+    // (A value a program says how to write, to String (Frac n d) = ..., shows
+    // as that text wherever it is: print, the REPL, inside a list.)
+    if let Some(text) = e.own_text(v)? {
+        return Ok(text);
+    }
     // (A type as written shows so: Pairs 2 Int, Point.)
     if let Some((name, args, _)) = e.written_type(v) {
         let mut out = name.to_string();

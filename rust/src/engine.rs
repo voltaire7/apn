@@ -424,6 +424,23 @@ impl Engine {
         if clauses.iter().any(|c| c.params.len() != arity) {
             return err(format!("every clause of {} takes {} parameters", name, arity));
         }
+        // (An existing constructor given fields takes a value apart, each
+        // clause a binding of its own: Some x = Some 1. A bare name, as any
+        // name, is defined: Some = f.)
+        if upper(name) && arity > 0 {
+            let tag = match env.get(name).map(|b| self.force(&b)).transpose()?.as_deref() {
+                Some(Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, _)) => Some(tag.clone()),
+                _ => None,
+            };
+            if let Some(tag) = tag {
+                let mut last = unit();
+                for c in clauses {
+                    let pattern = Pattern::Constr { tag: tag.clone(), args: c.params.clone(), typed: false, head: false };
+                    last = self.pattern_binding(&pattern, &c.body, false, env, None)?;
+                }
+                return Ok(last);
+            }
+        }
         if let Some(joined) = self.travelling(name, clauses, env)? {
             return Ok(joined);
         }
@@ -1944,6 +1961,28 @@ impl Engine {
         Ok(())
     }
 
+    // What a name in X = A | B is bound to here: nothing or a constructor of
+    // X (new), a constructor declared alone, another type's constructor, a
+    // type; a name bound to any other value is new, the declaration
+    // shadowing it.
+    fn alternative(&mut self, name: &Rc<str>, declared: &Rc<str>, env: &Env) -> Result<Alternative> {
+        let Some(bound) = env.get(name) else { return Ok(Alternative::New) };
+        let value = self.force(&bound)?;
+        let (family, shared) = match &*value {
+            Value::Native(Native { kind: NativeKind::Constructor { family, .. }, .. }, _) => (family.clone(), false),
+            Value::Variant { family, fields, tag } => (family.clone(), fields.is_empty() && family.as_ref().is_some_and(|f| f.name == *tag)),
+            _ => return Ok(if self.is_type_value(&value)? { Alternative::Type } else { Alternative::New }),
+        };
+        let Some(f) = family else { return Ok(Alternative::New) };
+        if f.name == *declared {
+            return Ok(Alternative::New);
+        }
+        if f.def.variants.len() == 1 && f.def.name == *name && !f.def.extends {
+            return Ok(Alternative::Declared);
+        }
+        Ok(if shared { Alternative::Type } else { Alternative::Constructor })
+    }
+
     // A type declaration: new constructors, or a union of existing types.
     fn declare(&mut self, def: &DataDef, env: &Env) -> Result<Option<V>> {
         // (An alternative naming a list's own constructor, by its name or
@@ -1960,7 +1999,17 @@ impl Engine {
             };
             list_tags.push(own);
         }
-        let fresh = def.variants.iter().zip(&list_tags).all(|(v, own)| *own || &*v.tag == &*def.name || env.get(&v.tag).is_none());
+        let mut kinds = vec![];
+        for (v, own) in def.variants.iter().zip(&list_tags) {
+            kinds.push(if def.extends || &*v.tag == &*def.name {
+                Alternative::New
+            } else if *own {
+                if v.result.is_some() { Alternative::New } else { Alternative::Type }
+            } else {
+                self.alternative(&v.tag, &def.name, env)?
+            });
+        }
+        let fresh = kinds.iter().zip(&list_tags).all(|(k, own)| *own || *k == Alternative::New);
         if list_tags.iter().any(|x| *x) && def.variants.iter().any(|v| v.result.is_some()) {
             // A family of lists (Vect n a): its index counts the items, each
             // step adding as many as its :: holds before its tail.
@@ -2003,15 +2052,36 @@ impl Engine {
             }
             return Ok(None);
         }
+        // (A constructor declared alone is its own type's, declared into
+        // another by naming it there; types joined without parentheses
+        // declare nothing.)
+        if let Some(v) = def.variants.iter().zip(&kinds).find(|(_, k)| **k == Alternative::Declared).map(|(v, _)| v) {
+            let head = std::iter::once(def.name.to_string()).chain(def.parameters.iter().map(|p| p.to_string())).collect::<Vec<_>>().join(" ");
+            return err(format!("{} = ... declares {}, and {} is declared already; declare it into {} where it is: {} ... : {} = _", def.name, v.tag, v.tag, def.name, v.tag, head));
+        }
+        if kinds.iter().all(|k| *k == Alternative::Type) && !list_tags.iter().all(|x| *x) {
+            if kinds.len() == 1 {
+                let tag = &def.variants[0].tag;
+                return err(format!("{} = | {} declares a constructor, and {} is a type already (a built-in type cannot be replaced)", def.name, tag, tag));
+            }
+            let tags: Vec<String> = def.variants.iter().map(|v| v.tag.to_string()).collect();
+            let typed = def.variants.iter().zip(&list_tags).find(|(_, own)| !**own).map(|(v, _)| v.tag.to_string()).unwrap_or_default();
+            let params: String = def.parameters.iter().map(|p| format!(" {}", p)).collect();
+            return err(format!("{} = {} declares constructors, and {} is a type already; their union is written in parentheses: {}{} = ({})", def.name, tags.join(" | "), typed, def.name, params, tags.join(" | ")));
+        }
+        if let Some(v) = def.variants.iter().zip(&kinds).find(|(_, k)| **k == Alternative::Constructor).map(|(v, _)| v) {
+            return err(format!("{}'s alternative {} is a constructor of another type; a union lists types", def.name, v.tag));
+        }
         // A union of existing types (List a = Nil | Cons a (List a)): its
         // alternatives' values; the list's own constructors make the list type.
         let mut members = vec![];
         let mut list_parts = 0;
+        if let Some(v) = def.variants.iter().zip(&kinds).find(|(_, k)| **k == Alternative::New).map(|(v, _)| v) {
+            let typed = def.variants.iter().zip(&kinds).find(|(_, k)| **k == Alternative::Type).map(|(w, _)| w.tag.to_string()).unwrap_or_default();
+            return err(format!("{} mixes a type ({}) and a new constructor ({}): its alternatives are all types (a union) or all new (a declaration)", def.name, typed, v.tag));
+        }
         for v in &def.variants {
-            let Some(bound) = env.get(&v.tag) else {
-                let typed = def.variants.iter().find(|w| env.get(&w.tag).is_some()).map(|w| w.tag.to_string()).unwrap_or_default();
-                return err(format!("{} mixes a type ({}) and a new constructor ({}): its alternatives are all types (a union) or all new (a declaration)", def.name, typed, v.tag));
-            };
+            let Some(bound) = env.get(&v.tag) else { return err(format!("unbound variable '{}'", v.tag)) };
             let bound = self.force(&bound)?;
             match &*bound {
                 Value::Nil => list_parts += 1,
@@ -3293,6 +3363,27 @@ impl Engine {
         Ok(None)
     }
 
+    // The text a program's own to String clauses give a value, if one takes it.
+    pub fn own_text(&mut self, v: &V) -> Result<Option<String>> {
+        let key = FnKey::Native("to".into());
+        if !self.attachments.contains_key(&key) {
+            return Ok(None);
+        }
+        let to = Rc::new(Value::Native(Native { kind: NativeKind::Named("to".into()), arity: 2 }, vec![]));
+        let Some(step) = self.joined_call(&to, &[type_named("String"), v.clone()])? else { return Ok(None) };
+        let made = match step {
+            Step::Val(x) => x,
+            Step::Tail(x, env) => self.eval(&x, &env)?,
+        };
+        let made = self.force(&made)?;
+        if !self.is_list(&made)? && !matches!(&*made, Value::Str(..)) {
+            let t = self.type_of(&made)?;
+            let shown = crate::show::render(self, &t, false)?;
+            return err(format!("to String gave {shown}, not a String"));
+        }
+        self.text_of(&made).map(Some)
+    }
+
     pub fn text_of(&mut self, v: &V) -> Result<String> {
         let v = self.base_value(v)?;
         if let Value::Str(s, at) = &*v {
@@ -3617,6 +3708,13 @@ impl Engine {
                         Ok(true)
                     }
                     _ => {
+                        // (A name bound to a constructor is that constructor:
+                        // after NewBox = Box, NewBox x takes a Box apart.)
+                        let tag = match bound.as_deref() {
+                            Some(Value::Native(Native { kind: NativeKind::Constructor { tag: t, .. }, .. }, applied)) if applied.is_empty() => t,
+                            Some(Value::Variant { tag: t, fields, .. }) if fields.is_empty() => t,
+                            _ => tag,
+                        };
                         let x = self.force(v)?;
                         match &*x {
                             Value::Variant { tag: t, fields, .. } if t == tag && fields.len() == args.len() => {
@@ -3629,8 +3727,10 @@ impl Engine {
                                 Ok(true)
                             }
                             // (A constructor applied to types is a type: to
-                            // (Mod7 Int) takes it apart as it would a value.)
-                            Value::Type(ty) if &ty.name == tag && ty.family.is_some() && ty.arguments.len() == args.len() && !args.is_empty() => {
+                            // (Mod7 Int) takes it apart as it would a value;
+                            // so is any type given its arguments: List t
+                            // takes List Int.)
+                            Value::Type(ty) if &ty.name == tag && ty.arguments.len() == args.len() && !args.is_empty() => {
                                 let fields = ty.arguments.clone();
                                 for (q, f) in args.iter().zip(&fields) {
                                     if !self.matches(q, f, env, binds)? {
@@ -4419,6 +4519,14 @@ impl Engine {
                 None => err(format!("{} is not a type", show::kind_name(&t))),
             };
         }
+        // (A constructor that is its type's own name, Type = _, is that type
+        // where a type is expected.)
+        if let Value::Variant { tag, fields, family: Some(f) } = &*t {
+            if fields.is_empty() && *tag == f.name && f.base.is_none() {
+                let own = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })));
+                return self.member(&own, v);
+            }
+        }
         let Value::Type(ty) = &*t else {
             return err(format!("{} is not a type", show::kind_name(&t)));
         };
@@ -4509,17 +4617,22 @@ impl Engine {
             // Int, each field; a parameterized type's, the fields of its
             // parameters' types.)
             let def = family.def.clone();
-            let Some(variant) = def.variants.iter().find(|v| v.tag == *tag) else { return Ok(None) };
-            let wanted: Vec<Option<V>> = if &*ty.name == &**tag || def.parameters.is_empty() {
-                ty.arguments.iter().cloned().map(Some).collect()
-            } else {
-                variant.fields.iter().map(|f| match &**f {
-                    Expr::Var(n) => def.parameters.iter().position(|p| p == n).and_then(|i| ty.arguments.get(i).cloned()),
-                    _ => None,
-                }).collect()
-            };
+            let Some(wanted) = field_types(ty, tag) else { return Ok(None) };
             if wanted.len() != fields.len() && (&*ty.name == &**tag || def.parameters.is_empty()) {
                 return Ok(None);
+            }
+            // (A constructor's own type, Box Int, holds the values whose fields
+            // are of those types, checked at once.)
+            if &*ty.name == &**tag && def.parameters.is_empty() {
+                let mut checked = vec![];
+                for (t, f) in wanted.iter().zip(fields.iter()) {
+                    let Some(t) = t else { checked.push(f.clone()); continue };
+                    match self.member(t, f)? {
+                        Some(y) => checked.push(y),
+                        None => return Ok(None),
+                    }
+                }
+                return Ok(Some(Rc::new(Value::Variant { tag: tag.clone(), fields: checked, family: Some(f.clone()) })));
             }
             // (Each field is checked when it is read: Some missing : Option
             // Int reads nothing.)
@@ -4561,9 +4674,12 @@ impl Engine {
             },
             "Bool" => matches!(&*x, Value::Bool(_)).then_some(x.clone()),
             "Record" => matches!(&*x, Value::Record(_)).then_some(x.clone()),
-            "Type" => matches!(&*x, Value::Type(_)).then_some(x.clone()),
+            // (A list of types is a type: a positional one. A record is one
+            // when its fields are slots, which this engine does not tell from
+            // bound fields yet: [a = Int] is no type.)
+            "Type" => (!matches!(&*x, Value::Record(_)) && self.is_type_value(&x)?).then_some(x.clone()),
             "Variant" => matches!(&*x, Value::Variant { .. }).then_some(x.clone()),
-            "Function" => matches!(&*x, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)).then_some(x.clone()),
+            "Function" => Engine::callable(&x).then_some(x.clone()),
             "IO" => match &*x {
                 Value::Io(_) => Some(x.clone()),
                 Value::Pending(_) => Some(self.realize(&x, "IO")?),
@@ -4628,6 +4744,79 @@ impl Engine {
             }
             _ => None,
         })
+    }
+
+    // A member read through as its type says: each field, item and entry a
+    // type names (a list that is its own tail read once); what _ or a type
+    // variable holds is not read.
+    fn settle(&mut self, t: &V, v: &V, depth: usize, met: &mut HashSet<usize>) -> Result<()> {
+        if depth > 64 {
+            return Ok(());
+        }
+        let mut t = self.force(t)?;
+        if let Some((_, _, made)) = self.written_type(&t) {
+            t = self.force(&made)?;
+        }
+        // ([T..] is List T read so.)
+        if let Some(item) = self.repeated_type(&t)? {
+            t = Rc::new(Value::Type(Rc::new(TypeV { name: "List".into(), arguments: vec![item], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })));
+        }
+        if matches!(&*t, Value::Type(u) if u.read || u.family.is_none() && (lower(&u.name) || matches!(&*u.name, "_" | "$any" | "Dynamic"))) {
+            return Ok(());
+        }
+        let x = self.force(v)?;
+        match &*t {
+            Value::Type(u) if u.read || u.family.is_none() && (lower(&u.name) || matches!(&*u.name, "_" | "$any" | "Dynamic")) => {}
+            Value::Type(u) if u.family.is_some() && !u.arguments.is_empty() => {
+                if let Value::Variant { tag, fields, .. } = &*x {
+                    if let Some(types) = field_types(u, tag) {
+                        for (w, f) in types.iter().zip(fields.clone()) {
+                            if let Some(w) = w {
+                                self.settle(w, &f, depth + 1, met)?;
+                            }
+                        }
+                    }
+                }
+            }
+            Value::Type(u) if u.family.is_none() && &*u.name == "List" && u.arguments.len() == 1 => {
+                let item = u.arguments[0].clone();
+                let mut cur = x.clone();
+                while let Some((h, rest)) = self.cell(&cur)? {
+                    if !met.insert(Rc::as_ptr(&self.force(&cur)?) as *const u8 as usize) {
+                        break;
+                    }
+                    self.settle(&item, &h, depth + 1, met)?;
+                    cur = rest;
+                }
+            }
+            Value::Type(u) if u.family.is_none() && &*u.name == "HashMap" && u.arguments.len() == 2 => {
+                if let Value::Map(pairs) = &*x {
+                    for (_, f) in pairs.clone() {
+                        self.settle(&u.arguments[1], &f, depth + 1, met)?;
+                    }
+                }
+            }
+            Value::Record(slots) => {
+                if let Value::Record(fields) = &*x {
+                    for (k, slot) in slots.clone() {
+                        if let Some((_, f)) = fields.iter().find(|(n, _)| *n == k) {
+                            self.settle(&slot, &f.clone(), depth + 1, met)?;
+                        }
+                    }
+                }
+            }
+            Value::Cons(..) => {
+                let types = self.elements(&t)?;
+                let mut cur = x.clone();
+                for w in types {
+                    let Some((h, rest)) = self.cell(&cur)? else { break };
+                    self.settle(&w, &h, depth + 1, met)?;
+                    cur = rest;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     pub fn type_of(&mut self, v: &V) -> Result<V> {
@@ -4833,6 +5022,7 @@ impl Engine {
                 self.is_type_value(&h)?
             }
             Value::Closure { .. } | Value::Clauses(..) => self.function_type(&v)?.is_some(),
+            Value::Variant { tag, fields, family: Some(f) } => fields.is_empty() && *tag == f.name && f.base.is_none(),
             _ => false,
         })
     }
@@ -5255,7 +5445,7 @@ impl Engine {
     // ---- operators over collections
 
     fn callable(v: &Value) -> bool {
-        matches!(v, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..))
+        matches!(v, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)) || matches!(v, Value::Type(t) if type_arity(t) > 0)
     }
 
     // An arithmetic operator: on numbers, item by item on lists and records
@@ -5572,6 +5762,21 @@ impl Engine {
         if x.refine.is_some() && x.choices.len() == 1 {
             let base = x.choices[0].clone();
             return self.within(&base, &b);
+        }
+        // (A type given _ holds it given anything there: Option Int <= Option _.)
+        let same_family = match (&x.family, &y.family) {
+            (Some(f), Some(g)) => Rc::ptr_eq(f, g),
+            (None, None) => true,
+            _ => false,
+        };
+        if !y.arguments.is_empty() && x.name == y.name && same_family && x.arguments.len() == y.arguments.len() {
+            for (p, q) in x.arguments.clone().iter().zip(y.arguments.clone().iter()) {
+                let any = matches!(&*self.force(q)?, Value::Type(t) if matches!(&*t.name, "_" | "$any") && t.family.is_none());
+                if !any && !self.equal(p, q)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
         }
         if numbers::numeric_type_name(&x.name) && numbers::numeric_type_name(&y.name) {
             return Ok(numbers::numeric_within(&x.name, &y.name));
@@ -6493,7 +6698,17 @@ impl Engine {
                         return Ok(Step::Val(boolean(matches!(&*x, Value::Variant { family: Some(g), .. } if Rc::ptr_eq(g, f)))));
                     }
                 }
-                boolean(self.member(&t, &args[1])?.is_some())
+                // (Belonging is decided whole: what the member converts as
+                // it is read, a field or an item, is read here.)
+                let made = match self.member(&t, &args[1])? {
+                    Some(x) => x,
+                    None => return Ok(Step::Val(boolean(false))),
+                };
+                match self.settle(&t, &made, 0, &mut HashSet::new()) {
+                    Ok(()) => boolean(true),
+                    Err(e) if e.kind == Kind::Runtime => boolean(false),
+                    Err(e) => return Err(e),
+                }
             }
             "head" => match self.cell(&a)? {
                 Some((h, _)) => return Ok(Step::Val(self.force(&h)?)),
@@ -7422,4 +7637,41 @@ fn shallow_copy(v: &V) -> V {
         Value::Map(p) => Value::Map(p.clone()),
         _ => return v.clone(),
     })
+}
+
+// How many type parameters a type still takes: Option 1, Option Int none,
+// HashMap and a family of lists (Vect n a) 2, List and IO 1.
+pub fn type_arity(t: &TypeV) -> usize {
+    let takes = match &t.family {
+        Some(f) => f.def.parameters.len(),
+        None if t.counts.is_some() || &*t.name == "HashMap" => 2,
+        None if matches!(&*t.name, "List" | "IO") => 1,
+        None => 0,
+    };
+    takes.saturating_sub(t.arguments.len())
+}
+
+// The types a family type's arguments give a constructor's fields: a
+// constructor's own type, Box Int, each field; a parameterized type's, the
+// fields of its parameters' types.
+fn field_types(ty: &TypeV, tag: &Rc<str>) -> Option<Vec<Option<V>>> {
+    let def = &ty.family.as_ref()?.def;
+    let variant = def.variants.iter().find(|v| v.tag == *tag)?;
+    Some(if &*ty.name == &**tag || def.parameters.is_empty() {
+        ty.arguments.iter().cloned().map(Some).collect()
+    } else {
+        variant.fields.iter().map(|f| match &**f {
+            Expr::Var(n) => def.parameters.iter().position(|p| p == n).and_then(|i| ty.arguments.get(i).cloned()),
+            _ => None,
+        }).collect()
+    })
+}
+
+// What a name in a declaration's alternatives is bound to (see alternative).
+#[derive(PartialEq, Clone, Copy)]
+enum Alternative {
+    New,
+    Declared,
+    Constructor,
+    Type,
 }
