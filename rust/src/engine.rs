@@ -2015,9 +2015,8 @@ impl Engine {
     fn call2(&mut self, op: &str, l: &E, r: &E, env: &Env) -> Result<Step> {
         let f = self.lookup(op, env)?;
         let a = self.argument(l, env)?;
-        let g = self.apply_value(&f, a)?;
         let b = self.argument(r, env)?;
-        self.apply(&g, b)
+        self.apply2(&f, a, b)
     }
 
     // f applied to arg, computed to a value.
@@ -2028,25 +2027,12 @@ impl Engine {
         }
     }
 
-    pub fn apply(&mut self, f: &V, arg: V) -> Result<Step> {
-        let f = self.force(f)?;
+    // A function given all the arguments it takes (as many as its arity,
+    // with those applied before): its clauses or its native run.
+    fn complete(&mut self, f: &V, args: Vec<V>) -> Result<Step> {
+        let f = f.clone();
         match &*f {
-            Value::Closure { params, at, body, env, applied } => {
-                let child = parameters(env);
-                child.set(&params[*at], arg.clone());
-                if at + 1 == params.len() {
-                    return Ok(Step::Tail(body.clone(), child));
-                }
-                let mut applied = applied.clone();
-                applied.push(arg);
-                Ok(Step::Val(Rc::new(Value::Closure { params: params.clone(), at: at + 1, body: body.clone(), env: child, applied })))
-            }
-            Value::Clauses(cf, applied) => {
-                let mut args = applied.clone();
-                args.push(arg);
-                if args.len() < cf.arity {
-                    return Ok(Step::Val(Rc::new(Value::Clauses(cf.clone(), args))));
-                }
+            Value::Clauses(cf, _) => {
                 if let Some(step) = self.joined_call(&f, &args)? {
                     return Ok(step);
                 }
@@ -2061,13 +2047,8 @@ impl Engine {
                     return Ok(Step::Val(g));
                 }
                 Err(runtime(format!("no clause of '{}' matches the given arguments", cf.name)).hint("the definition's patterns don't cover this input"))
-            }
-            Value::Native(n, applied) => {
-                let mut args = applied.clone();
-                args.push(arg);
-                if args.len() < n.arity {
-                    return Ok(Step::Val(Rc::new(Value::Native(n.clone(), args))));
-                }
+                        }
+            Value::Native(n, _) => {
                 if let Some(step) = self.joined_call(&f, &args)? {
                     return Ok(step);
                 }
@@ -2117,6 +2098,61 @@ impl Engine {
                         None => Ok(Step::Val(Rc::new(Value::Variant { tag: tag.clone(), fields: args, family: family.clone() }))),
                     },
                 }
+                        }
+            _ => unreachable!(),
+        }
+    }
+
+    // f given two arguments at once (an operator's call), no partial
+    // application made between them where f takes both.
+    fn apply2(&mut self, f: &V, a: V, b: V) -> Result<Step> {
+        let f = self.force(f)?;
+        let take = match &*f {
+            Value::Clauses(cf, applied) => cf.arity == applied.len() + 2,
+            Value::Native(n, applied) => n.arity == applied.len() + 2,
+            _ => false,
+        };
+        if take {
+            let mut args = match &*f {
+                Value::Clauses(_, applied) | Value::Native(_, applied) => applied.clone(),
+                _ => unreachable!(),
+            };
+            args.push(a);
+            args.push(b);
+            return self.complete(&f, args);
+        }
+        let g = self.apply_value(&f, a)?;
+        self.apply(&g, b)
+    }
+
+    pub fn apply(&mut self, f: &V, arg: V) -> Result<Step> {
+        let f = self.force(f)?;
+        match &*f {
+            Value::Closure { params, at, body, env, applied } => {
+                let child = parameters(env);
+                child.set(&params[*at], arg.clone());
+                if at + 1 == params.len() {
+                    return Ok(Step::Tail(body.clone(), child));
+                }
+                let mut applied = applied.clone();
+                applied.push(arg);
+                Ok(Step::Val(Rc::new(Value::Closure { params: params.clone(), at: at + 1, body: body.clone(), env: child, applied })))
+            }
+            Value::Clauses(cf, applied) => {
+                let mut args = applied.clone();
+                args.push(arg);
+                if args.len() < cf.arity {
+                    return Ok(Step::Val(Rc::new(Value::Clauses(cf.clone(), args))));
+                }
+                self.complete(&f, args)
+            }
+            Value::Native(n, applied) => {
+                let mut args = applied.clone();
+                args.push(arg);
+                if args.len() < n.arity {
+                    return Ok(Step::Val(Rc::new(Value::Native(n.clone(), args))));
+                }
+                self.complete(&f, args)
             }
             // (A Mutable is made from a value: Mutable 0 is a cell holding 0.)
             Value::Type(t) if &*t.name == "Mutable" && t.family.is_none() => {
@@ -3501,6 +3537,12 @@ impl Engine {
 
     fn array_arithmetic(&mut self, op: &str, left: &V, right: &V, broadcast: bool) -> Result<V> {
         let (l, r) = (self.force(left)?, self.force(right)?);
+        // (Two plain numbers of one exactness: their arithmetic, read in place.)
+        if let (Value::Num(x, None), Value::Num(y, None)) = (&*l, &*r) {
+            if op != "%" && op != "^" && numbers::exact(x) == numbers::exact(y) {
+                return Ok(num(numbers::arithmetic(op, x, y)?));
+            }
+        }
         let as_number = |v: &Value| -> Option<(Numeric, Option<Rc<str>>)> {
             match v {
                 Value::Num(n, t) => Some((n.clone(), t.clone())),
@@ -4594,8 +4636,10 @@ impl Engine {
                 let (f, mut acc) = (args[0].clone(), args[1].clone());
                 let mut cur = args[2].clone();
                 while let Some((h, t)) = self.cell(&cur)? {
-                    let g = self.apply_value(&f, acc)?;
-                    acc = self.apply_value(&g, h)?;
+                    acc = match self.apply2(&f, acc, h)? {
+                        Step::Val(v) => v,
+                        Step::Tail(e, env) => self.eval(&e, &env)?,
+                    };
                     acc = self.force(&acc)?;
                     cur = t;
                 }
@@ -4705,7 +4749,39 @@ pub fn power(x: &Numeric, y: &Numeric) -> Result<Numeric> {
     }
 }
 
+// A range of machine integers: each cell its number, the next made when read.
+fn int_range(lo: i64, step: i64, hi: Option<i64>) -> V {
+    if let Some(h) = hi {
+        if (step < 0 && lo < h) || (step >= 0 && lo > h) {
+            return nil();
+        }
+    }
+    let tail = match lo.checked_add(step) {
+        Some(next) => deferred(move |_| Ok(int_range(next, step, hi))),
+        None => {
+            let (n, st) = (Numeric::Int(BigInt::from_i64(lo).add(&BigInt::from_i64(step))), Numeric::Int(BigInt::from_i64(step)));
+            let h = hi.map(|h| Numeric::Int(BigInt::from_i64(h)));
+            deferred(move |_| Ok(range(n, st, h)))
+        }
+    };
+    cons(int(lo), tail)
+}
+
 fn range(lo: Numeric, step: Numeric, hi: Option<Numeric>) -> V {
+    let small = |n: &Numeric| match n {
+        Numeric::Int(i) => i.to_i64(),
+        _ => None,
+    };
+    if let (Some(l), Some(st)) = (small(&lo), small(&step)) {
+        match &hi {
+            None => return int_range(l, st, None),
+            Some(h) => {
+                if let Some(h) = small(h) {
+                    return int_range(l, st, Some(h));
+                }
+            }
+        }
+    }
     if let Some(h) = &hi {
         let past = match numbers::compare(&step, &Numeric::Int(BigInt::zero())) {
             Ok(Some(std::cmp::Ordering::Less)) => numbers::compare(&lo, h).ok().flatten() == Some(std::cmp::Ordering::Less),
