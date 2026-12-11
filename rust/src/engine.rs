@@ -18,7 +18,7 @@ const STACK_LIMIT: usize = 20_000;
 // The natives: name and arity. Those the prelude also defines (MODELED in
 // src/natives.ts) run as themselves; their definitions are what they mean.
 const NATIVES: &[(&str, usize)] = &[
-    ("intrinsics.match", 2), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
+    ("intrinsics.match", 2), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
     ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
     ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
     ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3), ("intrinsics.bind", 2),
@@ -38,6 +38,7 @@ const NATIVES: &[(&str, usize)] = &[
 const MODELED: &[(&str, &str)] = &[
     ("head", "head"), ("tail", "tail"), ("null", "null"), ("drop", "drop"), ("filter", "filter"), ("iterate", "iterate"),
     ("take", "take"), ("foldl", "foldl"), ("foldr", "foldr"), ("length", "length"), ("enumerate", "enumerate"), ("zipWith", "zipWith"),
+    ("keys", "keys"), ("values", "values"), ("has", "has"), ("lookup", "lookup"), ("remove", "remove"), ("insert", "insert"),
     ("$", "intrinsics.apply"), ("\\", "intrinsics.compose"), ("&&", "intrinsics.and"), ("||", "intrinsics.or"),
 ];
 // The natives a module sees beside the prelude (src/natives.ts STANDARD_NATIVES).
@@ -646,7 +647,9 @@ impl Engine {
             ("String", Value::Str(..)) => 1,
             ("String", _) if self.is_list(&v)? => if self.text_of(&v).is_ok() { 0 } else { -1000 },
             ("_" | "$any" | "Dynamic", _) => 0,
-            _ => if self.member(&Rc::new(Value::Type(ty.clone())), &v)?.is_some() && !matches!(&*ty.name, "HashMap") || matches!((&*ty.name, &*v), ("HashMap", Value::Map(_))) { 1 } else { -1000 },
+            // (A HashMap pattern takes a map, converting nothing.)
+            ("HashMap", _) => if matches!(&*v, Value::Map(_)) { 1 } else { -1000 },
+            _ => if self.member(&Rc::new(Value::Type(ty.clone())), &v)?.is_some() { 1 } else { -1000 },
         })
     }
 
@@ -2554,6 +2557,9 @@ impl Engine {
                     Some(c) => Some((Rc::new(Value::Char(c)), Rc::new(Value::Str(s.clone(), at + c.len_utf8())))),
                 }
             }
+            // (A record is the list of its [key, value] pairs, as a HashMap is.)
+            Value::Record(fields) => fields.split_first().map(|((k, x), rest)| (list_of(vec![string(k), x.clone()]), Rc::new(Value::Record(rest.to_vec())))),
+            Value::Map(pairs) => pairs.split_first().map(|((k, x), rest)| (list_of(vec![k.clone(), x.clone()]), Rc::new(Value::Map(rest.to_vec())))),
             _ => return err(format!("expected a list, not {}", show::kind_name(&v))),
         })
     }
@@ -2616,10 +2622,16 @@ impl Engine {
         let v = self.force(v)?;
         Ok(match &*v {
             Value::Bool(b) => *b,
+            Value::Num(Numeric::Float(f), _) => *f != 0.0 && !f.is_nan(),
+            Value::Num(Numeric::Complex(re, im), _) => {
+                let (re, im) = ((**re).clone(), (**im).clone());
+                self.truthy(&num(re))? || self.truthy(&num(im))?
+            }
             Value::Num(n, _) => !numbers::is_zero(n),
             Value::Nil => false,
             Value::Str(s, at) => *at < s.len(),
             Value::Record(f) => !f.is_empty(),
+            Value::Map(p) => !p.is_empty(),
             _ => true,
         })
     }
@@ -3052,6 +3064,41 @@ impl Engine {
             _ => Ok(None),
         }
     }
+    // A HashMap's entries, a record's fields (each keyed by its name), or an
+    // association list's [key, value] pairs, keys read.
+    fn associations(&mut self, v: &V) -> Result<Vec<(V, V)>> {
+        let x = self.force(v)?;
+        match &*x {
+            Value::Map(pairs) => return Ok(pairs.clone()),
+            Value::Record(fields) => return Ok(fields.iter().map(|(k, f)| (string(k), f.clone())).collect()),
+            _ => {}
+        }
+        if !self.is_list(&x)? {
+            return Err(runtime("a HashMap is made from an association list").hint("write its entries as [key,value] pairs: ([[\"a\", 1]] : HashMap _ _)"));
+        }
+        let mut out = vec![];
+        for item in self.elements(&x)? {
+            if !self.is_list(&item)? {
+                return err("association entries must be [key,value] pairs");
+            }
+            let pair = self.elements(&item)?;
+            if pair.len() != 2 {
+                return err("association entries must have exactly two elements");
+            }
+            let key = self.force(&pair[0])?;
+            out.push((key, pair[1].clone()));
+        }
+        Ok(out)
+    }
+    // Where a key is in a map's entries.
+    fn map_position(&mut self, pairs: &[(V, V)], key: &V) -> Result<Option<usize>> {
+        for (n, (k, _)) in pairs.iter().enumerate() {
+            if self.equal(k, key)? {
+                return Ok(Some(n));
+            }
+        }
+        Ok(None)
+    }
     // The one type of these values: theirs when they share one, else the
     // union of theirs.
     fn union_of_types(&mut self, values: &[V]) -> Result<V> {
@@ -3285,33 +3332,49 @@ impl Engine {
             "Function" => matches!(&*x, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)).then_some(x.clone()),
             "IO" => matches!(&*x, Value::Io(_)).then_some(x.clone()),
             "List" => self.is_list(&x)?.then_some(x.clone()),
-            "HashMap" => match &*x {
-                Value::Map(_) => Some(x.clone()),
-                _ if self.is_list(&x)? => {
-                    let mut pairs: Vec<(V, V)> = vec![];
-                    for item in self.elements(&x)? {
-                        if !self.is_list(&item)? {
-                            return Ok(None);
+            // (A record or association list as a HashMap k v: each key a k,
+            // each value a v converted when read; a type variable or _ checks
+            // nothing.)
+            "HashMap" => {
+                if !matches!(&*x, Value::Map(_) | Value::Record(_)) && !self.is_list(&x)? {
+                    return Ok(None);
+                }
+                let pairs = self.associations(&x)?;
+                let types: Vec<V> = ty.arguments.clone();
+                let open = |e: &mut Engine, t: Option<&V>| -> Result<bool> {
+                    let Some(t) = t else { return Ok(true) };
+                    Ok(match &*e.force(t)? {
+                        Value::Type(u) => u.family.is_none() && u.arguments.is_empty() && (matches!(&*u.name, "_" | "$any") || lower(&u.name)),
+                        _ => false,
+                    })
+                };
+                let (open_key, open_value) = (open(self, types.first())?, open(self, types.get(1))?);
+                let mut out: Vec<(V, V)> = vec![];
+                for (k, item) in pairs {
+                    let k = if open_key { k } else {
+                        match self.member(&types[0], &k)? {
+                            Some(k) => k,
+                            None => return Ok(None),
                         }
-                        let pair = self.elements(&item)?;
-                        if pair.len() != 2 {
-                            return Ok(None);
-                        }
-                        let mut found = false;
-                        for p in pairs.iter_mut() {
-                            if self.equal(&p.0, &pair[0])? {
-                                p.1 = pair[1].clone();
-                                found = true;
-                            }
-                        }
-                        if !found {
-                            pairs.push((pair[0].clone(), pair[1].clone()));
+                    };
+                    let item = if open_value { item } else {
+                        let (t, held) = (types[1].clone(), item.clone());
+                        deferred(move |e| e.ascribe(&t, held.clone()))
+                    };
+                    let mut placed = false;
+                    for p in out.iter_mut() {
+                        if self.equal(&p.0, &k)? {
+                            p.1 = item.clone();
+                            placed = true;
+                            break;
                         }
                     }
-                    Some(Rc::new(Value::Map(pairs)))
+                    if !placed {
+                        out.push((k, item));
+                    }
                 }
-                _ => None,
-            },
+                Some(Rc::new(Value::Map(out)))
+            }
             _ => None,
         })
     }
@@ -3364,7 +3427,16 @@ impl Engine {
             Value::Variant { tag, .. } => return Ok(type_named(tag)),
             Value::Type(_) => "Type",
             Value::Io(_) => "IO",
-            Value::Map(_) => "HashMap",
+            // (A map's: its keys' and values' types, a and b when it holds none.)
+            Value::Map(pairs) => {
+                let pairs = pairs.clone();
+                let mut arguments = vec![];
+                for (n, name) in ["a", "b"].iter().enumerate() {
+                    let parts: Vec<V> = pairs.iter().map(|(k, x)| if n == 0 { k.clone() } else { x.clone() }).collect();
+                    arguments.push(if parts.is_empty() { type_named(name) } else { self.union_of_types(&parts)? });
+                }
+                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "HashMap".into(), arguments, family: None, choices: vec![], refine: None, counts: None }))));
+            }
             _ => "Function",
         }))
     }
@@ -3648,7 +3720,9 @@ impl Engine {
     // Structural equality: numbers by value, lists and records item by item.
     pub fn equal(&mut self, a: &V, b: &V) -> Result<bool> {
         let (a, b) = (self.force(a)?, self.force(b)?);
-        let listy = |x: &Value| matches!(x, Value::Nil | Value::Cons(..) | Value::Str(..));
+        // (A record is its pairs, in order: [x = 1] == [["x", 1]], as a
+        // HashMap is its entries.)
+        let listy = |x: &Value| matches!(x, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Record(_) | Value::Map(_));
         if listy(&a) && listy(&b) {
             if let (Value::Str(s, i), Value::Str(t, j)) = (&*a, &*b) {
                 return Ok(s[*i..] == t[*j..]);
@@ -3673,23 +3747,6 @@ impl Engine {
             (Value::Char(c), Value::Num(y, _)) | (Value::Num(y, _), Value::Char(c)) => numbers::equal(&Numeric::Int(BigInt::from_i64(*c as i64)), y),
             (Value::Bool(x), Value::Bool(y)) => x == y,
             (Value::Char(x), Value::Char(y)) => x == y,
-            (Value::Record(x), Value::Record(y)) => {
-                if x.len() != y.len() {
-                    return Ok(false);
-                }
-                let (x, y) = (x.clone(), y.clone());
-                for (k, v) in &x {
-                    match y.iter().find(|(j, _)| j == k) {
-                        Some((_, w)) => {
-                            if !self.equal(v, w)? {
-                                return Ok(false);
-                            }
-                        }
-                        None => return Ok(false),
-                    }
-                }
-                true
-            }
             (Value::Variant { tag: t, fields: f, .. }, Value::Variant { tag: u, fields: g, .. }) => {
                 if t != u || f.len() != g.len() {
                     return Ok(false);
@@ -3717,18 +3774,6 @@ impl Engine {
             (Value::Closure { .. } | Value::Clauses(..), Value::Closure { .. } | Value::Clauses(..)) if !Rc::ptr_eq(&a, &b) => {
                 let (a, b) = (a.clone(), b.clone());
                 self.functions_within(&a, &b)? && self.functions_within(&b, &a)?
-            }
-            (Value::Map(x), Value::Map(y)) => {
-                if x.len() != y.len() {
-                    return Ok(false);
-                }
-                let (x, y) = (x.clone(), y.clone());
-                for ((k, v), (j, w)) in x.iter().zip(&y) {
-                    if !self.equal(k, j)? || !self.equal(v, w)? {
-                        return Ok(false);
-                    }
-                }
-                true
             }
             _ => Rc::ptr_eq(&a, &b),
         })
@@ -4938,6 +4983,42 @@ impl Engine {
                     numbers::NumOrBool::Num(n) => num(n),
                     numbers::NumOrBool::Bool(b) => boolean(b),
                 }
+            }
+            "insert" | "lookup" | "has" | "remove" => {
+                let map = self.force(&args[1])?;
+                let Value::Map(pairs) = &*map else { return err(format!("{name} expects a HashMap")) };
+                let mut pairs = pairs.clone();
+                match name {
+                    "insert" => {
+                        // (A key already there keeps its place.)
+                        for (k, x) in self.associations(&args[0])? {
+                            match self.map_position(&pairs, &k)? {
+                                Some(n) => pairs[n] = (k, x),
+                                None => pairs.push((k, x)),
+                            }
+                        }
+                        Rc::new(Value::Map(pairs))
+                    }
+                    _ => {
+                        let key = self.force(&args[0])?;
+                        let at = self.map_position(&pairs, &key)?;
+                        match (name, at) {
+                            ("lookup", Some(n)) => return Ok(Step::Val(self.force(&pairs[n].1)?)),
+                            ("lookup", None) => return err("HashMap key not found"),
+                            ("has", _) => boolean(at.is_some()),
+                            (_, Some(n)) => {
+                                pairs.remove(n);
+                                Rc::new(Value::Map(pairs))
+                            }
+                            _ => map.clone(),
+                        }
+                    }
+                }
+            }
+            "keys" | "values" => {
+                let map = self.force(&a)?;
+                let Value::Map(pairs) = &*map else { return err(format!("{name} expects a HashMap")) };
+                list_of(pairs.iter().map(|(k, x)| if name == "keys" { k.clone() } else { x.clone() }).collect())
             }
             "intrinsics.tag" => {
                 let fields = self.elements(&args[2])?;

@@ -158,8 +158,7 @@ fn compound(e: &mut Engine, v: &V) -> Result<bool> {
         Value::Variant { fields, .. } => !fields.is_empty(),
         Value::Io(_) | Value::Closure { .. } | Value::Clauses(..) => true,
         Value::Native(_, applied) => !applied.is_empty(),
-        Value::Num(_, _) => render(e, &v, false)?.contains(char::is_whitespace),
-        Value::Type(t) => !t.arguments.is_empty(),
+        Value::Num(_, _) | Value::Type(_) => render(e, &v, false)?.contains(char::is_whitespace),
         _ => false,
     })
 }
