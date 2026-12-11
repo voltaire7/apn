@@ -21,7 +21,7 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.match", 2), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2),
     ("head", 1), ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2),
     ("foldl", 3), ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
-    ("set", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3),
+    ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3),
     ("intrinsics.bind", 2), ("intrinsics.negate", 1), ("intrinsics.range", 3), ("intrinsics.record", 1), ("intrinsics.ap", 2),
     ("intrinsics.return", 1), ("intrinsics.throw", 1), ("intrinsics.isFunction", 1), ("intrinsics.successor", 1),
     ("intrinsics.tag", 3), ("intrinsics.get", 2), ("intrinsics.with", 3), ("intrinsics.union", 1), ("intrinsics.intersection", 1),
@@ -934,6 +934,23 @@ impl Engine {
             _ => list_of(names.iter().map(|(n, v)| list_of(vec![string(n), v.clone()])).collect()),
         };
         Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written { expr: x.clone(), env: before, item: std::cell::Cell::new(true) }))))
+    }
+    // The names bound in here since base, the latest version of each.
+    fn bound_since(&self, here: &Env, base: &Env) -> Vec<(Rc<str>, V)> {
+        let mut names: Vec<(Rc<str>, V)> = vec![];
+        let mut s = Some(here.clone());
+        while let Some(sc) = s {
+            if Rc::ptr_eq(&sc, base) {
+                break;
+            }
+            for n in sc.order().iter() {
+                if !names.iter().any(|(m, _)| m == n) {
+                    names.push((n.clone(), here.get(n).unwrap()));
+                }
+            }
+            s = sc.parent.clone();
+        }
+        names
     }
     // xs ++ ys where xs is code: the items of ys run again after xs's
     // bindings, each binding of xs in scope for them (not where it would
@@ -2792,12 +2809,81 @@ impl Engine {
                                 }
                                 Ok(true)
                             }
+                            // (A constructor applied to types is a type: to
+                            // (Mod7 Int) takes it apart as it would a value.)
+                            Value::Type(ty) if &ty.name == tag && ty.family.is_some() && ty.arguments.len() == args.len() && !args.is_empty() => {
+                                let fields = ty.arguments.clone();
+                                for (q, f) in args.iter().zip(&fields) {
+                                    if !self.matches(q, f, env, binds)? {
+                                        return Ok(false);
+                                    }
+                                }
+                                Ok(true)
+                            }
                             _ => Ok(false),
                         }
                     }
                 }
             }
             Pattern::Guarded { .. } => err("a guarded pattern needs a clause"),
+        }
+    }
+
+    // An operand of a type the program defines, met by one of another type,
+    // converts the other through a to instance the program gave, and the
+    // operator runs again: with to (Mod7 Int) (n : Int) = Mod7 n, Mod7 5 + 4
+    // is Mod7 5 + Mod7 4. Both converting is ambiguous; neither leaves the
+    // operator's own meaning.
+    fn promote(&mut self, op: &str, l: &V, r: &V) -> Result<Option<V>> {
+        let family = |v: &Value| match v {
+            Value::Variant { family: Some(f), .. } => Some(f.clone()),
+            _ => None,
+        };
+        let (lf, rf) = (family(l), family(r));
+        match (&lf, &rf) {
+            (None, None) => return Ok(None),
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => return Ok(None),
+            _ => {}
+        }
+        let left = if rf.is_some() { self.converted(l, r)? } else { None };
+        let right = if lf.is_some() { self.converted(r, l)? } else { None };
+        if let (Some(_), Some(_), Some(a), Some(b)) = (&left, &right, &lf, &rf) {
+            return Err(runtime(format!("ambiguous: '{op}' could convert {} to {} or {} to {}", a.name, b.name, b.name, a.name)).hint(format!("convert one explicitly, as in `to {} x`", b.name)));
+        }
+        if left.is_none() && right.is_none() {
+            return Ok(None);
+        }
+        let operator = self.lookup(op, &self.program.clone())?;
+        let (a, b) = (left.unwrap_or_else(|| l.clone()), right.unwrap_or_else(|| r.clone()));
+        Ok(Some(match self.apply2(&operator, a, b)? {
+            Step::Val(v) => v,
+            Step::Tail(e, env) => self.eval(&e, &env)?,
+        }))
+    }
+    // What a program's to instance makes of v for other's type, written as
+    // its constructor applied to its fields' types (to (Mod7 Int) 4), if it
+    // has one. (Choosing the instance may meet a value again: there it is
+    // not converted.)
+    fn converted(&mut self, v: &V, other: &V) -> Result<Option<V>> {
+        let Value::Variant { tag, fields, family: Some(family) } = &**other else { return Ok(None) };
+        if self.converting >= 8 {
+            return Ok(None);
+        }
+        let Some(variant) = family.def.variants.iter().find(|x| &x.tag == tag) else { return Ok(None) };
+        let mut arguments = vec![];
+        for (e, x) in variant.fields.iter().zip(fields) {
+            let t = if family.def.parameters.is_empty() { self.eval(e, &family.env)? } else { self.type_of(x)? };
+            arguments.push(self.force(&t)?);
+        }
+        let target = Rc::new(Value::Type(Rc::new(TypeV { name: tag.clone(), arguments, family: Some(family.clone()), choices: vec![], refine: None, counts: None })));
+        let to = self.lookup("to", &self.prelude.clone())?;
+        self.converting += 1;
+        let r = self.apply_value(&to, target).and_then(|g| self.apply_value(&g, v.clone())).and_then(|x| self.force(&x));
+        self.converting -= 1;
+        match r {
+            Ok(x) => Ok(Some(x)),
+            Err(e) if e.kind == Kind::Runtime => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
@@ -3518,6 +3604,9 @@ impl Engine {
     // (a number broadcast over one), and f * xs (xs * f) applies f to each.
     fn operate(&mut self, op: &str, a: &V, b: &V) -> Result<V> {
         let (l, r) = (self.force(a)?, self.force(b)?);
+        if let Some(v) = self.promote(op, &l, &r)? {
+            return Ok(v);
+        }
         if op == "*" {
             if Engine::callable(&r) {
                 return self.iterate_over(&l, &r);
@@ -3990,6 +4079,10 @@ impl Engine {
                 // Values compare as sets: a <= b when a's is within b's, a < b
                 // when b's also has more (ordered values by their places).
                 let (l, r) = (self.force(&args[0])?, self.force(&args[1])?);
+                let op = match name { "intrinsics.lt" => "<", "intrinsics.gt" => ">", "intrinsics.le" => "<=", _ => ">=" };
+                if let Some(v) = self.promote(op, &l, &r)? {
+                    return Ok(Step::Val(v));
+                }
                 let (small, large) = if name == "intrinsics.lt" || name == "intrinsics.le" { (l, r) } else { (r, l) };
                 let strict = name == "intrinsics.lt" || name == "intrinsics.gt";
                 if self.ordered(&small) && self.ordered(&large) {
@@ -4058,6 +4151,80 @@ impl Engine {
             "intrinsics.get" => {
                 let v = self.force(&args[0])?;
                 self.builtin_get(&v, args[1].clone())?
+            }
+            // while [condition] action: runs the code again before each pass,
+            // its last item the condition (earlier ones may bind names), and
+            // the action while that holds. for [start, condition, step]
+            // action: start's bindings, then while the condition holds, the
+            // action and the step, an action it runs or a binding the next
+            // pass sees (i = i + 1). Each action reads the code's names.
+            "while" | "for" => {
+                let mut written = vec![];
+                for x in self.elements(&args[0])? {
+                    written.push(self.written(&x));
+                }
+                let shape = if name == "for" { "[start, condition, step]" } else { "[condition]" };
+                if written.is_empty() || written.iter().any(|w| w.is_none()) || name == "for" && written.len() != 3 {
+                    let hint = if name == "for" { "for [i = 0, i < 10, i = i + 1] { print i }" } else { "while [n < 10] { ... }" };
+                    return Err(runtime(&format!("{name} takes code as written: {shape}")).hint(hint));
+                }
+                let written: Vec<(E, Env)> = written.into_iter().flatten().collect();
+                let base = written[0].1.clone();
+                let action = args[1].clone();
+                let act = |e: &mut Engine, bound: &[(Rc<str>, V)]| -> Result<()> {
+                    let run = match &*action {
+                        Value::Thunk(_, Some(w)) => {
+                            let sc = scope(Some(&w.env), false);
+                            for (n, v) in bound {
+                                sc.set(n, v.clone());
+                            }
+                            e.eval(&w.expr, &sc)?
+                        }
+                        _ => action.clone(),
+                    };
+                    e.run_io(run)?;
+                    Ok(())
+                };
+                if name == "while" {
+                    loop {
+                        let mut here = base.clone();
+                        let mut last = nil();
+                        for (x, _) in &written {
+                            last = self.code_item(x, &mut here)?;
+                        }
+                        if !self.truthy(&last)? {
+                            return Ok(Step::Val(nil()));
+                        }
+                        let bound = self.bound_since(&here, &base);
+                        act(self, &bound)?;
+                    }
+                }
+                let mut here = base.clone();
+                self.code_item(&written[0].0, &mut here)?;
+                let (condition, step) = (written[1].0.clone(), written[2].0.clone());
+                loop {
+                    let c = self.eval(&condition, &here)?;
+                    if !self.truthy(&c)? {
+                        return Ok(Step::Val(nil()));
+                    }
+                    let bound = self.bound_since(&here, &base);
+                    act(self, &bound)?;
+                    if !item_binds(&step) {
+                        let v = self.eval(&step, &here)?;
+                        self.run_io(v)?;
+                        continue;
+                    }
+                    // (A step's new binding is computed now, and each pass
+                    // reads it in a fresh scope, so a long loop builds no
+                    // chain of versions.)
+                    self.code_item(&step, &mut here)?;
+                    let bound = self.bound_since(&here, &base);
+                    here = scope(Some(&base), false);
+                    for (n, v) in bound {
+                        let v = self.force(&v)?;
+                        here.set(&n, v);
+                    }
+                }
             }
             "set" => {
                 let (target, value) = (args[0].clone(), args[1].clone());
@@ -4688,8 +4855,10 @@ impl Engine {
                 let fields = self.elements(&args[2])?;
                 let owner = self.force(&args[0])?;
                 let tag = self.force(&args[1])?;
+                // (A type named as its constructor is bound to the constructor.)
                 let family = match &*owner {
                     Value::Type(t) => t.family.clone(),
+                    Value::Native(Native { kind: NativeKind::Constructor { family, .. }, .. }, _) => family.clone(),
                     _ => None,
                 };
                 let tag_name: Rc<str> = match &*tag {
