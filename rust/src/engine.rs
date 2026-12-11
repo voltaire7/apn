@@ -3424,7 +3424,7 @@ impl Engine {
             match e.cell(&src)? {
                 // (Only an item evaluated or written as a literal: take 0
                 // [fail 1] is [].)
-                Some((h, _)) if ready(&h, 0) || matches!(&*h, Value::Thunk(c, _) if matches!(&*c.borrow(), Thunk::Pending(x, _) if literal(x))) => {
+                Some((h, _)) if known_now(&h) => {
                     let t = e.type_of(&h)?;
                     Ok(e.empty_of(t))
                 }
@@ -3979,6 +3979,17 @@ impl Engine {
                 err(format!("index {} out of range", n_text(n)))
             }
             (Value::Nil | Value::Cons(..) | Value::Range(..), _) => err("indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates"),
+            // (Data, a value with no other meaning applied, takes only handlers.)
+            (Value::Variant { tag, .. }, _) => {
+                let tag = tag.clone();
+                let (f, a) = (show::render(self, v, false)?, show::render(self, &k, false)?);
+                Err(runtime(format!("{f} takes a record of functions by constructor, not {a}")).hint(format!("write [{tag} = ...] with a function for each constructor")))
+            }
+            (Value::Bool(b), _) => {
+                let a = show::render(self, &k, false)?;
+                let tag = if *b { "True" } else { "False" };
+                Err(runtime(format!("{tag} takes a record of functions by constructor, not {a}")).hint(format!("write [{tag} = ...] with a function for each constructor")))
+            }
             _ => err(format!("cannot call a non-function ({})", show::kind_name(v))),
         }
     }
@@ -4768,7 +4779,10 @@ impl Engine {
                         here.set(&n, variable);
                     }
                 }
-                let t = self.eval(type_, &here)?;
+                // (A _ written as the type's item or field is any type, as it
+                // is a type's argument: (v : [items : [_, Int]]).)
+                here.set(" any", type_named("_"));
+                let t = self.eval(&any_items(type_), &here)?;
                 match self.pattern_member(&t, v)? {
                     Some(x) => self.matches(value, &x, env, binds),
                     None => Ok(false),
@@ -6755,9 +6769,16 @@ impl Engine {
                         return err(format!("a record is made from a list or record of its fields, not {}", kind));
                     }
                 };
+                // (A field bound to a value is a default, not a slot: what
+                // it is given converts to its type, as an update's does.)
+                let bound = self.bound_keys(&t);
                 let mut out: Vec<(Rc<str>, V)> = vec![];
                 for (k, slot) in slots.clone() {
                     let value = match given.iter().find(|(g, _)| *g == k) {
+                        Some((_, x)) if bound.contains(&k) => {
+                            let (slot, x) = (slot.clone(), x.clone());
+                            deferred(move |e| e.assign_field(&slot, x, true))
+                        }
                         Some((_, x)) => {
                             let (slot, x) = (slot.clone(), x.clone());
                             deferred(move |e| e.fill(&slot, &x))
@@ -7117,9 +7138,33 @@ impl Engine {
         if let Some(x) = self.member(t, v)? {
             // (A record template's fields already known are read to decide:
             // [x = "a"] is no [x : Int]; one still to compute waits.)
+            // (So are a list template's items: [1, .2] is no [Int, Int].)
             let given = self.force(v)?;
-            if let (Value::Record(_) | Value::Nil | Value::Cons(..), Value::Record(fields), Value::Record(original)) = (&*self.force(t)?, &*self.force(&x)?, &*given) {
-                let known: Vec<V> = fields.iter().filter(|(k, _)| original.iter().any(|(o, f)| o == k && ready(f, 0))).map(|(_, f)| f.clone()).collect();
+            let (tf, made) = (self.force(t)?, self.force(&x)?);
+            let template = matches!(&*tf, Value::Record(_)) || matches!(&*tf, Value::Nil | Value::Cons(..)) && self.repeated_type(&tf)?.is_none();
+            let mut known: Vec<V> = vec![];
+            match (&*made, &*given) {
+                _ if !template => {}
+                (Value::Record(fields), Value::Record(original)) => {
+                    known = fields.iter().filter(|(k, _)| original.iter().any(|(o, f)| o == k && known_now(f))).map(|(_, f)| f.clone()).collect();
+                }
+                (Value::Record(_) | Value::Nil | Value::Cons(..), Value::Nil | Value::Cons(..)) => {
+                    let items: Vec<V> = match &*made {
+                        Value::Record(fields) => fields.iter().map(|(_, f)| f.clone()).collect(),
+                        _ => self.elements(&made)?,
+                    };
+                    let mut cur = given.clone();
+                    for item in items {
+                        let Some((h, rest)) = self.cell(&cur)? else { break };
+                        if known_now(&h) {
+                            known.push(item);
+                        }
+                        cur = rest;
+                    }
+                }
+                _ => {}
+            }
+            {
                 for f in known {
                     match self.force(&f) {
                         Ok(_) => {}
@@ -7164,6 +7209,12 @@ impl Engine {
         // HashMap is its entries.)
         let listy = |x: &Value| matches!(x, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) | Value::Record(_) | Value::Map(_));
         if listy(&a) && listy(&b) {
+            // (Endless lists of types, [Int..], compare as types, so they end.)
+            match (self.repeated_type(&a)?, self.repeated_type(&b)?) {
+                (Some(x), Some(y)) => return self.equal(&x, &y),
+                (Some(_), None) | (None, Some(_)) => return Ok(false),
+                _ => {}
+            }
             if let (Value::Str(s, i), Value::Str(t, j)) = (&*a, &*b) {
                 return Ok(s[*i..] == t[*j..]);
             }
@@ -9671,6 +9722,11 @@ fn canonical_type_text(text: &str) -> String {
 
 // Whether a value is known without running anything: evaluated, or a name
 // for one that is.
+// Whether a value is known without running anything: evaluated, or
+// written as a literal.
+fn known_now(x: &V) -> bool {
+    ready(x, 0) || matches!(&**x, Value::Thunk(c, _) if matches!(&*c.borrow(), Thunk::Pending(e, _) if literal(e)))
+}
 fn ready(x: &V, depth: usize) -> bool {
     match &**x {
         Value::Thunk(cell, _) => match &*cell.borrow() {
@@ -9994,6 +10050,23 @@ fn float_range(lo: f64, step: f64, hi: f64, n: u64) -> V {
 }
 
 // A clause with the lambdas written in its body taken as its parameters.
+// A type with each _ written as an item or field read as any type.
+fn any_items(t: &E) -> E {
+    let item = |x: &E| if matches!(&**x, Expr::Placeholder) { var(" any") } else { any_items(x) };
+    match &**t {
+        Expr::List { v, types } => rc(Expr::List { v: v.iter().map(item).collect(), types: *types }),
+        Expr::Record { v, items, declared } => rc(Expr::Record {
+            v: v.iter().map(|(k, x)| (k.clone(), item(x))).collect(),
+            items: items.as_ref().map(|xs| xs.iter().map(|x| match &**x {
+                Expr::StmDef { name, clauses, declared } => rc(Expr::StmDef { name: name.clone(), clauses: clauses.iter().map(|c| Clause { params: c.params.clone(), body: item(&c.body), guard: c.guard.clone() }).collect(), declared: *declared }),
+                _ => x.clone(),
+            }).collect()),
+            declared: declared.clone(),
+        }),
+        Expr::Block { stmts, style: '(' } if stmts.len() == 1 => rc(Expr::Block { stmts: vec![any_items(&stmts[0])], style: '(' }),
+        _ => t.clone(),
+    }
+}
 // Lambda [p] [e], where Lambda is the prelude's, as the lambda p -> e it
 // spells (-> being its sugar, as a written list is the prelude's ::).
 fn lambda_call(e: &E, is_lambda: &dyn Fn(&str) -> bool) -> Option<E> {
