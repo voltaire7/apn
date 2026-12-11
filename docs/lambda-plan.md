@@ -535,10 +535,8 @@ green (AGENTS.md, Run / verify):
    half need the checker (sessions run checked, or expecting a type error);
    of the 232 sessions left, most need inference (step 4): typed patterns
    that choose by the type the checker inferred, a choice used as each type
-   it may be, overloads chosen by result, and of the unchecked ones a list
-   of Chars the checker types as a String shows as one, typed patterns
-   choose by the type the checker inferred, overloads chosen by result. 107 of the 121
-   programs in `examples/` print what the TypeScript interpreter prints. Known gaps: cycles between values (an
+   it may be, overloads chosen by result. 108 of the 121 programs in
+   `examples/` print what the TypeScript interpreter prints. Known gaps: cycles between values (an
    engine frees them when it is dropped, not before), speed (a declared
    function's checks, thunks per argument). The engine for unchecked programs: the rewriting design of 5b (outermost
    first, sharing so that a term is rewritten once, inert actions and the
