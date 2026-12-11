@@ -2168,7 +2168,10 @@ impl Engine {
         let here = env.clone();
         let mut v = self.eval(value, &here)?;
         if eager {
+            // (The result's outer value is evaluated now: x <- return (x + 1)
+            // reads the old x, and a cell made there is one cell.)
             v = self.run_stmt(v)?;
+            v = self.reference(&v)?;
         }
         if let Pattern::Var(name) = pattern {
             self.bind_names(env, vec![(name.clone(), v.clone())]);
@@ -2628,9 +2631,10 @@ impl Engine {
                     if stmts.is_empty() {
                         return Ok(nil());
                     }
+                    // (Its value as it is: a Mutable cell stays the cell.)
                     if stmts.len() == 1 && !binds(&stmts[0]) {
                         let v = self.eval(&stmts[0], &env)?;
-                        return self.force(&v);
+                        return self.reference(&v);
                     }
                     let mut child = scope(Some(&env), false);
                     let mut result = None;
@@ -2638,7 +2642,7 @@ impl Engine {
                         let last = n == stmts.len() - 1;
                         if last && !binds(s) {
                             let v = self.eval(s, &child)?;
-                            result = Some(self.force(&v)?);
+                            result = Some(self.reference(&v)?);
                             break;
                         }
                         // (A definition last gives what it binds, as code's
@@ -3606,7 +3610,7 @@ impl Engine {
             return Ok(made);
         }
         if !self.is_list(&c)? {
-            return err(format!("cannot set an item of a {}", show::kind_name(&c)));
+            return err("indexed assignment expects an existing list or record");
         }
         let text = matches!(&*c, Value::Str(..));
         let k = match self.enumeration_index(&k)? {
@@ -5079,6 +5083,11 @@ impl Engine {
     // v as a member of type t (converted losslessly), or None.
     pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
+        // (Mutable's members are cells, kept as the cells they are.)
+        if matches!(&*t, Value::Type(u) if &*u.name == "Mutable" && u.family.is_none()) {
+            let r = self.reference(v)?;
+            return Ok(matches!(&*r, Value::Mutable(_)).then_some(r));
+        }
         // (A type as written: what it makes, the value remembering it.)
         if let Some((_, _, made)) = self.written_type(&t) {
             return Ok(match self.member(&made, v)? {
@@ -5210,16 +5219,15 @@ impl Engine {
             if !self.is_list(v)? {
                 return Ok(None);
             }
+            // (Its length is checked at once, its items as they are read.)
             let mut items = vec![];
             let mut cur = v.clone();
             while let Some((h, t)) = self.cell(&cur)? {
                 if items.len() as i64 >= wanted {
                     return Ok(None);
                 }
-                match self.member(&element, &h)? {
-                    Some(x) => items.push(x),
-                    None => return Ok(None),
-                }
+                let el = element.clone();
+                items.push(deferred(move |e| e.conform(&el, h.clone())));
                 cur = t;
             }
             if items.len() as i64 != wanted {
@@ -5306,7 +5314,8 @@ impl Engine {
         }
         Ok(match &*ty.name {
             // (A type variable, a, takes any value.)
-            "_" | "$any" | "Dynamic" => Some(x),
+            // (A Mutable cell given any type stays the cell.)
+            "_" | "$any" | "Dynamic" => Some(self.reference(v)?),
             n if lower(n) => Some(x),
             "Number" | "Complex" => matches!(&*x, Value::Num(_, _)).then_some(x.clone()),
             "String" => match &*x {
@@ -5421,8 +5430,8 @@ impl Engine {
                     }
                 }
             }
-            Value::Type(u) if u.family.is_none() && &*u.name == "List" && u.arguments.len() == 1 => {
-                let item = u.arguments[0].clone();
+            Value::Type(u) if u.family.is_none() && (&*u.name == "List" && u.arguments.len() == 1 || u.counts.is_some() && u.arguments.len() == 2) => {
+                let item = u.arguments[u.arguments.len() - 1].clone();
                 let mut cur = x.clone();
                 while let Some((h, rest)) = self.cell(&cur)? {
                     if !met.insert(Rc::as_ptr(&self.force(&cur)?) as *const u8 as usize) {
@@ -5463,6 +5472,10 @@ impl Engine {
     }
 
     pub fn type_of(&mut self, v: &V) -> Result<V> {
+        // (A cell is a Mutable, whatever it holds.)
+        if let Value::Mutable(_) = &*self.reference(v)? {
+            return Ok(type_named("Mutable"));
+        }
         let v = self.force(v)?;
         // (A value made by ascription is of the type it was made as.)
         let key = Rc::as_ptr(&v) as *const u8 as usize;
