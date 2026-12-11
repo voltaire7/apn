@@ -86,7 +86,9 @@ pub fn as_float(v: &Numeric) -> f64 {
             if twice > den || (twice == den && q.is_odd()) {
                 q = q.add(&BigInt::from_i64(1));
             }
-            let f = q.to_f64() * 2f64.powi(shift as i32);
+            // (Scaled in two steps: 2^-1074 alone is below what powi reaches.)
+            let half = shift as i32 / 2;
+            let f = q.to_f64() * 2f64.powi(half) * 2f64.powi(shift as i32 - half);
             if negative { -f } else { f }
         }
         Complex(re, _) => as_float(re),
@@ -719,5 +721,247 @@ mod tests {
         assert_eq!(as_float(&rational(BigInt::from_i64(1), BigInt::from_i64(3)).unwrap()), 1.0 / 3.0);
         assert_eq!(number_text(&sqrt(&int(-4)).unwrap(), false), "0+2i");
         assert_eq!(number_text(&arithmetic("/", &int(1), &int(3)).unwrap(), false), "1/3");
+    }
+}
+
+// The numeric natives (src/numbers.ts numericNative): each name with its
+// arity, and what it gives, a number or a Bool. An argument that is no
+// number is None.
+pub const NUMBER_NATIVES: &[(&str, usize)] = &[
+    ("isNumber", 1), ("isComplex", 1), ("isReal", 1), ("isRational", 1), ("isInteger", 1), ("isExact", 1), ("isInexact", 1),
+    ("isZero", 1), ("isPositive", 1), ("isNegative", 1), ("isOdd", 1), ("isEven", 1), ("isFinite", 1), ("isInfinite", 1),
+    ("isNaN", 1), ("exact", 1), ("inexact", 1), ("numerator", 1), ("denominator", 1), ("floor", 1), ("ceiling", 1),
+    ("truncate", 1), ("round", 1), ("sqrt", 1), ("abs", 1), ("realPart", 1), ("imagPart", 1), ("magnitude", 1), ("angle", 1),
+    ("conjugate", 1), ("exp", 1), ("log", 1), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1), ("acos", 1), ("atan", 1),
+    ("quotient", 2), ("remainder", 2), ("modulo", 2), ("gcd", 2), ("lcm", 2), ("min", 2), ("max", 2), ("expt", 2),
+    ("makeRectangular", 2), ("makePolar", 2), ("atan2", 2), ("rationalize", 2),
+];
+pub enum NumOrBool {
+    Num(Numeric),
+    Bool(bool),
+}
+pub fn numeric_native(name: &str, args: &[Option<Numeric>]) -> Result<NumOrBool> {
+    use NumOrBool::{Bool as B, Num as N};
+    if ["isNumber", "isComplex", "isReal", "isRational", "isInteger"].contains(&name) {
+        let Some(a) = &args[0] else { return Ok(B(false)) };
+        if name == "isNumber" || name == "isComplex" {
+            return Ok(B(true));
+        }
+        if name == "isInteger" {
+            return Ok(B(is_integer(a)));
+        }
+        if let Complex(_, im) = a {
+            if !is_zero(im) {
+                return Ok(B(false));
+            }
+        }
+        return Ok(B(name == "isReal" || as_float(&to_real(a)?).is_finite() || exact(a)));
+    }
+    let Some(numbers) = args.iter().cloned().collect::<Option<Vec<Numeric>>>() else {
+        return fail(&format!("{name} expects numbers"));
+    };
+    let mut numbers = numbers;
+    if numbers.len() == 2 && ["min", "max", "gcd", "lcm", "quotient", "remainder", "modulo", "makeRectangular"].contains(&name) {
+        let (a, b) = implicit_operands(&numbers[0], &numbers[1])?;
+        numbers = vec![a, b];
+    }
+    let x = &numbers[0];
+    let y = numbers.get(1);
+    Ok(match name {
+        "isExact" => B(exact(x)),
+        "isInexact" => B(!exact(x)),
+        "isZero" => B(is_zero(x)),
+        "exact" => N(to_exact(x)?),
+        "inexact" => N(to_inexact(x)),
+        "makeRectangular" => N(complex(to_real(x)?, to_real(y.unwrap())?)?),
+        "realPart" => N(parts(x).0),
+        "imagPart" => N(parts(x).1),
+        "conjugate" => {
+            let (a, b) = parts(x);
+            N(complex(a, negate(&b))?)
+        }
+        "sqrt" => N(sqrt(x)?),
+        "expt" => N(expt(x, y.unwrap())?),
+        "magnitude" => {
+            let (a, b) = parts(x);
+            N(sqrt(&arithmetic("+", &arithmetic("*", &a, &a)?, &arithmetic("*", &b, &b)?)?)?)
+        }
+        "angle" => {
+            let (a, b) = parts(x);
+            N(Float(as_float(&b).atan2(as_float(&a))))
+        }
+        "exp" | "log" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" => N(transcendental(name, x)?),
+        "isFinite" | "isInfinite" | "isNaN" => {
+            let (a, b) = parts(x);
+            let fs = [a, b].map(|v| if exact(&v) { 0.0 } else { as_float(&v) });
+            B(match name {
+                "isFinite" => fs.iter().all(|f| f.is_finite()),
+                "isNaN" => fs.iter().any(|f| f.is_nan()),
+                _ => fs.iter().any(|f| f.is_infinite()),
+            })
+        }
+        "quotient" | "remainder" | "modulo" => N(integer_division(name, x, y.unwrap())?),
+        _ => {
+            let real = to_real(x)?;
+            let zero = int(0);
+            let less = |a: &Numeric, b: &Numeric| -> Result<bool> { Ok(compare(a, b)? == Some(std::cmp::Ordering::Less)) };
+            match name {
+                "abs" => N(match real {
+                    Float(f) => Float(f.abs()),
+                    _ if less(&real, &zero)? => negate(&real),
+                    _ => real,
+                }),
+                "isPositive" => B(compare(&real, &zero)? == Some(std::cmp::Ordering::Greater)),
+                "isNegative" => B(less(&real, &zero)?),
+                "isOdd" | "isEven" => {
+                    if !is_integer(&real) {
+                        return fail(&format!("{name} expects an integer"));
+                    }
+                    B(!fraction(&real)?.0.is_odd() == (name == "isEven"))
+                }
+                "floor" | "ceiling" | "truncate" | "round" => N(rounding(name, &real)?),
+                "numerator" | "denominator" => {
+                    let (n, d) = fraction(&real)?;
+                    let part = if name == "numerator" { n } else { d };
+                    N(if exact(&real) { Int(part) } else { Float(part.to_f64()) })
+                }
+                _ => {
+                    let y = y.unwrap();
+                    let other = to_real(y)?;
+                    let both_exact = exact(x) && exact(y);
+                    match name {
+                        "gcd" | "lcm" => {
+                            if !is_integer(&real) || !is_integer(&other) {
+                                return fail(&format!("{name} expects integers"));
+                            }
+                            let (n, d) = (fraction(&real)?.0, fraction(&other)?.0);
+                            let g = n.gcd(&d);
+                            let result = if name == "gcd" {
+                                g
+                            } else if g.is_zero() {
+                                BigInt::zero()
+                            } else {
+                                n.divrem_trunc(&g).unwrap().0.mul(&d)
+                            }
+                            .abs();
+                            N(if both_exact { Int(result) } else { Float(result.to_f64()) })
+                        }
+                        "min" | "max" => {
+                            let Some(o) = compare(&real, &other)? else { return Ok(N(Float(f64::NAN))) };
+                            let first = if name == "min" { o != std::cmp::Ordering::Greater } else { o != std::cmp::Ordering::Less };
+                            let result = if first { real } else { other };
+                            N(if both_exact { result } else { to_inexact(&result) })
+                        }
+                        "atan2" => N(Float(as_float(&real).atan2(as_float(&other)))),
+                        "makePolar" => N(make_polar(&real, &other)?),
+                        "rationalize" => {
+                            let tolerance = if less(&other, &zero)? { negate(&other) } else { other };
+                            let lo = arithmetic("-", &to_exact(&real)?, &to_exact(&tolerance)?)?;
+                            let hi = arithmetic("+", &to_exact(&real)?, &to_exact(&tolerance)?)?;
+                            let result = simplest(&lo, &hi)?;
+                            N(if both_exact { result } else { to_inexact(&result) })
+                        }
+                        _ => return fail(&format!("unknown numeric function {name}")),
+                    }
+                }
+            }
+        }
+    })
+}
+// The simplest rational within [lo, hi] (Scheme's rationalize).
+fn simplest(lo: &Numeric, hi: &Numeric) -> Result<Numeric> {
+    use std::cmp::Ordering::*;
+    let zero = int(0);
+    if compare(lo, hi)? == Some(Equal) {
+        return Ok(lo.clone());
+    }
+    if compare(lo, &zero)? != Some(Greater) && compare(hi, &zero)? != Some(Less) {
+        return Ok(zero);
+    }
+    if compare(hi, &zero)? == Some(Less) {
+        return Ok(negate(&simplest(&negate(hi), &negate(lo))?));
+    }
+    let floor = rounding("floor", lo)?;
+    let ceiling = rounding("ceiling", lo)?;
+    if compare(&ceiling, hi)? != Some(Greater) {
+        return Ok(ceiling);
+    }
+    let one = int(1);
+    let next = simplest(&arithmetic("/", &one, &arithmetic("-", hi, &floor)?)?, &arithmetic("/", &one, &arithmetic("-", lo, &floor)?)?)?;
+    arithmetic("+", &floor, &arithmetic("/", &one, &next)?)
+}
+fn transcendental(name: &str, z: &Numeric) -> Result<Numeric> {
+    let (re, im) = parts(z);
+    let (x, y) = (as_float(&re), as_float(&im));
+    if is_zero(&im) {
+        if exact(z) && ((is_zero(&re) && ["sin", "tan", "asin", "atan"].contains(&name)) || (equal(&re, &int(1)) && ["log", "acos"].contains(&name))) {
+            return Ok(int(0));
+        }
+        if exact(z) && is_zero(&re) && ["exp", "cos"].contains(&name) {
+            return Ok(int(1));
+        }
+        if name != "log" || x >= 0.0 {
+            let result = match name {
+                "exp" => x.exp(),
+                "log" => x.ln(),
+                "sin" => x.sin(),
+                "cos" => x.cos(),
+                "tan" => x.tan(),
+                "asin" => x.asin(),
+                "acos" => x.acos(),
+                _ => x.atan(),
+            };
+            if !result.is_nan() || x.is_nan() {
+                return Ok(Float(result));
+            }
+        }
+    }
+    let f = |v: f64| Float(v);
+    match name {
+        "exp" => complex(f(x.exp() * y.cos()), f(x.exp() * y.sin())),
+        "log" => complex(f(x.hypot(y).ln()), f(y.atan2(x))),
+        "sin" => complex(f(x.sin() * y.cosh()), f(x.cos() * y.sinh())),
+        "cos" => complex(f(x.cos() * y.cosh()), f(-x.sin() * y.sinh())),
+        "tan" => arithmetic("/", &transcendental("sin", z)?, &transcendental("cos", z)?),
+        _ => {
+            let i = complex(int(0), int(1))?;
+            let one = int(1);
+            let iz = arithmetic("*", &i, z)?;
+            match name {
+                "asin" => {
+                    let root = sqrt(&arithmetic("-", &one, &arithmetic("*", z, z)?)?)?;
+                    arithmetic("*", &negate(&i), &transcendental("log", &arithmetic("+", &iz, &root)?)?)
+                }
+                "acos" => arithmetic("-", &Float(std::f64::consts::PI / 2.0), &transcendental("asin", z)?),
+                _ => {
+                    let a = transcendental("log", &arithmetic("-", &one, &iz)?)?;
+                    let b = transcendental("log", &arithmetic("+", &one, &iz)?)?;
+                    arithmetic("*", &arithmetic("/", &i, &int(2))?, &arithmetic("-", &a, &b)?)
+                }
+            }
+        }
+    }
+}
+// x to the power y: exact for an integer power, a square root's for a half.
+pub fn expt(x: &Numeric, y: &Numeric) -> Result<Numeric> {
+    match y {
+        Int(n) => {
+            let mut count = n.abs();
+            let mut base = x.clone();
+            let mut result = int(1);
+            while !count.is_zero() {
+                if count.is_odd() {
+                    result = arithmetic("*", &result, &base)?;
+                }
+                count = count.shr(1);
+                if !count.is_zero() {
+                    base = arithmetic("*", &base, &base)?;
+                }
+            }
+            if n.is_negative() { arithmetic("/", &int(1), &result) } else { Ok(result) }
+        }
+        Rat(n, d) if *d == BigInt::from_i64(2) => expt(&sqrt(x)?, &Int(n.clone())),
+        _ if !matches!(x, Complex(..)) && !matches!(y, Complex(..)) && (as_float(x) >= 0.0 || is_integer(y)) => Ok(Float(as_float(x).powf(as_float(y)))),
+        _ => transcendental("exp", &arithmetic("*", y, &transcendental("log", x)?)?),
     }
 }

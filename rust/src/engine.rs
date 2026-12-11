@@ -18,26 +18,22 @@ const STACK_LIMIT: usize = 20_000;
 // The natives: name and arity. Those the prelude also defines (MODELED in
 // src/natives.ts) run as themselves; their definitions are what they mean.
 const NATIVES: &[(&str, usize)] = &[
-    ("intrinsics.match", 2), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2),
-    ("head", 1), ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2),
-    ("foldl", 3), ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
-    ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3),
-    ("intrinsics.bind", 2), ("intrinsics.negate", 1), ("intrinsics.range", 3), ("intrinsics.record", 1), ("intrinsics.ap", 2),
+    ("intrinsics.match", 2), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
+    ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
+    ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
+    ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3), ("intrinsics.bind", 2),
+    ("intrinsics.negate", 1), ("intrinsics.range", 3), ("intrinsics.record", 1), ("intrinsics.ap", 2),
     ("intrinsics.return", 1), ("intrinsics.throw", 1), ("intrinsics.isFunction", 1), ("intrinsics.successor", 1),
-    ("intrinsics.tag", 3), ("intrinsics.get", 2), ("intrinsics.with", 3), ("intrinsics.union", 1), ("intrinsics.intersection", 1),
-    ("intrinsics.truthy", 1), ("intrinsics.refine", 2), ("intrinsics.apply", 2), ("intrinsics.or", 2), ("intrinsics.and", 2),
-    ("intrinsics.eq", 2), ("intrinsics.ne", 2), ("intrinsics.lt", 2), ("intrinsics.gt", 2), ("intrinsics.le", 2), ("intrinsics.ge", 2),
-    ("intrinsics.cons", 2), ("intrinsics.add", 2), ("intrinsics.sub", 2), ("intrinsics.append", 2), ("intrinsics.mul", 2),
-    ("intrinsics.div", 2), ("intrinsics.mod", 2), ("intrinsics.pow", 2), ("intrinsics.compose", 2),
-    ("intrinsics.import", 1), ("intrinsics.runFile", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1),
-    ("intrinsics.eval", 1), ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("intrinsics.runs", 1),
-    ("intrinsics.binding", 1), ("intrinsics.bound", 2), ("to", 2), ("from", 2), ("format", 2), ("pairs", 1),
-    ("parse", 1), ("intrinsics.with", 3), ("intrinsics.parse", 1), ("intrinsics.fixity", 1), ("sqrt", 1), ("makeRectangular", 2), ("makePolar", 2),
-    ("realPart", 1), ("imagPart", 1), ("magnitude", 1), ("angle", 1), ("conjugate", 1), ("expt", 2), ("numerator", 1),
-    ("denominator", 1), ("exp", 1), ("log", 1), ("sin", 1), ("cos", 1), ("tan", 1), ("asin", 1), ("acos", 1), ("atan", 1),
-    ("atan2", 2), ("isZero", 1), ("isPositive", 1), ("isNegative", 1), ("isInteger", 1), ("isNumber", 1), ("isExact", 1),
-    ("isInexact", 1), ("isFinite", 1), ("isNaN", 1), ("isInfinite", 1), ("abs", 1), ("floor", 1), ("ceiling", 1), ("round", 1), ("truncate", 1), ("quotient", 2), ("remainder", 2),
-    ("modulo", 2), ("min", 2), ("max", 2), ("gcd", 2), ("lcm", 2), ("exact", 1), ("inexact", 1), ("isEven", 1), ("isOdd", 1),
+    ("intrinsics.tag", 3), ("intrinsics.get", 2), ("intrinsics.with", 3), ("intrinsics.union", 1),
+    ("intrinsics.intersection", 1), ("intrinsics.truthy", 1), ("intrinsics.refine", 2), ("intrinsics.apply", 2),
+    ("intrinsics.or", 2), ("intrinsics.and", 2), ("intrinsics.eq", 2), ("intrinsics.ne", 2), ("intrinsics.lt", 2),
+    ("intrinsics.gt", 2), ("intrinsics.le", 2), ("intrinsics.ge", 2), ("intrinsics.cons", 2), ("intrinsics.add", 2),
+    ("intrinsics.sub", 2), ("intrinsics.append", 2), ("intrinsics.mul", 2), ("intrinsics.div", 2),
+    ("intrinsics.mod", 2), ("intrinsics.pow", 2), ("intrinsics.compose", 2), ("intrinsics.import", 1),
+    ("intrinsics.runFile", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1), ("intrinsics.eval", 1),
+    ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("intrinsics.runs", 1), ("intrinsics.binding", 1),
+    ("intrinsics.bound", 2), ("to", 2), ("from", 2), ("format", 2), ("pairs", 1), ("parse", 1), ("intrinsics.with", 3),
+    ("intrinsics.parse", 1), ("intrinsics.fixity", 1),
 ];
 const MODELED: &[(&str, &str)] = &[
     ("head", "head"), ("tail", "tail"), ("null", "null"), ("drop", "drop"), ("filter", "filter"), ("iterate", "iterate"),
@@ -52,8 +48,9 @@ const STANDARD_NATIVES: &[(&str, usize)] = &[
 
 // The built-in types (src/type-system.ts TYPE_NAMES, less the prelude's).
 const TYPE_NAMES: &[&str] = &[
-    "Int", "Float", "Number", "Rational", "Complex", "String", "Char", "Bool", "Record", "Type", "Function", "IO", "Dynamic",
-    "HashMap", "Mutable", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64", "UInt",
+    "Int", "UInt", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Int128", "UInt128", "Char", "Float",
+    "Float32", "Float64", "Fraction", "Complex", "ComplexExact", "Number", "Real", "Integer", "Exact", "Inexact", "Dynamic",
+    "Mutable", "Pointer", "HashMap", "Bool", "String", "Record", "Function", "Type", "Variant", "IO",
 ];
 
 // What a function is known by, across its partial applications.
@@ -108,7 +105,7 @@ impl Engine {
             globals.set(t, type_named(t));
         }
         let mut intrinsics = vec![];
-        for (name, arity) in NATIVES {
+        for (name, arity) in NATIVES.iter().chain(numbers::NUMBER_NATIVES) {
             let v = Rc::new(Value::Native(Native { kind: NativeKind::Named((*name).into()), arity: *arity }, vec![]));
             match name.strip_prefix("intrinsics.") {
                 Some(field) => intrinsics.push((Rc::<str>::from(field), v)),
@@ -628,16 +625,24 @@ impl Engine {
             });
         }
         let v = self.force(arg)?;
-        let integral = |n: &Numeric| matches!(n, Numeric::Int(_));
+        // (A number: 1 when it is one of the type, 0 when it converts
+        // losslessly; a class, Integer or Real, converts nothing.)
+        if numbers::numeric_type_name(&ty.name) && ty.family.is_none() {
+            let number = match &*v {
+                Value::Num(n, t) => Some((n.clone(), t.clone())),
+                Value::Char(c) => Some((Numeric::Int(BigInt::from_i64(*c as i64)), Some("Char".into()))),
+                _ => None,
+            };
+            let Some((n, given)) = number else { return Ok(-1000) };
+            return Ok(if numbers::matches_type(&ty.name, &n, given.as_deref()) {
+                1
+            } else if numbers::NUMERIC_CLASSES.contains(&&*ty.name) || numbers::cast_numeric(&ty.name, &n, false).is_err() {
+                -1000
+            } else {
+                0
+            });
+        }
         Ok(match (&*ty.name, &*v) {
-            ("Int", Value::Num(n, _)) => if integral(n) { 1 } else if numbers::is_integer(n) { 0 } else { -1000 },
-            ("Float", Value::Num(n, _)) => if matches!(n, Numeric::Float(_)) { 1 } else if matches!(n, Numeric::Complex(..)) { -1000 } else { 0 },
-            ("Number", Value::Num(_, _)) => 1,
-            ("Rational", Value::Num(n, _)) => if matches!(n, Numeric::Rat(..)) { 1 } else if numbers::exact(n) { 0 } else { -1000 },
-            ("Complex", Value::Num(n, _)) => if matches!(n, Numeric::Complex(..)) { 1 } else { 0 },
-            (name, Value::Num(n, _)) if name.starts_with("Int") || name.starts_with("UInt") || name.starts_with("Float") => {
-                if self.member(&Rc::new(Value::Type(ty.clone())), &v)?.is_some() { 0 } else { let _ = n; -1000 }
-            }
             ("String", Value::Str(..)) => 1,
             ("String", _) if self.is_list(&v)? => if self.text_of(&v).is_ok() { 0 } else { -1000 },
             ("_" | "$any" | "Dynamic", _) => 0,
@@ -3096,7 +3101,6 @@ impl Engine {
                 _ => None,
             },
             "Number" | "Complex" => matches!(&*x, Value::Num(_, _)).then_some(x.clone()),
-            "Rational" => matches!(&*x, Value::Num(n, _) if numbers::exact(n) && !matches!(n, Numeric::Complex(..))).then_some(x.clone()),
             "String" => match &*x {
                 Value::Str(..) => Some(x.clone()),
                 _ if self.is_list(&x)? => self.text_of(&x).ok().map(|t| string(&t)),
@@ -3106,6 +3110,7 @@ impl Engine {
             "Bool" => matches!(&*x, Value::Bool(_)).then_some(x.clone()),
             "Record" => matches!(&*x, Value::Record(_)).then_some(x.clone()),
             "Type" => matches!(&*x, Value::Type(_)).then_some(x.clone()),
+            "Variant" => matches!(&*x, Value::Variant { .. }).then_some(x.clone()),
             "Function" => matches!(&*x, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)).then_some(x.clone()),
             "IO" => matches!(&*x, Value::Io(_)).then_some(x.clone()),
             "List" => self.is_list(&x)?.then_some(x.clone()),
@@ -4401,85 +4406,6 @@ impl Engine {
                     Ok(IoStep::Done(e.run_module_file(&path)?))
                 }));
             }
-            "makeRectangular" | "makePolar" | "expt" | "atan2" => {
-                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
-                num(match name {
-                    "makeRectangular" => numbers::complex(numbers::to_real(&x)?, numbers::to_real(&y)?)?,
-                    "makePolar" => numbers::make_polar(&x, &y)?,
-                    "atan2" => Numeric::Float(numbers::as_float(&x).atan2(numbers::as_float(&y))),
-                    _ => power(&x, &y)?,
-                })
-            }
-            "realPart" | "imagPart" | "magnitude" | "angle" | "conjugate" | "numerator" | "denominator" => {
-                let x = self.number(&a)?;
-                let (re, im) = numbers::parts(&x);
-                num(match name {
-                    "realPart" => re,
-                    "imagPart" => im,
-                    "magnitude" => numbers::sqrt(&numbers::arithmetic("+", &numbers::arithmetic("*", &re, &re)?, &numbers::arithmetic("*", &im, &im)?)?)?,
-                    "angle" => Numeric::Float(numbers::as_float(&im).atan2(numbers::as_float(&re))),
-                    "conjugate" => numbers::complex(re, numbers::negate(&im))?,
-                    _ => {
-                        let r = numbers::to_real(&x)?;
-                        let exact = numbers::to_exact(&r)?;
-                        let (n, d) = match exact {
-                            Numeric::Int(n) => (n, BigInt::from_i64(1)),
-                            Numeric::Rat(n, d) => (n, d),
-                            _ => return err("expected finite rational"),
-                        };
-                        let part = if name == "numerator" { n } else { d };
-                        if numbers::exact(&r) { Numeric::Int(part) } else { Numeric::Float(part.to_f64()) }
-                    }
-                })
-            }
-            "exp" | "log" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" => {
-                let x = self.number(&a)?;
-                let zero = numbers::is_zero(&x) && numbers::exact(&x);
-                if zero && ["sin", "tan", "asin", "atan"].contains(&name) {
-                    int(0)
-                } else if zero && ["exp", "cos"].contains(&name) {
-                    int(1)
-                } else if numbers::exact(&x) && numbers::equal(&x, &Numeric::Int(BigInt::from_i64(1))) && ["log", "acos"].contains(&name) {
-                    int(0)
-                } else {
-                    let f = numbers::as_float(&numbers::to_real(&x)?);
-                    num(Numeric::Float(match name {
-                        "exp" => f.exp(),
-                        "log" => f.ln(),
-                        "sin" => f.sin(),
-                        "cos" => f.cos(),
-                        "tan" => f.tan(),
-                        "asin" => f.asin(),
-                        "acos" => f.acos(),
-                        _ => f.atan(),
-                    }))
-                }
-            }
-            "isZero" | "isPositive" | "isNegative" | "isInteger" | "isExact" | "isInexact" | "isFinite" | "isNaN" | "isInfinite" => {
-                let x = self.number(&a)?;
-                let zero = Numeric::Int(BigInt::zero());
-                boolean(match name {
-                    "isZero" => numbers::is_zero(&x),
-                    "isPositive" => numbers::compare(&x, &zero)? == Some(std::cmp::Ordering::Greater),
-                    "isNegative" => numbers::compare(&x, &zero)? == Some(std::cmp::Ordering::Less),
-                    "isInteger" => numbers::is_integer(&x),
-                    "isExact" => numbers::exact(&x),
-                    "isInexact" => !numbers::exact(&x),
-                    _ => {
-                        let (re, im) = numbers::parts(&x);
-                        let fs = [re, im].map(|v| if numbers::exact(&v) { 0.0 } else { numbers::as_float(&v) });
-                        match name {
-                            "isFinite" => fs.iter().all(|f| f.is_finite()),
-                            "isNaN" => fs.iter().any(|f| f.is_nan()),
-                            _ => fs.iter().any(|f| f.is_infinite()),
-                        }
-                    }
-                })
-            }
-            "isNumber" => {
-                let x = self.force(&a)?;
-                boolean(matches!(&*x, Value::Num(_, _)))
-            }
             "intrinsics.syntax" => {
                 if !self.is_list(&a)? {
                     return Err(runtime("toAST reads code, a list").hint("write toAST [x + 1]"));
@@ -4829,28 +4755,19 @@ impl Engine {
                 zip_with(Rc::new(Value::Native(Native { kind: NativeKind::Named("$pair".into()), arity: 2 }, vec![])), range(Numeric::Int(BigInt::zero()), Numeric::Int(BigInt::from_i64(1)), None), xs)
             }
             "$pair" => list_of(vec![args[0].clone(), args[1].clone()]),
-            "sqrt" => num(numbers::sqrt(&self.number(&a)?)?),
-            "abs" => {
-                let n = self.number(&a)?;
-                num(if numbers::compare(&n, &Numeric::Int(BigInt::zero()))? == Some(std::cmp::Ordering::Less) { numbers::negate(&n) } else { n })
+            _ if numbers::NUMBER_NATIVES.iter().any(|(n, _)| *n == name) => {
+                let mut numbers = vec![];
+                for x in &args {
+                    numbers.push(match &*self.force(x)? {
+                        Value::Num(n, _) => Some(n.clone()),
+                        _ => None,
+                    });
+                }
+                match numbers::numeric_native(name, &numbers)? {
+                    numbers::NumOrBool::Num(n) => num(n),
+                    numbers::NumOrBool::Bool(b) => boolean(b),
+                }
             }
-            "floor" | "ceiling" | "round" | "truncate" => num(numbers::rounding(name, &self.number(&a)?)?),
-            "quotient" | "remainder" | "modulo" => {
-                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
-                num(numbers::integer_division(name, &x, &y)?)
-            }
-            "min" | "max" => {
-                let (x, y) = (self.number(&args[0])?, self.number(&args[1])?);
-                let less = numbers::compare(&x, &y)? != Some(std::cmp::Ordering::Greater);
-                num(if (name == "min") == less { x } else { y })
-            }
-            "isEven" | "isOdd" => {
-                let x = self.number(&a)?;
-                let r = numbers::integer_division("remainder", &x, &Numeric::Int(BigInt::from_i64(2)))?;
-                boolean(numbers::is_zero(&r) == (name == "isEven"))
-            }
-            "exact" => num(numbers::to_exact(&self.number(&a)?)?),
-            "inexact" => num(numbers::to_inexact(&self.number(&a)?)),
             "intrinsics.tag" => {
                 let fields = self.elements(&args[2])?;
                 let owner = self.force(&args[0])?;
@@ -4892,30 +4809,7 @@ fn composed(f: V, g: V) -> V {
 }
 
 pub fn power(x: &Numeric, y: &Numeric) -> Result<Numeric> {
-    match y {
-        Numeric::Int(n) => {
-            let mut count = n.abs();
-            let mut base = x.clone();
-            let mut result = Numeric::Int(BigInt::from_i64(1));
-            let two = BigInt::from_i64(2);
-            while !count.is_zero() {
-                let (q, r) = count.divrem_trunc(&two).unwrap();
-                if !r.is_zero() {
-                    result = numbers::arithmetic("*", &result, &base)?;
-                }
-                count = q;
-                if !count.is_zero() {
-                    base = numbers::arithmetic("*", &base, &base)?;
-                }
-            }
-            if n.is_negative() {
-                numbers::arithmetic("/", &Numeric::Int(BigInt::from_i64(1)), &result)
-            } else {
-                Ok(result)
-            }
-        }
-        _ => Ok(Numeric::Float(numbers::as_float(x).powf(numbers::as_float(y)))),
-    }
+    numbers::expt(x, y)
 }
 
 // A range of machine integers: each cell its number, the next made when read.
