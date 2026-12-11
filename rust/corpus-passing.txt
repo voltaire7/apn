@@ -17,8 +17,8 @@ continuation-lines.jsonl 1-8
 conversion.jsonl 1-9 11-19 21-24 26-29
 core.jsonl 1-34 36-78 80-86 89-123 125-167 169-181 183-184 187-208
 declaration-forms.jsonl 1-11 13-14
-default-checking.jsonl 1-23 25-45 48-67 69-99 101 105 108 112 115 123-137 154-157 160-161 163 168-195 199-200 202-205 207-230 232-234 236-245 249-273 275-277 279-296 299-313 315-403 406-415 421-457 459-476 478-540 542-570 574-584 586-587 589-591 593-627 629-633 635-639 649-651 653-663 665-695 697 699-708 710-726 729-738 740-818 820-821 829-838 840-872 874-880 882-900 902-903 906-914 916-924 926-932 936-942 944-949 951-952
-do.jsonl 1-24 27-40
+default-checking.jsonl 1-23 25-45 48-67 69-99 101 105 108 112 115 123-137 154-157 160-161 163 168-195 199-200 202-205 207-234 236-245 249-273 275-277 279-296 299-313 315-403 406-415 421-457 459-476 478-540 542-570 574-584 586-587 589-591 593-627 629-633 635-639 649-651 653-663 665-695 697 699-708 710-726 729-738 740-818 820-821 829-838 840-872 874-880 882-900 902-903 906-914 916-924 926-932 936-942 944-949 951-952
+do.jsonl 1-40
 dollar-format.jsonl 1-14 16-21
 dotted-pattern.jsonl 1-27 29-61 63-66
 dynamic-boundary.jsonl 1-21
@@ -33,7 +33,7 @@ float32-format.jsonl 1
 function-display.jsonl 1-18
 function-left-iteration.jsonl 1-11
 function-types.jsonl 1 3-5 11-12 15 17
-gradual-types.jsonl 1-4 6-14
+gradual-types.jsonl 1-14
 hash-map.jsonl 1-23
 html.jsonl 1-12
 http.jsonl 1-23 25-27
@@ -41,14 +41,14 @@ implicit-slot-type.jsonl 1-11
 index-assignment.jsonl 1-13
 indexed-family.jsonl 1-14
 infix-constructor.jsonl 1-12
-intrinsics.jsonl 1-200 203-205 209 211-219 222-224 228 230-234 236 238-242
+intrinsics.jsonl 1-200 203-209 211-219 222-228 230-234 236-242
 io.jsonl 1-16 21-57
 iterate-char-range.jsonl 1-10
 keyed-dot.jsonl 1-22 25-46
 lambda.jsonl 1-28 30 32 34 36-164 167-172 175-196 199-245 248-253
 leading-float.jsonl 1-10
 list-family.jsonl 1-11 13-21 23
-list-selection.jsonl 1-32 34-40 42
+list-selection.jsonl 1-40 42
 load.jsonl 1 3-9
 metacircular.jsonl 1-45
 monad.jsonl 1-11 13-20 22 24-35 37-44 46-56
@@ -84,7 +84,7 @@ semantics.jsonl 1-19 21-72 74-75 79-101 103-111 115 118-121 123-128 131-134 137-
 single-field-assignment.jsonl 1-9
 sk.jsonl 3-14
 slot-replacement.jsonl 1-13
-standard-library.jsonl 1-24 27-89 91-97 99-113 115-120 122-133
+standard-library.jsonl 1-24 27-89 91-113 115-120 122-133
 std-import.jsonl 1-12
 stdlib-length.jsonl 1-6
 strict-checking.jsonl 1

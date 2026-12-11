@@ -2504,6 +2504,10 @@ impl Engine {
         if eager {
             // (The result's outer value is evaluated now: x <- return (x + 1)
             // reads the old x, and a cell made there is one cell.)
+            let action = self.force(&v)?;
+            if !matches!(&*action, Value::Io(_) | Value::Pending(_)) {
+                return Err(runtime(format!("<- runs an action, not a {}", show::kind_name(&action))).hint("bind a value with `=`"));
+            }
             v = self.run_stmt(v)?;
             v = self.reference(&v)?;
         }
@@ -3297,6 +3301,24 @@ impl Engine {
         let t = self.force(t)?;
         Ok(self.text_chars.iter().any(|w| w.upgrade().is_some_and(|h| Rc::ptr_eq(&h, &t))))
     }
+    // What a function makes of a list, named String where that list is
+    // text: decided when it is read (a non-empty result has read its
+    // source; an empty one reads it only if it is known already).
+    fn text_like(&mut self, source: V, made: V) -> V {
+        deferred(move |e| {
+            let m = e.force(&made)?;
+            let text = match &*m {
+                Value::Cons(..) => e.textual(&source)?,
+                Value::Nil => ready(&source, 0) && e.textual(&source)?,
+                _ => false,
+            };
+            if !text {
+                return Ok(m);
+            }
+            let named = e.named_string(m);
+            e.force(&named)
+        })
+    }
     // Whether a list cell is one a String's type named.
     pub fn is_named_string(&self, v: &V) -> bool {
         self.strings.get(&(Rc::as_ptr(v) as *const u8 as usize)).and_then(|w| w.upgrade()).is_some_and(|h| Rc::ptr_eq(&h, v))
@@ -3945,7 +3967,22 @@ impl Engine {
     }
     // xs k = v: a copy of xs with k set to v, as clauses for with beside
     // xs's type give it, or the builtin does.
+    // A collection with an item set: a copy keeping the type that made it
+    // (v = [1,2] : Vect 2 Int; v 0 = 3 is still a Vect 2 Int).
     fn assign(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
+        let c = self.force(collection)?;
+        let declared = self.declared_of(&c);
+        let made = self.assign_item(collection, key, value)?;
+        if let Some(t) = declared {
+            let m = self.force(&made)?;
+            if matches!(&*m, Value::Nil | Value::Cons(..)) && self.declared_of(&m).is_none() {
+                self.remember_type(&m, t);
+                return Ok(m);
+            }
+        }
+        Ok(made)
+    }
+    fn assign_item(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
         if !self.attachments.is_empty() {
             let with = Rc::new(Value::Native(Native { kind: NativeKind::Named("intrinsics.with".into()), arity: 3 }, vec![]));
             let c = self.force(collection)?;
@@ -4262,7 +4299,7 @@ impl Engine {
     }
     // A value's text, when it is text or a list of Chars no longer than a
     // bound (one longer, or endless, stays a list).
-    fn short_text(&mut self, v: &V) -> Result<Option<String>> {
+    pub fn short_text(&mut self, v: &V) -> Result<Option<String>> {
         let v = self.force(v)?;
         if let Value::Str(s, at) = &*v {
             return Ok(Some(s[*at..].to_string()));
@@ -4284,6 +4321,32 @@ impl Engine {
             }
         }
         Ok(None)
+    }
+
+    // A list's text where every item is a Char, read to its end (a String
+    // tail included); None where an item is not.
+    pub fn whole_text(&mut self, v: &V) -> Result<Option<String>> {
+        let mut out = String::new();
+        let mut cur = self.force(v)?;
+        loop {
+            self.tick()?;
+            match &*cur {
+                Value::Nil => return Ok(Some(out)),
+                Value::Str(s, at) => {
+                    out.push_str(&s[*at..]);
+                    return Ok(Some(out));
+                }
+                Value::Cons(h, t) => {
+                    let (h, t) = (h.clone(), t.clone());
+                    match &*self.force(&h)? {
+                        Value::Char(ch) => out.push(*ch),
+                        _ => return Ok(None),
+                    }
+                    cur = self.force(&t)?;
+                }
+                _ => return Ok(None),
+            }
+        }
     }
 
     // The text a program's own to String clauses give a value, if one takes it.
@@ -6136,7 +6199,7 @@ impl Engine {
             return Ok(type_named("Mutable"));
         }
         let v = self.force(v)?;
-        if self.is_named_string(&v) {
+        if self.is_named_string(&v) && matches!(&*v, Value::Cons(h, _) if matches!(&*self.force(&h.clone())?, Value::Char(_))) {
             return Ok(type_named("String"));
         }
         // (A value made by ascription is of the type it was made as.)
@@ -7577,6 +7640,27 @@ impl Engine {
                     let y = self.force(&args[1])?;
                     return err(format!("cannot apply '++' to {} and {}", show::kind_name(&x), show::kind_name(&y)));
                 }
+                // (Text before what is still to come joins lazily, as text:
+                // cycle "ab" is xs ++ cycle xs.)
+                let written_list = matches!(&*args[1], Value::Thunk(_, Some(w)) if matches!(&*w.expr, Expr::List { .. } | Expr::Str(_)));
+                // (Only a call may never end: what else follows is read now.)
+                let call = matches!(&*args[1], Value::Thunk(c, _) if matches!(&*c.borrow(), Thunk::Pending(e, _) if matches!(&**e, Expr::App { ascribed: false, .. } | Expr::Binop { .. })));
+                if let Value::Str(..) = &*x {
+                    if !ready(&args[1], 0) && call {
+                        let text = self.text_of(&x)?;
+                        let mut out = args[1].clone();
+                        for c in text.chars().rev() {
+                            out = cons(Rc::new(Value::Char(c)), out);
+                        }
+                        return Ok(Step::Val(self.named_string(out)));
+                    }
+                }
+                // (Chars before text are text: ['a'] ++ "bc" is "abc".)
+                if matches!(&*x, Value::Cons(..)) && ready(&args[1], 0) && self.textual(&args[1])? {
+                    if let (Some(left), Some(right)) = (self.short_text(&x)?, self.short_text(&args[1])?) {
+                        return Ok(Step::Val(string(&(left + &right))));
+                    }
+                }
                 // (A named value joins as its base does, keeping its name with
                 // its own or, for a named String, text: n ++ "c" is a Name.)
                 let named = |v: &V| match &**v {
@@ -7636,7 +7720,10 @@ impl Engine {
                 if let Some(joined) = self.append_code(&x, &args[1])? {
                     return Ok(Step::Val(joined));
                 }
-                append(self, x, y)?
+                // (Text joined to more is text, as it is read.)
+                let text = self.is_named_string(&x) && !written_list;
+                let joined = append(self, x, y)?;
+                if text { self.named_string(joined) } else { joined }
             }
             "intrinsics.apply" => return self.apply(&args[0], args[1].clone()),
             "intrinsics.compose" => {
@@ -8416,8 +8503,13 @@ impl Engine {
                 Some((h, _)) => return Ok(Step::Val(self.force(&h)?)),
                 None => return err("head of empty list"),
             },
+            // (Text's tail is text.)
             "tail" => match self.cell(&a)? {
-                Some((_, t)) => t,
+                Some((_, t)) => {
+                    let whole = self.force(&a)?;
+                    let named = self.is_named_string(&whole);
+                    if named { self.named_string(t) } else { t }
+                }
                 None => return err("tail of empty list"),
             },
             "null" if matches!(&*self.force(&a)?, Value::Map(_)) => boolean(matches!(&*self.force(&a)?, Value::Map(p) if p.is_empty())),
@@ -8443,7 +8535,7 @@ impl Engine {
                 }
                 // (Taken from text, it is text: take 2 "abc" is "ab".)
                 let made = take(n.to_i64().unwrap_or(i64::MAX), args[1].clone());
-                if ready(&args[1], 0) && self.textual(&args[1])? { self.named_string(made) } else { made }
+                self.text_like(args[1].clone(), made)
             }
             "drop" => {
                 let n = self.number(&args[0])?;
@@ -8462,9 +8554,8 @@ impl Engine {
             }
             "filter" => {
                 let (f, xs) = (args[0].clone(), args[1].clone());
-                let text = ready(&xs, 0) && self.textual(&xs)?;
-                let made = filter_list(self, f, xs)?;
-                return Ok(Step::Val(if text { self.named_string(made) } else { made }));
+                let made = filter_list(self, f, xs.clone())?;
+                return Ok(Step::Val(self.text_like(xs, made)));
             }
             "foldl" => {
                 let (f, mut acc) = (args[0].clone(), args[1].clone());

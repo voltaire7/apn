@@ -219,14 +219,9 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             format!("[{}..]", render_in(e, &t, false, ancestors)?)
         }
         // (A list a String's type named is a String, shown as it is read.)
-        Value::Cons(..) if e.is_named_string(v) => {
-            let mut text = String::new();
-            for item in e.elements(v)? {
-                match &*e.force(&item)? {
-                    Value::Char(c) => text.push(*c),
-                    other => return Err(runtime(format!("a String's items are Chars, not {}", kind_name(other)))),
-                }
-            }
+        // (One whose items are not all Chars after all is the list it is.)
+        Value::Cons(..) if e.is_named_string(v) && e.whole_text(v)?.is_some() => {
+            let text = e.whole_text(v)?.unwrap();
             if raw { text } else { string_literal(&text) }
         }
         Value::Nil | Value::Cons(..) | Value::Range(..) => {
