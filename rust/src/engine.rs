@@ -4800,6 +4800,21 @@ impl Engine {
     // A typed pattern's value: v as a member of t, or, for a type the
     // program declares, what its to instance makes of v ((b : Box Int) takes 3).
     fn pattern_member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
+        // (A record template takes a record that has its fields: a pattern
+        // fills in none, as ascription would.)
+        if let Value::Record(slots) = &*self.force(t)? {
+            // ([] is the empty record too.)
+            let fields = match &*self.force(v)? {
+                Value::Record(fields) => Some(fields.clone()),
+                Value::Nil => Some(vec![]),
+                _ => None,
+            };
+            if let Some(fields) = fields {
+                if slots.iter().any(|(k, _)| &**k != "_" && !fields.iter().any(|(f, _)| f == k)) {
+                    return Ok(None);
+                }
+            }
+        }
         if let Some(x) = self.member(t, v)? {
             return Ok(Some(x));
         }
