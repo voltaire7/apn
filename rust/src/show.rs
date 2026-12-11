@@ -26,6 +26,7 @@ pub fn kind_name(v: &Value) -> &'static str {
         Value::Thunk(..) => "thunk",
         Value::Mutable(_) => "mutable",
         Value::Map(_) => "hashmap",
+        Value::Pending(_) => "pending",
     }
 }
 
@@ -289,6 +290,12 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             let items = list_of(pairs.iter().map(|(k, x)| list_of(vec![k.clone(), x.clone()])).collect());
             render_in(e, &items, false, ancestors)?
         }
+        // (An undecided value shows as written: return 1 >>= f.)
+        Value::Pending(p) => match &**p {
+            crate::value::Pending::Return(x) => format!("return {}", argument_text(e, x)?),
+            crate::value::Pending::Throw(x) => format!("throw {}", argument_text(e, x)?),
+            crate::value::Pending::Bind(m, f) => format!("{} >>= {}", render_in(e, m, false, ancestors)?, function_text(e, f)?),
+        },
     })
 }
 

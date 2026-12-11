@@ -18,7 +18,7 @@ const STACK_LIMIT: usize = 20_000;
 // The natives: name and arity. Those the prelude also defines (MODELED in
 // src/natives.ts) run as themselves; their definitions are what they mean.
 const NATIVES: &[(&str, usize)] = &[
-    ("intrinsics.match", 2), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
+    ("intrinsics.match", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
     ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
     ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
     ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3), ("intrinsics.bind", 2),
@@ -46,6 +46,11 @@ const STANDARD_NATIVES: &[(&str, usize)] = &[
     ("readFile", 1), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
     ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0),
 ];
+
+// The intrinsics that are methods, by the name each is bound to: a type's
+// instances of one are found by the type (its value's, or the one a context
+// expects for return and throw). (to and from join as other functions do.)
+const METHODS: &[(&str, &str)] = &[("map", "map"), ("intrinsics.return", "return"), ("intrinsics.throw", "throw"), ("intrinsics.bind", ">>="), ("intrinsics.ap", "<*>")];
 
 // The built-in types (src/type-system.ts TYPE_NAMES, less the prelude's).
 const TYPE_NAMES: &[&str] = &[
@@ -92,6 +97,9 @@ pub struct Engine {
     // The prelude's definition of each native it models (see MODELED), by
     // the native's name: what typeOf describes the native as.
     modeled: HashMap<Rc<str>, V>,
+    // Clause functions a program defines for the methods (see METHODS), by
+    // method, newest last: tried newest first.
+    instances: HashMap<&'static str, Vec<V>>,
     describing: HashSet<Rc<str>>,
     // The standard natives a module sees beside the prelude.
     standard: Env,
@@ -119,7 +127,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -315,9 +323,10 @@ impl Engine {
     }
 
     // A statement's value: an action runs (its result the value).
+    // (An undecided value runs as IO: return 5 is an action there.)
     fn run_stmt(&mut self, v: V) -> Result<V> {
         let v = self.force(&v)?;
-        if let Value::Io(_) = &*v {
+        if let Value::Io(_) | Value::Pending(_) = &*v {
             return self.run_io(v);
         }
         Ok(v)
@@ -326,6 +335,9 @@ impl Engine {
     pub fn run_io(&mut self, v: V) -> Result<V> {
         let mut current = self.force(&v)?;
         loop {
+            if let Value::Pending(_) = &*current {
+                current = self.realize(&current, "IO")?;
+            }
             let Value::Io(f) = &*current else { return Ok(current) };
             let f = f.clone();
             match f(self)? {
@@ -526,14 +538,36 @@ impl Engine {
     // it is called (see attachments), and the name keeps its meaning here.
     fn travelling(&mut self, name: &Rc<str>, clauses: &[Clause], env: &mut Env) -> Result<Option<V>> {
         let arity = clauses[0].params.len();
-        if arity == 0 {
-            return Ok(None);
-        }
         let here = env.clone();
-        if !clauses.iter().any(|c| c.params.iter().any(|p| self.names_type(p, &here))) {
+        let Some(previous) = env.get(name) else { return Ok(None) };
+        // (A method's definition is for a type by what it takes or, as it is
+        // overloaded on its result, what its body makes: return x = Parser ...)
+        // (The binding is read only for clauses that could be for a type.)
+        let typed = clauses.iter().any(|c| c.params.iter().any(|p| !matches!(p, Pattern::Var(_) | Pattern::Wildcard)) || makes_declared(&c.body, &here));
+        if !typed {
             return Ok(None);
         }
-        let Some(previous) = env.get(name) else { return Ok(None) };
+        let method = match &*self.force(&previous)? {
+            Value::Native(Native { kind: NativeKind::Named(n), .. }, applied) if applied.is_empty() => METHODS.iter().find(|(m, _)| *m == &**n).map(|(_, m)| *m),
+            _ => None,
+        };
+        let for_type = clauses.iter().any(|c| c.params.iter().any(|p| self.names_type(p, &here)) || method.is_some() && makes_declared(&c.body, &here));
+        if !for_type || method.is_none() && arity == 0 {
+            return Ok(None);
+        }
+        if let Some(method) = method {
+            let child = scope(Some(env), false);
+            let f = if arity == 0 {
+                thunk(&clauses[0].body, &child)
+            } else {
+                Rc::new(Value::Clauses(Rc::new(ClauseFn { name: name.clone(), clauses: clauses.to_vec(), arity, env: child, fallback: None, shape: Default::default() }), vec![]))
+            };
+            self.instances.entry(method).or_default().push(f.clone());
+            if Engine::scope_binding(env, name).is_none() {
+                self.bind_names(env, vec![(name.clone(), previous)]);
+            }
+            return Ok(Some(f));
+        }
         let Some(root) = self.function_root(&previous) else { return Ok(None) };
         if self.known_arity(&root) != Some(arity) {
             return Ok(None);
@@ -1685,7 +1719,29 @@ impl Engine {
         }
         let r = self.eval_loop(e.clone(), env.clone());
         self.depth -= 1;
-        r
+        // (An undecided value from code inferred to be in a monad is in that
+        // monad: c ? return x : Err e is a Result.)
+        match r {
+            Ok(v) if matches!(&*v, Value::Pending(_)) => self.decided(v, e, env),
+            r => r,
+        }
+    }
+    // An undecided value made in the monad its expression is inferred to be
+    // in, where that is one with instances (or IO or a list); else as it is.
+    fn decided(&mut self, v: V, e: &E, env: &Env) -> Result<V> {
+        let Some(head) = crate::describe::expr_head(self, e, env) else { return Ok(v) };
+        let known = matches!(&*head, "IO" | "List") || {
+            let fns: Vec<V> = ["return", "throw"].iter().flat_map(|m| self.instances.get(m).cloned().unwrap_or_default()).collect();
+            let mut found = false;
+            for f in &fns {
+                if self.instance_head(f)?.as_deref() == Some(&*head) {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if known { self.realize(&v, &head) } else { Ok(v) }
     }
 
     fn eval_loop(&mut self, mut e: E, mut env: Env) -> Result<V> {
@@ -2578,7 +2634,7 @@ impl Engine {
             // (A record is the list of its [key, value] pairs, as a HashMap is.)
             Value::Record(fields) => fields.split_first().map(|((k, x), rest)| (list_of(vec![string(k), x.clone()]), Rc::new(Value::Record(rest.to_vec())))),
             Value::Map(pairs) => pairs.split_first().map(|((k, x), rest)| (list_of(vec![k.clone(), x.clone()]), Rc::new(Value::Map(rest.to_vec())))),
-            _ => return err(format!("expected a list, not {}", show::kind_name(&v))),
+            _ => return err(format!("expected a list, got {}", show::kind_name(&v))),
         })
     }
     pub fn is_list(&mut self, v: &V) -> Result<bool> {
@@ -2995,6 +3051,136 @@ impl Engine {
         }
         Ok(None)
     }
+    // ---- monads: instances of map, >>=, <*>, return and throw
+
+    // The monad a value belongs to, by name: IO, List, or its variant type.
+    fn monad_head(&mut self, v: &V) -> Option<Rc<str>> {
+        match &**v {
+            Value::Io(_) => Some("IO".into()),
+            Value::Nil | Value::Cons(..) | Value::Str(..) => Some("List".into()),
+            Value::Variant { family: Some(f), .. } => Some(f.name.clone()),
+            _ => None,
+        }
+    }
+    // m >>= f: through m's monad, f's results made in the same monad; one on
+    // an undecided value waits for a context to decide it.
+    fn bind(&mut self, m: &V, f: V) -> Result<V> {
+        let m = self.force(m)?;
+        if let Value::Pending(_) = &*m {
+            return Ok(Rc::new(Value::Pending(Rc::new(Pending::Bind(m, f)))));
+        }
+        let Some(target) = self.monad_head(&m) else {
+            let t = self.type_of(&m)?;
+            return err(format!("a statement in a do-block, or the left of '>>=' or '>>', must be an action or a monadic value, not {}", show::render(self, &t, false)?));
+        };
+        if let Value::Io(_) = &*m {
+            return Ok(io_value(move |e| {
+                let r = e.run_io(m.clone())?;
+                let next = e.apply_value(&f, r)?;
+                Ok(IoStep::Then(e.in_monad(&next, "IO")?))
+            }));
+        }
+        let k = Rc::new(Value::Native(Native { kind: NativeKind::Named("$in_monad".into()), arity: 3 }, vec![f, string(&target)]));
+        if &*target == "List" {
+            let mut out = vec![];
+            for x in self.elements(&m)? {
+                let ys = self.apply_value(&k, x)?;
+                out.extend(self.elements(&ys)?);
+            }
+            return Ok(list_of(out));
+        }
+        match self.instance(">>=", &[m.clone(), k])? {
+            Some(v) => Ok(v),
+            None => Err(runtime(format!("no >>= instance for {target}")).hint("define one, such as `Some x >>= f = f x`")),
+        }
+    }
+    // A value in the target monad: an undecided one made there, any other
+    // as it is, which must be one of the monad's.
+    fn in_monad(&mut self, v: &V, target: &str) -> Result<V> {
+        let made = self.realize(v, target)?;
+        let made = self.force(&made)?;
+        if self.monad_head(&made).as_deref() == Some(target) {
+            return Ok(made);
+        }
+        let t = self.type_of(&made)?;
+        let what = if target == "IO" { "an action".to_string() } else { format!("{} {target} value", if "AEIOU".contains(&target[..1]) { "an" } else { "a" }) };
+        Err(runtime(format!("the last statement of a do-block, or what '>>=' is given, must be {what}, not {}", show::render(self, &t, false)?)).hint(if target == "IO" { "end the chain or block with an action, such as `return x`".to_string() } else { format!("give {what}, such as `return x`") }))
+    }
+    // An undecided value made in a monad (return by that monad's instance);
+    // a decided one is itself.
+    pub fn realize(&mut self, v: &V, target: &str) -> Result<V> {
+        let m = self.force(v)?;
+        let Value::Pending(p) = &*m else { return Ok(m) };
+        let (method, x) = match &**p {
+            Pending::Bind(inner, f) => {
+                let made = self.realize(inner, target)?;
+                return self.bind(&made, f.clone());
+            }
+            Pending::Return(x) => ("return", x.clone()),
+            Pending::Throw(x) => ("throw", x.clone()),
+        };
+        match (target, method) {
+            ("IO", "return") => Ok(io_value(move |_| Ok(IoStep::Done(x.clone())))),
+            ("IO", _) => Ok(io_value(move |e| {
+                let text = show::render(e, &x, true)?;
+                err(text)
+            })),
+            ("List", "return") => Ok(list_of(vec![x])),
+            ("List", _) => Ok(nil()),
+            _ => {
+                let fns = self.instances.get(method).cloned().unwrap_or_default();
+                for f in fns.iter().rev() {
+                    if self.instance_head(f)?.as_deref() == Some(target) {
+                        let g = self.force(f)?;
+                        return self.apply_value(&g, x);
+                    }
+                }
+                Err(runtime(format!("no {method} instance for {target}")).hint(if method == "throw" { "define one, such as `throw _ = None`" } else { "define one, such as `return = Some`" }))
+            }
+        }
+    }
+    // The type an instance makes: its constructor's, or its result's head.
+    fn instance_head(&mut self, f: &V) -> Result<Option<Rc<str>>> {
+        let v = self.force(f)?;
+        Ok(match &*v {
+            Value::Native(Native { kind: NativeKind::Constructor { family: Some(fam), .. }, .. }, _) => Some(fam.name.clone()),
+            Value::Variant { family: Some(fam), .. } => Some(fam.name.clone()),
+            Value::Clauses(..) | Value::Closure { .. } => crate::describe::result_head(self, &v, 1),
+            _ => None,
+        })
+    }
+    // The newest instance of a method that takes these arguments, applied.
+    fn instance(&mut self, method: &str, args: &[V]) -> Result<Option<V>> {
+        let fns = self.instances.get(method).cloned().unwrap_or_default();
+        for f in fns.iter().rev() {
+            let g = self.force(f)?;
+            match &*g {
+                Value::Clauses(cf, applied) if applied.len() + args.len() >= cf.arity => {
+                    let take = cf.arity - applied.len();
+                    let mut given = applied.clone();
+                    given.extend(args[..take].iter().cloned());
+                    let Some(step) = self.try_clauses(cf, &given)? else { continue };
+                    let mut r = match step {
+                        Step::Val(v) => v,
+                        Step::Tail(e, env) => self.eval(&e, &env)?,
+                    };
+                    for a in &args[take..] {
+                        r = self.apply_value(&r, a.clone())?;
+                    }
+                    return Ok(Some(r));
+                }
+                _ => {
+                    let mut r = g.clone();
+                    for a in args {
+                        r = self.apply_value(&r, a.clone())?;
+                    }
+                    return Ok(Some(r));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     // An operand of a type the program defines, met by one of another type,
     // converts the other through a to instance the program gave, and the
     // operator runs again: with to (Mod7 Int) (n : Int) = Mod7 n, Mod7 5 + 4
@@ -3424,7 +3610,11 @@ impl Engine {
             "Type" => matches!(&*x, Value::Type(_)).then_some(x.clone()),
             "Variant" => matches!(&*x, Value::Variant { .. }).then_some(x.clone()),
             "Function" => matches!(&*x, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)).then_some(x.clone()),
-            "IO" => matches!(&*x, Value::Io(_)).then_some(x.clone()),
+            "IO" => match &*x {
+                Value::Io(_) => Some(x.clone()),
+                Value::Pending(_) => Some(self.realize(&x, "IO")?),
+                _ => None,
+            },
             "List" => self.is_list(&x)?.then_some(x.clone()),
             // (A record or association list as a HashMap k v: each key a k,
             // each value a v converted when read; a type variable or _ checks
@@ -4072,7 +4262,7 @@ impl Engine {
                 while let Some((h, t)) = self.cell(&cur)? {
                     let r = self.apply_value(f, h)?;
                     let r = self.force(&r)?;
-                    if out.is_empty() && matches!(&*r, Value::Io(_)) {
+                    if out.is_empty() && matches!(&*r, Value::Io(_) | Value::Pending(_)) {
                         // Iterating an action streams: each element's action as it is reached.
                         let (list, f) = (seq.clone(), f.clone());
                         return Ok(Rc::new(Value::Io(Rc::new(move |e: &mut Engine| {
@@ -4106,7 +4296,7 @@ impl Engine {
         }
         if let Some(first) = out.first() {
             let first = self.force(first)?;
-            if matches!(&*first, Value::Io(_)) {
+            if matches!(&*first, Value::Io(_) | Value::Pending(_)) {
                 let actions = out.clone();
                 return Ok(Rc::new(Value::Io(Rc::new(move |e: &mut Engine| {
                     let mut results = vec![];
@@ -4982,38 +5172,74 @@ impl Engine {
                 }
                 return err("no alternative matches the value");
             }
-            "intrinsics.return" => {
-                let x = a.clone();
-                return Ok(self.action(move |_| Ok(IoStep::Done(x.clone()))));
-            }
-            "intrinsics.throw" => {
-                let x = a.clone();
-                return Ok(self.action(move |e| {
-                    let text = show::render(e, &x, true)?;
-                    err(text)
-                }));
-            }
-            "intrinsics.bind" => {
-                let m = self.force(&args[0])?;
-                let f = args[1].clone();
+            "intrinsics.return" => Rc::new(Value::Pending(Rc::new(Pending::Return(a.clone())))),
+            "intrinsics.throw" => Rc::new(Value::Pending(Rc::new(Pending::Throw(a.clone())))),
+            "intrinsics.bind" => self.bind(&args[0], args[1].clone())?,
+            // map f m: lazily over a list, an instance, or derived from m's
+            // monad (m >>= x -> return (f x)).
+            "map" => {
+                let (f, m) = (args[0].clone(), self.force(&args[1])?);
                 match &*m {
                     Value::Io(_) => {
                         return Ok(self.action(move |e| {
                             let r = e.run_io(m.clone())?;
-                            let next = e.apply_value(&f, r)?;
-                            Ok(IoStep::Then(next))
-                        }));
+                            Ok(IoStep::Done(e.apply_value(&f, r)?))
+                        }))
                     }
-                    _ if self.is_list(&m)? => {
-                        let mut out = vec![];
-                        for x in self.elements(&m)? {
-                            let ys = self.apply_value(&f, x)?;
-                            out.extend(self.elements(&ys)?);
+                    // (A record is its pairs, as a HashMap is.)
+                    Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Record(_) | Value::Map(_) => map_list(f, m),
+                    Value::Pending(_) => {
+                        let k = Rc::new(Value::Native(Native { kind: NativeKind::Named("$returned".into()), arity: 2 }, vec![f]));
+                        self.bind(&m, k)?
+                    }
+                    _ => {
+                        if self.monad_head(&m).is_none() {
+                            return err(format!("map needs an action, a list or a functor, not a {}", show::kind_name(&m)));
                         }
-                        list_of(out)
+                        match self.instance("map", &[f.clone(), m.clone()])? {
+                            Some(v) => v,
+                            None => {
+                                let k = Rc::new(Value::Native(Native { kind: NativeKind::Named("$returned".into()), arity: 2 }, vec![f]));
+                                self.bind(&m, k)?
+                            }
+                        }
                     }
-                    _ => return err(format!(">>= needs a monadic value, not {}", show::kind_name(&m))),
                 }
+            }
+            // x -> return (f x): what map makes of a monad without an instance.
+            "$returned" => {
+                let (f, x) = (args[0].clone(), args[1].clone());
+                Rc::new(Value::Pending(Rc::new(Pending::Return(deferred(move |e| e.apply_value(&f, x.clone()))))))
+            }
+            // mf <*> mx: an instance, or derived from the monad.
+            "intrinsics.ap" => {
+                let (mf, mx) = (self.force(&args[0])?, args[1].clone());
+                if let Value::Io(_) = &*mf {
+                    return Ok(self.action(move |e| {
+                        let f = e.run_io(mf.clone())?;
+                        let x = e.run_io(mx.clone())?;
+                        Ok(IoStep::Done(e.apply_value(&f, x)?))
+                    }));
+                }
+                let own = if matches!(&*mf, Value::Pending(_)) { None } else { self.instance("<*>", &[mf.clone(), mx.clone()])? };
+                match own {
+                    Some(v) => v,
+                    None => {
+                        let k = Rc::new(Value::Native(Native { kind: NativeKind::Named("$mapped".into()), arity: 2 }, vec![mx]));
+                        self.bind(&mf, k)?
+                    }
+                }
+            }
+            "$mapped" => {
+                let map = self.lookup("map", &self.prelude.clone())?;
+                let g = self.apply_value(&map, args[1].clone())?;
+                return self.apply(&g, args[0].clone());
+            }
+            // f given what a bind passes it, its result made in the monad.
+            "$in_monad" => {
+                let target = self.text_of(&args[1])?;
+                let r = self.apply_value(&args[0], args[2].clone())?;
+                self.in_monad(&r, &target)?
             }
             "print" | "emit" => {
                 let x = a.clone();
@@ -5077,10 +5303,6 @@ impl Engine {
                     }
                 }
                 cur
-            }
-            "map" => {
-                let (f, xs) = (args[0].clone(), args[1].clone());
-                map_list(f, xs)
             }
             "filter" => {
                 let (f, xs) = (args[0].clone(), args[1].clone());
@@ -5607,4 +5829,23 @@ fn ready(x: &V, depth: usize) -> bool {
         },
         _ => true,
     }
+}
+
+// Whether an expression makes a value of a type declared here: its head is
+// a constructor of one (Some, Parser ...).
+fn makes_declared(e: &E, env: &Env) -> bool {
+    let mut head = e.clone();
+    while let Expr::App { f, .. } = &*head.clone() {
+        head = f.clone();
+    }
+    let Expr::Var(n) = &*head else { return false };
+    if !upper(n) {
+        return false;
+    }
+    &**n == "List" || env.get(n).is_some_and(|v| matches!(&*v, Value::Native(Native { kind: NativeKind::Constructor { family: Some(_), .. }, .. }, _) | Value::Variant { family: Some(_), .. }) || matches!(&*v, Value::Type(t) if t.family.is_some()))
+}
+
+// An action, as a value.
+fn io_value(f: impl Fn(&mut Engine) -> Result<IoStep> + 'static) -> V {
+    Rc::new(Value::Io(Rc::new(f)))
 }

@@ -185,6 +185,12 @@ pub struct Native {
     pub arity: usize,
 }
 
+pub enum Pending {
+    Return(V),
+    Throw(V),
+    Bind(V, V),
+}
+
 pub enum Thunk {
     Pending(E, Env),
     Deferred(Box<dyn FnOnce(&mut crate::engine::Engine) -> Result<V>>),
@@ -243,6 +249,9 @@ pub enum Value {
     Thunk(RefCell<Thunk>, Option<Written>),
     // A HashMap: its pairs, each key once, in the order first inserted.
     Map(Vec<(V, V)>),
+    // A value no monad has been decided for yet: return x, throw e, and a
+    // bind on one, made in the monad a context names (see Engine::realize).
+    Pending(Rc<Pending>),
     Mutable(RefCell<V>),
 }
 

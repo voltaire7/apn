@@ -851,6 +851,8 @@ impl<'a> D<'a> {
             Value::Mutable(_) => self.named("Mutable", vec![]),
             Value::Map(_) => self.named("HashMap", vec![]),
             Value::Io(_) => self.named("IO", vec![]),
+            // (An undecided value is in whatever monad its context names.)
+            Value::Pending(_) => self.fresh(),
         }
     }
     // A native's type: the checker's signature; the few it types as
@@ -1127,5 +1129,46 @@ fn mentions(e: &E, names: &[&Rc<str>]) -> bool {
     match &**e {
         Expr::Var(n) => names.contains(&n),
         _ => children(e).iter().any(|c| mentions(c, names)),
+    }
+}
+
+// The head of the type a function gives after n arguments (Option for
+// return = Some, Parser for return x = Parser ...), as described.
+pub fn result_head(engine: &mut Engine, v: &V, n: usize) -> Option<Rc<str>> {
+    let mut d = D { engine, s: vec![], budget: 1024, active: HashMap::new() };
+    let mut t = d.inspect(v);
+    for _ in 0..n {
+        let r = d.resolve(t);
+        match d.s[r] {
+            S::Arrow(_, to) => t = to,
+            _ => return None,
+        }
+    }
+    let r = d.resolve(t);
+    match &d.s[r] {
+        S::Name(name, _) => Some(name.clone()),
+        S::List { .. } => Some("List".into()),
+        S::Apply(h, _) => match &d.s[d.resolve(*h)] {
+            S::Name(name, _) => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// The head of the type an expression is inferred to have (Result for
+// c ? return x : Err e), as described, evaluating nothing.
+pub fn expr_head(engine: &mut Engine, e: &E, env: &Env) -> Option<Rc<str>> {
+    let mut d = D { engine, s: vec![], budget: 1024, active: HashMap::new() };
+    let t = d.expr(e, env, &HashMap::new());
+    let r = d.resolve(t);
+    match &d.s[r] {
+        S::Name(name, _) => Some(name.clone()),
+        S::List { .. } => Some("List".into()),
+        S::Apply(h, _) => match &d.s[d.resolve(*h)] {
+            S::Name(name, _) => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
     }
 }
