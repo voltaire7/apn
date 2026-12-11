@@ -404,7 +404,7 @@ impl Engine {
             let pending_placeholder = matches!(&**p, Value::Thunk(c, _) if matches!(&*c.borrow(), Thunk::Pending(e, _) if matches!(&**e, Expr::Placeholder)));
             if arity >= 1 && !function && !pending_placeholder {
                 let mut collection = self.force(p)?;
-                if matches!(&*collection, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Record(_) | Value::Map(_)) {
+                if matches!(&*collection, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) | Value::Record(_) | Value::Map(_)) {
                     for c in clauses {
                         if c.params.len() != 1 {
                             return err("collection assignment needs one index or field name");
@@ -2450,7 +2450,7 @@ impl Engine {
             }
             return err("HashMap key not found");
         }
-        let listy = matches!(&**v, Value::Nil | Value::Cons(..) | Value::Str(..));
+        let listy = matches!(&**v, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..));
         let k = match (listy, self.enumeration_index(&k)?) {
             (true, Some(i)) => int(i),
             _ => k,
@@ -2465,7 +2465,7 @@ impl Engine {
                 }
                 return self.association(v, &key);
             }
-            if matches!(&*k, Value::Nil | Value::Cons(..)) {
+            if matches!(&*k, Value::Nil | Value::Cons(..) | Value::Range(..)) {
                 return Ok(select_list(v.clone(), k.clone()));
             }
         }
@@ -2798,6 +2798,7 @@ impl Engine {
                     Some(c) => Some((Rc::new(Value::Char(c)), Rc::new(Value::Str(s.clone(), at + c.len_utf8())))),
                 }
             }
+            Value::Range(lo, step, n) => Some((num(range_item(lo, step, *n)?), Rc::new(Value::Range(lo.clone(), step.clone(), n + 1)))),
             // (A record is the list of its [key, value] pairs, as a HashMap is.)
             Value::Record(fields) => fields.split_first().map(|((k, x), rest)| (list_of(vec![string(k), x.clone()]), Rc::new(Value::Record(rest.to_vec())))),
             Value::Map(pairs) => pairs.split_first().map(|((k, x), rest)| (list_of(vec![k.clone(), x.clone()]), Rc::new(Value::Map(rest.to_vec())))),
@@ -2806,7 +2807,7 @@ impl Engine {
     }
     pub fn is_list(&mut self, v: &V) -> Result<bool> {
         let v = self.force(v)?;
-        Ok(matches!(&*v, Value::Nil | Value::Cons(..) | Value::Str(..)))
+        Ok(matches!(&*v, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..)))
     }
     pub fn elements(&mut self, v: &V) -> Result<Vec<V>> {
         let mut out = vec![];
@@ -3244,7 +3245,7 @@ impl Engine {
     fn monad_head(&mut self, v: &V) -> Option<Rc<str>> {
         match &**v {
             Value::Io(_) => Some("IO".into()),
-            Value::Nil | Value::Cons(..) | Value::Str(..) => Some("List".into()),
+            Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) => Some("List".into()),
             Value::Variant { family: Some(f), .. } => Some(f.name.clone()),
             _ => None,
         }
@@ -3762,6 +3763,13 @@ impl Engine {
     // v as a member of type t (converted losslessly), or None.
     pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
+        // (An endless range, its items all of one type, belongs to [T..] where
+        // that type does: its unfoldings never end.)
+        if let Value::Range(lo, ..) = &*self.force(v)? {
+            if let Some(item) = self.repeated_type(&t)? {
+                return Ok(self.member(&item, &num(lo.clone()))?.map(|_| v.clone()));
+            }
+        }
         // (A record or list of types makes its value: a template.)
         if matches!(&*t, Value::Record(_) | Value::Nil | Value::Cons(..)) && self.is_type_value(&t)? {
             return Ok(match self.template(&t, v) {
@@ -3988,6 +3996,15 @@ impl Engine {
         // (A list's type is its items' types, exactly: [Int,String].)
         if matches!(&*v, Value::Nil | Value::Cons(..)) {
             return self.item_types(v.clone(), Rc::new(std::cell::RefCell::new(HashMap::new())));
+        }
+        // (An endless range repeats its items' type: [1..] gives [Int..].)
+        if let Value::Range(lo, ..) = &*v {
+            let tail = Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Busy), None));
+            let out = cons(type_named(numbers::numeric_type(lo, None)), tail.clone());
+            if let Value::Thunk(cell, _) = &*tail {
+                *cell.borrow_mut() = Thunk::Done(out.clone());
+            }
+            return Ok(out);
         }
         Ok(type_named(match &*v {
             Value::Num(n, t) => return Ok(type_named(numbers::numeric_type(n, t.as_deref()))),
@@ -4370,7 +4387,7 @@ impl Engine {
         let (a, b) = (self.force(a)?, self.force(b)?);
         // (A record is its pairs, in order: [x = 1] == [["x", 1]], as a
         // HashMap is its entries.)
-        let listy = |x: &Value| matches!(x, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Record(_) | Value::Map(_));
+        let listy = |x: &Value| matches!(x, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) | Value::Record(_) | Value::Map(_));
         if listy(&a) && listy(&b) {
             if let (Value::Str(s, i), Value::Str(t, j)) = (&*a, &*b) {
                 return Ok(s[*i..] == t[*j..]);
@@ -4531,7 +4548,7 @@ impl Engine {
                 _ => typed_num(result, name.map(|n| n.as_str().into())),
             });
         }
-        let listy = |v: &Value| matches!(v, Value::Nil | Value::Cons(..));
+        let listy = |v: &Value| matches!(v, Value::Nil | Value::Cons(..) | Value::Range(..));
         if listy(&l) && listy(&r) {
             let op = op.to_string();
             return Ok(deferred(move |e| {
@@ -4585,7 +4602,7 @@ impl Engine {
         let seq = self.force(seq)?;
         let mut out = vec![];
         match &*seq {
-            Value::Nil | Value::Cons(..) | Value::Str(..) => {
+            Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) => {
                 let mut cur = seq.clone();
                 while let Some((h, t)) = self.cell(&cur)? {
                     let r = self.apply_value(f, h)?;
@@ -4655,7 +4672,7 @@ impl Engine {
     fn set_kind(&mut self, v: &V) -> Result<Option<&'static str>> {
         let v = self.force(v)?;
         Ok(match &*v {
-            Value::Nil | Value::Cons(..) | Value::Str(..) => Some("sequence"),
+            Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) => Some("sequence"),
             Value::Record(_) | Value::Map(_) => Some("graph"),
             _ if self.is_type_value(&v)? => Some("type"),
             Value::Num(..) | Value::Char(_) | Value::Bool(_) => Some("ordered"),
@@ -5539,7 +5556,7 @@ impl Engine {
                         }))
                     }
                     // (A record is its pairs, as a HashMap is.)
-                    Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Record(_) | Value::Map(_) => map_list(f, m),
+                    Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) | Value::Record(_) | Value::Map(_) => map_list(f, m),
                     Value::Pending(_) => {
                         let k = Rc::new(Value::Native(Native { kind: NativeKind::Named("$returned".into()), arity: 2 }, vec![f]));
                         self.bind(&m, k)?
@@ -5802,6 +5819,13 @@ fn int_range(lo: i64, step: i64, hi: Option<i64>) -> V {
 }
 
 fn range(lo: Numeric, step: Numeric, hi: Option<Numeric>) -> V {
+    // (An endless one is a range value; a float one steps in floats.)
+    if hi.is_none() {
+        return Rc::new(match (&lo, &step) {
+            (Numeric::Float(_), _) | (_, Numeric::Float(_)) => Value::Range(Numeric::Float(numbers::as_float(&lo)), Numeric::Float(numbers::as_float(&step)), 0),
+            _ => Value::Range(lo, step, 0),
+        });
+    }
     let small = |n: &Numeric| match n {
         Numeric::Int(i) => i.to_i64(),
         _ => None,
@@ -6231,4 +6255,27 @@ fn free_names(e: &E, out: &mut Vec<Rc<str>>) {
         }
         _ => children(e).iter().for_each(|c| free_names(c, out)),
     }
+}
+
+// An endless range's nth item: lo + n * step (a float one so computed, as
+// adding the step each time would drift); one that no longer advances at its
+// precision is an error.
+fn range_item(lo: &Numeric, step: &Numeric, n: u64) -> Result<Numeric> {
+    if n == 0 {
+        return Ok(lo.clone());
+    }
+    if let (Numeric::Float(l), Numeric::Float(st)) = (lo, step) {
+        let current = l + n as f64 * st;
+        if !current.is_finite() || (*st != 0.0 && current == l + (n - 1) as f64 * st) {
+            return err("float range cannot advance at this precision");
+        }
+        return Ok(Numeric::Float(current));
+    }
+    if let (Numeric::Int(l), Numeric::Int(st)) = (lo, step) {
+        let small = l.to_i64().zip(st.to_i64()).and_then(|(l, st)| i64::try_from(n).ok()?.checked_mul(st)?.checked_add(l));
+        if let Some(x) = small {
+            return Ok(Numeric::Int(BigInt::from_i64(x)));
+        }
+    }
+    numbers::arithmetic("+", lo, &numbers::arithmetic("*", &Numeric::Int(BigInt::from_u64(n)), step)?)
 }

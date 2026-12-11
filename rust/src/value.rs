@@ -252,6 +252,9 @@ pub enum Value {
     // A value no monad has been decided for yet: return x, throw e, and a
     // bind on one, made in the monad a context names (see Engine::realize).
     Pending(Rc<Pending>),
+    // An endless range, [lo, lo + step ..], read from its nth item on: a list
+    // made as it is read, holding none of its cells (lo + n * step is the next).
+    Range(Numeric, Numeric, u64),
     Mutable(RefCell<V>),
 }
 

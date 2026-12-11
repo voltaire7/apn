@@ -853,6 +853,10 @@ impl<'a> D<'a> {
             Value::Io(_) => self.named("IO", vec![]),
             // (An undecided value is in whatever monad its context names.)
             Value::Pending(_) => self.fresh(),
+            Value::Range(lo, ..) => {
+                let t = self.named(numbers::numeric_type(lo, None), vec![]);
+                self.endless(t)
+            }
         }
     }
     // A native's type: the checker's signature; the few it types as

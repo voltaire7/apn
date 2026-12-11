@@ -27,6 +27,7 @@ pub fn kind_name(v: &Value) -> &'static str {
         Value::Mutable(_) => "mutable",
         Value::Map(_) => "hashmap",
         Value::Pending(_) => "pending",
+        Value::Range(..) => "range",
     }
 }
 
@@ -192,7 +193,7 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             let t = e.repeated_type(v)?.unwrap();
             format!("[{}..]", render_in(e, &t, false, ancestors)?)
         }
-        Value::Nil | Value::Cons(..) => {
+        Value::Nil | Value::Cons(..) | Value::Range(..) => {
             let mut items: Vec<String> = vec![];
             let mut separator: Option<&str> = None;
             let mut kinds: Vec<&'static str> = vec![];

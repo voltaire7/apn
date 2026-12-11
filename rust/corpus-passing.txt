@@ -28,7 +28,7 @@ enumerate.jsonl 1-8
 exponent.jsonl 1-17
 flexible-float.jsonl 1-26 29-30
 float-construction.jsonl 1-13 16
-float-range.jsonl 2-3 5-7 9-10 12 14 16 18-20
+float-range.jsonl 2-3 5-10 12 14 16 18-20
 float32-format.jsonl 1
 function-display.jsonl 1-5 7-8 10-14
 function-left-iteration.jsonl 1-11
@@ -91,14 +91,14 @@ strict-checking.jsonl 1
 sugar.jsonl 1-4 9-42 47-50 55-66 68 70 76-106 108 110-162 164 166-170 172 174-182 185-186 189-190
 syntax.jsonl 1-6 9-17 19-51 53-96 98-120
 tail-call.jsonl 1-8 10
-template-application.jsonl 1-3 5-21 23-34 42-50 52-64 66-69 71-74 76-81 83-93 95-118 123-127 131-133 135-138 143 145-146 153-156 159-162 167-171 175-177 179-182 187 189-190 197-200 203-208
+template-application.jsonl 1-3 5-21 23-34 42-50 52-64 66-69 71-74 76-81 83-93 95-118 120-121 123-127 131-133 135-138 143 145-146 153-156 159-162 164-165 167-171 175-177 179-182 187 189-190 197-200 203-208
 ternary.jsonl 1-10
 top-level-layout.jsonl 1-5
 truthiness.jsonl 1-22
-type-description.jsonl 1-29 32-45
+type-description.jsonl 1-45
 type-level-evaluation.jsonl 1-2 4-5
 type-shape-pattern.jsonl 1-4 6-15 17-20
-type-system.jsonl 1-2 4-7 13-66 68-74 76 83-97 99
+type-system.jsonl 1-2 4-8 13-66 68-74 76 83-97 99
 typed-pattern-forms.jsonl 1 3-9 11-14 16-17 20 22-25 27-29 42-47 57-62
 use.jsonl 1-12 15-16 20
 variant-arithmetic.jsonl 14-16
