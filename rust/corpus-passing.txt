@@ -35,7 +35,7 @@ function-left-iteration.jsonl 1-11
 function-types.jsonl 1 3-5 11-12 15 17
 gradual-types.jsonl 1-4 6-14
 hash-map.jsonl 1-23
-html.jsonl 1-11
+html.jsonl 1-12
 http.jsonl 1-23 25-26
 implicit-slot-type.jsonl 1-11
 index-assignment.jsonl 1-13
@@ -47,10 +47,10 @@ iterate-char-range.jsonl 1-10
 keyed-dot.jsonl 1-22 25 28-46
 lambda.jsonl 1-28 30 32 34 36-64 66 68-140 142 144-148 150 152 154 156-164 167-172 175-196 199-224 227-230 235-245 248-249
 leading-float.jsonl 1-10
-list-family.jsonl 1-7 9 11 14-15 18-20
+list-family.jsonl 1-7 9 11 13-15 18-20
 list-selection.jsonl 1-32 34-40 42
 load.jsonl 1 3-9
-metacircular.jsonl 1-35 37-45
+metacircular.jsonl 1-45
 monad.jsonl 1-5 8-11 13-17 19-20 26-28 30-31 33 37-40 43 47-56
 mutable.jsonl 1-5 7-8 10-11
 natural-numbers.jsonl 1-8 10-19
@@ -104,6 +104,6 @@ use.jsonl 1-12 15-20
 variant-arithmetic.jsonl 1-6 9 11-18
 variant-index.jsonl 1-10 12
 variant-type.jsonl 1-10 12-29 31-32
-vect-pattern.jsonl 1-2 6-13 15-17 22 24-29 31-35
+vect-pattern.jsonl 1-2 6-13 15-17 19 21-22 24-29 31-35
 wildcard-schema.jsonl 1-8 10-11 13-18 21-28 30-31 33-35
 zero-initialization.jsonl 1-5 7-15 17-20 22 24-30 33-43 47-57 60-63 66-73 76-84 89-95

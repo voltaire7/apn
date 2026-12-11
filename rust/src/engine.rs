@@ -30,7 +30,7 @@ const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.gt", 2), ("intrinsics.le", 2), ("intrinsics.ge", 2), ("intrinsics.cons", 2), ("intrinsics.add", 2),
     ("intrinsics.sub", 2), ("intrinsics.append", 2), ("intrinsics.mul", 2), ("intrinsics.div", 2),
     ("intrinsics.mod", 2), ("intrinsics.pow", 2), ("intrinsics.compose", 2), ("intrinsics.import", 1),
-    ("intrinsics.runFile", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1), ("intrinsics.eval", 1),
+    ("intrinsics.runFile", 1), ("intrinsics.readFileFrom", 1), ("intrinsics.syntax", 1), ("intrinsics.written", 1), ("intrinsics.eval", 1),
     ("intrinsics.lambda", 2), ("intrinsics.yields", 1), ("intrinsics.runs", 1), ("intrinsics.binding", 1),
     ("intrinsics.bound", 2), ("to", 2), ("from", 2), ("format", 2), ("pairs", 1), ("parse", 1), ("intrinsics.with", 3),
     ("intrinsics.parse", 1), ("intrinsics.fixity", 1),
@@ -88,6 +88,8 @@ pub struct Engine {
     importing: HashSet<String>,
     // The folder of the file running (imports and loads resolve from it).
     pub source_dir: std::path::PathBuf,
+    // The running program's folder: imports search up to it.
+    pub program_dir: std::path::PathBuf,
     // Clauses joined to a function by types declared elsewhere (map f (Some
     // x) = ... beside Option), by the function they join, oldest first, each
     // with the scope it was written in.
@@ -135,7 +137,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -259,13 +261,31 @@ impl Engine {
 
     // The module a path names from a folder: a file (name.apn), else a
     // folder's entries; the standard library's are std/name.
+    // A module by its name: name.apn, else a name/ folder, here, then in
+    // the parent folders up to the program's.
     fn resolve(&self, spec: &str) -> Option<(String, Option<std::path::PathBuf>, Vec<(String, String)>)> {
+        if spec != "std" && !spec.starts_with("std/") {
+            let top = std::fs::canonicalize(&self.program_dir).ok();
+            let mut dir = std::fs::canonicalize(&self.source_dir).ok()?;
+            loop {
+                if let Some(found) = self.resolve_in(spec, &dir) {
+                    return Some(found);
+                }
+                if top.as_ref().is_none_or(|t| !dir.starts_with(t) || dir == *t) {
+                    return None;
+                }
+                dir = dir.parent()?.to_path_buf();
+            }
+        }
+        self.resolve_in(spec, &self.source_dir)
+    }
+    fn resolve_in(&self, spec: &str, dir: &std::path::Path) -> Option<(String, Option<std::path::PathBuf>, Vec<(String, String)>)> {
         let (base, name, std) = if spec == "std" {
             (Engine::library().join("std"), String::new(), true)
         } else if let Some(rest) = spec.strip_prefix("std/") {
             (Engine::library().join("std"), rest.to_string(), true)
         } else {
-            (self.source_dir.clone(), spec.to_string(), self.source_dir.starts_with(Engine::library()))
+            (dir.to_path_buf(), spec.to_string(), dir.starts_with(Engine::library()))
         };
         let file = base.join(format!("{}.apn", name));
         if !name.is_empty() && file.is_file() {
@@ -1019,16 +1039,10 @@ impl Engine {
             }
             None => {
                 if let Pattern::Var(n) = element {
-                    let t = match items.first() {
-                        Some(x) => self.type_of(x)?,
-                        None => type_named("_"),
-                    };
-                    for x in &items[1.min(items.len())..] {
-                        let u = self.type_of(x)?;
-                        if !self.equal(&u, &t)? {
-                            return Ok(false);
-                        }
-                    }
+                    // (A type variable reads no element: a is the elements'
+                    // type, computed only if used.)
+                    let held = items.clone();
+                    let t = deferred(move |e| if held.is_empty() { Ok(type_named("_")) } else { e.union_of_types(&held) });
                     binds.push((n.clone(), t));
                 }
                 converted = items;
@@ -1873,6 +1887,19 @@ impl Engine {
         let here = env.clone();
         let v = self.eval(opened, &here)?;
         let v = self.force(&v)?;
+        // (Code is spliced where [..] stands: its statements run here.)
+        if matches!(&*v, Value::Cons(..)) {
+            let items = self.elements(&v)?;
+            let written: Vec<Option<(E, Env)>> = items.iter().map(|x| self.written(x)).collect();
+            // (Code: items as written, one at least a definition.)
+            let defines = written.iter().flatten().any(|(e, _)| matches!(&**e, Expr::StmDef { .. } | Expr::PatDef { .. } | Expr::TypeDef(_)));
+            if defines && written.iter().all(|w| w.is_some()) {
+                for (e, _) in written.into_iter().flatten() {
+                    self.run_statement(&e, env)?;
+                }
+                return Ok(());
+            }
+        }
         // (A list of records opens each: [..] = std.[option,text].)
         let records = if self.is_list(&v)? { self.elements(&v)? } else { vec![v] };
         let mut binds = vec![];
@@ -5889,6 +5916,19 @@ impl Engine {
             "intrinsics.import" => {
                 let spec = self.text_of(&a)?;
                 return Ok(self.action(move |e| Ok(IoStep::Done(e.import_module(&spec)?))));
+            }
+            // readFileFrom path: an action reading a file beside the running
+            // one (found from where it is written, wherever it runs).
+            "intrinsics.readFileFrom" => {
+                let name = self.text_of(&a).map_err(|_| runtime("readFileFrom expects a file path string"))?;
+                let dir = self.source_dir.clone();
+                return Ok(self.action(move |_| {
+                    let path = if name.starts_with('/') { std::path::PathBuf::from(&name) } else { dir.join(&name) };
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => Ok(IoStep::Done(string(&text))),
+                        Err(_) => err(format!("readFileFrom: cannot read '{}' (looked in '{}')", name, path.display())),
+                    }
+                }));
             }
             "intrinsics.runFile" => {
                 let name = self.text_of(&a)?;
