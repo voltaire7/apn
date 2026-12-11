@@ -104,6 +104,10 @@ pub struct Engine {
     // record, which ++ reads: [x = 1] ++ [x + 1] is the code [x = 1, x + 1].
     record_code: HashMap<usize, (std::rc::Weak<Value>, Vec<E>, Env)>,
     record_code_kept: usize,
+    // The type a value was made as by ascription, which typeOf gives
+    // (([1,2] : Vect 2 Int) is a Vect 2 Int), by the value.
+    declared: HashMap<usize, (std::rc::Weak<Value>, V)>,
+    declared_kept: usize,
     describing: HashSet<Rc<str>>,
     // The standard natives a module sees beside the prelude.
     standard: Env,
@@ -131,7 +135,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -2357,6 +2361,14 @@ impl Engine {
         self.record_code.insert(Rc::as_ptr(&record) as *const u8 as usize, (Rc::downgrade(&record), items.to_vec(), outer));
         Ok(record)
     }
+    // Remembers the type a value was made as (see declared).
+    fn remember_type(&mut self, v: &V, t: V) {
+        if self.declared.len() >= self.declared_kept {
+            self.declared.retain(|_, (r, _)| r.strong_count() > 0);
+            self.declared_kept = 2 * self.declared.len().max(32);
+        }
+        self.declared.insert(Rc::as_ptr(v) as *const u8 as usize, (Rc::downgrade(v), t));
+    }
     // The code a record was written as, as code.
     fn record_code_of(&mut self, v: &V) -> Result<Option<V>> {
         let key = Rc::as_ptr(v) as *const u8 as usize;
@@ -4150,7 +4162,12 @@ impl Engine {
                 }
                 cur = t;
             }
-            return Ok((items.len() as i64 == wanted).then(|| list_of(items)));
+            if items.len() as i64 != wanted {
+                return Ok(None);
+            }
+            let made = list_of(items);
+            self.remember_type(&made, t.clone());
+            return Ok(Some(made));
         }
         if let Some(family) = &ty.family {
             let x = self.force(v)?;
@@ -4285,6 +4302,13 @@ impl Engine {
 
     pub fn type_of(&mut self, v: &V) -> Result<V> {
         let v = self.force(v)?;
+        // (A value made by ascription is of the type it was made as.)
+        let key = Rc::as_ptr(&v) as *const u8 as usize;
+        if let Some((held, t)) = self.declared.get(&key) {
+            if held.upgrade().is_some_and(|h| Rc::ptr_eq(&h, &v)) {
+                return Ok(t.clone());
+            }
+        }
         // (A list's type is its items' types, exactly: [Int,String].)
         if matches!(&*v, Value::Nil | Value::Cons(..)) {
             return self.item_types(v.clone(), Rc::new(std::cell::RefCell::new(HashMap::new())));
@@ -4629,6 +4653,27 @@ impl Engine {
             }
             // A function type's check (the parser makes a typed lambda).
             return self.apply_value(&tf, v);
+        }
+        // (A family of lists checks its length first: so many items, no more.)
+        if let Value::Type(ty) = &*tf {
+            if let (Some(step), 2) = (ty.counts, ty.arguments.len()) {
+                if let Value::Num(Numeric::Int(k), _) = &*self.force(&ty.arguments[0])? {
+                    let size = k.to_i64().unwrap_or(0) * step as i64;
+                    if !self.is_list(&v)? {
+                        return err(format!("{} expects a list", ty.name));
+                    }
+                    let mut rest = v.clone();
+                    for n in 0..size {
+                        match self.cell(&rest)? {
+                            Some((_, t)) => rest = t,
+                            None => return err(format!("{} length mismatch: expected {size}, got {n}", ty.name)),
+                        }
+                    }
+                    if self.cell(&rest)?.is_some() {
+                        return err(format!("{} length mismatch: expected {size}, got at least {}", ty.name, size + 1));
+                    }
+                }
+            }
         }
         // (A base type's member made from a named value unwraps it:
         // ((5 : Count) : Int) is 5.)
