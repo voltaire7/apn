@@ -273,7 +273,15 @@ impl Engine {
     // name bound nowhere, a refinement's condition. Others are the run's.
     fn type_error(&mut self, mut e: crate::error::Error) -> Option<crate::error::Error> {
         let m = e.message.clone();
+        if m == "head of empty list" || m == "tail of empty list" {
+            e.message = format!("this call fails whenever it runs: {m}");
+        }
+        let m = e.message.clone();
         let decided = m.starts_with("length mismatch:")
+            || m.starts_with("this call fails whenever it runs: ")
+            || m == "this pattern can never match its value"
+            || m.starts_with("no clause of '") && m.ends_with("' matches these arguments")
+            || m.contains(" is not in ")
             || m.starts_with("value out of range for ")
             || m.ends_with(" cannot represent a negative integer")
             || m.starts_with("lossy conversion to Int; round explicitly")
@@ -285,6 +293,57 @@ impl Engine {
         }
         e.kind = Kind::Type;
         Some(e)
+    }
+    // Why a pattern cannot take a value, where a typed part of it cannot
+    // take the number given there: its type's own failure (300 is out of
+    // range for UInt8, -1 is not in Positive).
+    fn mismatch_reason(&mut self, p: &Pattern, v: &V, env: &Env) -> Result<Option<String>> {
+        Ok(match p {
+            Pattern::Constr { tag, args, typed: true, .. } if args.len() == 1 => {
+                let Some(t) = env.get(tag) else { return Ok(None) };
+                let t = self.force(&t)?;
+                let x = self.force(v)?;
+                if !matches!(&*t, Value::Type(_)) || !matches!(&*x, Value::Num(..)) {
+                    return Ok(None);
+                }
+                match self.ascribe(&t, x.clone()) {
+                    Err(e) if e.kind == Kind::Runtime => Some(e.message),
+                    Err(e) => return Err(e),
+                    Ok(_) => self.mismatch_reason(&args[0], &x, env)?,
+                }
+            }
+            Pattern::List(ps) => {
+                let x = self.force(v)?;
+                if !matches!(&*x, Value::Nil | Value::Cons(..)) {
+                    return Ok(None);
+                }
+                let items = self.elements(&x)?;
+                if items.len() != ps.len() {
+                    return Ok(None);
+                }
+                for (q, y) in ps.iter().zip(&items) {
+                    if let Some(r) = self.mismatch_reason(q, y, env)? {
+                        return Ok(Some(r));
+                    }
+                }
+                None
+            }
+            Pattern::Constr { tag, args, typed: false, .. } if !args.is_empty() => {
+                let x = self.force(v)?;
+                match &*x {
+                    Value::Variant { tag: t, fields, .. } if t == tag && fields.len() == args.len() => {
+                        for (q, y) in args.iter().zip(fields.clone().iter()) {
+                            if let Some(r) = self.mismatch_reason(q, y, env)? {
+                                return Ok(Some(r));
+                            }
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
     }
     // Why no clause of a function takes these arguments, where a list's
     // length decides it: each clause takes a list of N items in a place
@@ -2313,6 +2372,10 @@ impl Engine {
         }
         let mut binds = vec![];
         if !self.matches(pattern, &v, &here, &mut binds)? {
+            if self.checking.is_some() {
+                let reason = self.mismatch_reason(pattern, &v, &here)?;
+                return err(reason.unwrap_or_else(|| "this pattern can never match its value".into()));
+            }
             return err("binding pattern did not match its value");
         }
         self.bind_names(env, binds);
@@ -3225,6 +3288,24 @@ impl Engine {
                     if let Some(message) = self.length_mismatch(cf, &args)? {
                         return err(message);
                     }
+                    // (Every clause refused for one reason: that reason.)
+                    let mut reasons = vec![];
+                    for c in &cf.clauses {
+                        let mut found = None;
+                        for (p, a) in c.params.iter().zip(&args) {
+                            if let Some(r) = self.mismatch_reason(p, a, &cf.env)? {
+                                found = Some(r);
+                                break;
+                            }
+                        }
+                        reasons.push(found);
+                    }
+                    if let Some(Some(first)) = reasons.first() {
+                        if reasons.iter().all(|r| r.as_ref() == Some(first)) {
+                            return err(first.clone());
+                        }
+                    }
+                    return err(format!("no clause of '{}' matches these arguments", cf.name));
                 }
                 Err(runtime(format!("no clause of '{}' matches the given arguments", cf.name)).hint("the definition's patterns don't cover this input"))
                         }
@@ -8038,6 +8119,10 @@ impl Engine {
             "intToString" => string(&show::render(self, &a, true)?),
             "fail" => {
                 let text = show::render(self, &a, true)?;
+                // (A static run reaching it: the call fails whenever it runs.)
+                if self.checking.is_some() {
+                    return err(format!("this call fails whenever it runs: {text}"));
+                }
                 return err(text);
             }
             "typeOf" => self.type_of(&a)?,
