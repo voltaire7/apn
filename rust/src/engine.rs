@@ -75,6 +75,9 @@ pub enum Step {
 pub struct Engine {
     pub checked: bool,
     pub stdout: String,
+    // While a checked program is run statically before its run (see check):
+    // the cells it set, and whether it met what it cannot know.
+    checking: Option<Checking>,
     // Whether printing writes out at once (a program run from the command line).
     pub echo: bool,
     program: Env,
@@ -156,7 +159,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -233,12 +236,107 @@ impl Engine {
     // A program run in this engine's scope: its value, its last statement's.
     pub fn run(&mut self, source: &str) -> Result<V> {
         let program = parser::parse(source)?;
+        if self.checked {
+            self.check(&program)?;
+        }
         let mut env = self.program.clone();
         let r = self.run_in(&program.statements, &program.fixities, &mut env);
         if r.is_ok() {
             self.program = env;
         }
         r
+    }
+
+    // A checked program is run first statically: pure code as it runs,
+    // cells written beside themselves, nothing printed; what it cannot know
+    // (a clock, a spent budget) ends the check, and a failure it reaches
+    // is the program's type error, before anything runs.
+    fn check(&mut self, program: &parser::Program) -> Result<()> {
+        let saved = (self.instances.clone(), self.attachments.clone(), self.fixities.clone(), self.modules.clone(), self.budget);
+        self.checking = Some(Checking::default());
+        self.budget = Some(self.budget.map_or(CHECK_STEPS, |b| b.min(CHECK_STEPS)));
+        let mut env = scope(Some(&self.program), false);
+        let result = self.run_in(&program.statements, &program.fixities, &mut env);
+        let state = self.checking.take().unwrap_or_default();
+        (self.instances, self.attachments, self.fixities, self.modules, self.budget) = saved;
+        match result {
+            Err(e) if e.kind == Kind::Runtime && !state.unknown => match self.type_error(e) {
+                Some(t) => Err(t),
+                None => Ok(()),
+            },
+            Err(e) if e.kind != Kind::Runtime => Err(e),
+            _ => Ok(()),
+        }
+    }
+    // A failure a static run reached, as the checker words it, where the
+    // checker decides it: a list's length, a number's range or exactness, a
+    // name bound nowhere, a refinement's condition. Others are the run's.
+    fn type_error(&mut self, mut e: crate::error::Error) -> Option<crate::error::Error> {
+        let m = e.message.clone();
+        let decided = m.starts_with("length mismatch:")
+            || m.starts_with("value out of range for ")
+            || m.ends_with(" cannot represent a negative integer")
+            || m.starts_with("lossy conversion to Int; round explicitly")
+            || m.starts_with("unbound variable '");
+        if let Some(rest) = m.strip_prefix("Vect length mismatch: ") {
+            e.message = format!("length mismatch: {rest}");
+        } else if !decided {
+            return None;
+        }
+        e.kind = Kind::Type;
+        Some(e)
+    }
+    // Why no clause of a function takes these arguments, where a list's
+    // length decides it: each clause takes a list of N items in a place
+    // given one of M.
+    fn length_mismatch(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<String>> {
+        for (i, a) in args.iter().enumerate() {
+            let mut wanted = None;
+            let mut all = true;
+            for c in &cf.clauses {
+                match c.params.get(i) {
+                    Some(Pattern::List(ps)) if wanted.is_none() || wanted == Some(ps.len()) => wanted = Some(ps.len()),
+                    _ => {
+                        all = false;
+                        break;
+                    }
+                }
+            }
+            let (true, Some(n)) = (all, wanted) else { continue };
+            let x = self.force(a)?;
+            if !matches!(&*x, Value::Nil | Value::Cons(..)) {
+                continue;
+            }
+            let mut count = 0usize;
+            let mut cur = x;
+            while let Some((_, t)) = self.cell(&cur)? {
+                count += 1;
+                if count > 1 << 16 {
+                    return Ok(None);
+                }
+                cur = t;
+            }
+            if count != n {
+                return Ok(Some(format!("length mismatch: expected {n}, got {count}")));
+            }
+        }
+        Ok(None)
+    }
+    // What a static run cannot know: the check ends, deciding nothing.
+    fn unknown(&mut self) -> crate::error::Error {
+        if let Some(c) = &mut self.checking {
+            c.unknown = true;
+        }
+        runtime("not known before the run")
+    }
+    // A cell's contents, as a static run has written them.
+    pub fn cell_value(&self, cell: &std::cell::RefCell<V>) -> V {
+        if let Some(c) = &self.checking {
+            if let Some(v) = c.cells.get(&(cell as *const _ as usize)) {
+                return v.clone();
+            }
+        }
+        cell.borrow().clone()
     }
 
     // Statements run in a scope (env, its newest version after them): the
@@ -2433,7 +2531,7 @@ impl Engine {
     pub fn force(&mut self, v: &V) -> Result<V> {
         let mut v = self.reference(v)?;
         while let Value::Mutable(cell) = &*v {
-            let inner = cell.borrow().clone();
+            let inner = self.cell_value(cell);
             v = self.reference(&inner)?;
         }
         Ok(v)
@@ -3123,6 +3221,11 @@ impl Engine {
                     }
                     return Ok(Step::Val(g));
                 }
+                if self.checking.is_some() {
+                    if let Some(message) = self.length_mismatch(cf, &args)? {
+                        return err(message);
+                    }
+                }
                 Err(runtime(format!("no clause of '{}' matches the given arguments", cf.name)).hint("the definition's patterns don't cover this input"))
                         }
             Value::Native(n, _) => {
@@ -3318,7 +3421,7 @@ impl Engine {
                 Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: t.name.clone(), arguments, family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts, description: None, read: false })))))
             }
             Value::Mutable(cell) => {
-                let inner = cell.borrow().clone();
+                let inner = self.cell_value(cell);
                 self.apply(&inner, arg)
             }
             Value::Io(_) => err("cannot call a non-function (io)"),
@@ -3827,6 +3930,9 @@ impl Engine {
     fn tick(&mut self) -> Result<()> {
         if let Some(b) = &mut self.budget {
             if *b == 0 || self.stdout.len() > 1 << 22 {
+                if self.checking.is_some() {
+                    return Err(self.unknown());
+                }
                 return err("the run's step budget is spent");
             }
             *b -= 1;
@@ -7288,7 +7394,13 @@ impl Engine {
                     // (Read against the old contents before the cell changes,
                     // afresh at each run: set c (c + 1) run twice adds 2.)
                     let v = e.force(&fresh(&value))?;
-                    *c.borrow_mut() = v;
+                    // (A static run writes beside the cell, never in it.)
+                    match &mut e.checking {
+                        Some(c2) => {
+                            c2.cells.insert(c as *const _ as usize, v);
+                        }
+                        None => *c.borrow_mut() = v,
+                    }
                     Ok(IoStep::Done(nil()))
                 }));
             }
@@ -7566,13 +7678,19 @@ impl Engine {
                 let x = a.clone();
                 return Ok(self.action(move |e| {
                     let text = e.layer_text(&x)?;
-                    e.write(&text, true);
+                    if e.checking.is_none() {
+                        e.write(&text, true);
+                    }
                     Ok(IoStep::Done(nil()))
                 }));
             }
             "currentTime" | "zoneOffset" | "entropy" | "getArgs" | "readStdin" => {
                 let which = name.to_string();
                 return Ok(self.action(move |e| {
+                    // (A static run knows no clock, no chance, no terminal.)
+                    if e.checking.is_some() && (matches!(which.as_str(), "currentTime" | "zoneOffset" | "entropy") || which == "readStdin" && e.stdin.is_none()) {
+                        return Err(e.unknown());
+                    }
                     Ok(IoStep::Done(match which.as_str() {
                         "currentTime" => int(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)),
                         "zoneOffset" => int(0),
@@ -7910,7 +8028,9 @@ impl Engine {
                 let newline = name == "print";
                 return Ok(self.action(move |e| {
                     let text = show::render(e, &fresh(&x), true)?;
-                    e.write(&text, newline);
+                    if e.checking.is_none() {
+                        e.write(&text, newline);
+                    }
                     Ok(IoStep::Done(nil()))
                 }));
             }
@@ -8960,3 +9080,12 @@ fn expr_pattern(e: &E) -> Option<Pattern> {
         _ => return None,
     })
 }
+
+// What a static run keeps (see check).
+#[derive(Default)]
+struct Checking {
+    cells: HashMap<usize, V>,
+    unknown: bool,
+}
+// How far a static run goes before it gives up deciding.
+const CHECK_STEPS: u64 = 2_000_000;

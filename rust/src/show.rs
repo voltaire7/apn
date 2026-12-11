@@ -310,7 +310,7 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
         }
         Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) => function_text(e, v)?,
         Value::Mutable(cell) => {
-            let inner = cell.borrow().clone();
+            let inner = e.cell_value(cell);
             render_in(e, &inner, raw, ancestors)?
         }
         Value::Thunk(..) => "...".into(),
