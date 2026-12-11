@@ -2660,6 +2660,26 @@ impl Engine {
                 Ok(Step::Val(Rc::new(Value::Mutable(std::cell::RefCell::new(v)))))
             }
             Value::Type(t) => {
+                // (A type takes types, and a family's length or indices; a
+                // value is made a member by ascription, (x : Int32), so Int32 5
+                // is an error.)
+                let indexed = t.counts.is_some() || t.family.as_ref().is_some_and(|f| f.def.variants.iter().any(|w| w.result.is_some()));
+                // ([] written as a type is the empty list's: IO [].)
+                if !indexed && !self.is_type_value(&arg)? && !matches!(&*self.force(&arg)?, Value::Nil) {
+                    let written = show::render(self, &f, false)?;
+                    let takes = match &t.family {
+                        Some(fam) => fam.def.parameters.len(),
+                        None => match &*t.name {
+                            "List" | "IO" => 1,
+                            "HashMap" => 2,
+                            _ => 0,
+                        },
+                    };
+                    let missing = takes.saturating_sub(t.arguments.len());
+                    let full = format!("{written}{}", " _".repeat(missing));
+                    let convert = if &*t.name == "Dynamic" { String::new() } else { format!(", or convert it (to {} x)", if full.contains(' ') { format!("({full})") } else { full.clone() }) };
+                    return Err(runtime(format!("{written} is a type, not a function")).hint(format!("ascribe a value (x : {full}){convert}")));
+                }
                 let mut arguments = t.arguments.clone();
                 arguments.push(arg);
                 Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: t.name.clone(), arguments, family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts, description: None })))))
