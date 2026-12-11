@@ -43,7 +43,7 @@ const MODELED: &[(&str, &str)] = &[
 ];
 // The natives a module sees beside the prelude (src/natives.ts STANDARD_NATIVES).
 const STANDARD_NATIVES: &[(&str, usize)] = &[
-    ("readFile", 1), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
+    ("readFile", 1), ("bracket", 3), ("withFile", 2), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
     ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0), ("toJson", 1), ("prettyJson", 1), ("fromJson", 1),
 ];
 
@@ -5494,20 +5494,18 @@ impl Engine {
     }
 
     // Whether a value is a type: a type, or a record or list of types (a template).
-    // A record or list of types, which makes values as a template: its
-    // fields bound to types too ([value = Int] given [] is [value = 0]).
+    // A record or list of types, which makes values as a template: a record
+    // holding a type in any field, bound to it or not ([value = Int] given
+    // [] is [value = 0]; [x : Float, label = "origin"] defaults x).
     fn is_template(&mut self, t: &V) -> Result<bool> {
         let t = self.force(t)?;
         if let Value::Record(fields) = &*t {
-            if fields.is_empty() {
-                return Ok(false);
-            }
             for (_, x) in fields.clone() {
-                if !self.is_type_value(&x)? {
-                    return Ok(false);
+                if self.is_type_value(&x)? {
+                    return Ok(true);
                 }
             }
-            return Ok(true);
+            return Ok(false);
         }
         self.is_type_value(&t)
     }
@@ -5635,7 +5633,8 @@ impl Engine {
             Value::Type(t) => Ok(match &*t.name {
                 "Char" => Rc::new(Value::Char('\0')),
                 "Float" | "Float64" | "Float32" | "Inexact" => num(Numeric::Float(0.0)),
-                "Int" | "UInt" | "Number" | "Integer" | "Real" | "Exact" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64" => int(0),
+                "Int" | "UInt" | "Number" | "Integer" | "Real" | "Exact" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Fraction" | "Complex" | "ComplexExact" => int(0),
+                "HashMap" => Rc::new(Value::Map(vec![])),
                 "Bool" => boolean(false),
                 "String" => string(""),
                 "List" => nil(),
@@ -5649,7 +5648,26 @@ impl Engine {
                         if v.arity == 0 {
                             f.env.get(&v.tag).ok_or_else(|| runtime("no constructor"))?
                         } else {
-                            return Err(runtime(format!("{} needs an explicit field value", v.tag)));
+                            // (Each field its type's default, the type's
+                            // parameters the arguments it was given, else any.)
+                            let here = scope(Some(&f.env), false);
+                            for (n, p) in def.parameters.iter().enumerate() {
+                                here.set(p, t.arguments.get(n).cloned().unwrap_or_else(|| type_named("$any")));
+                            }
+                            let mut fields = vec![];
+                            for spec in &v.fields {
+                                let spec_type = self.eval(spec, &here)?;
+                                if !self.is_type_value(&spec_type)? {
+                                    return Err(runtime(format!("{} needs an explicit field value", v.tag)));
+                                }
+                                fields.push(self.default_field(&spec_type)?);
+                            }
+                            let ctor = f.env.get(&v.tag).ok_or_else(|| runtime("no constructor"))?;
+                            let mut made = ctor;
+                            for x in fields {
+                                made = self.apply_value(&made, x)?;
+                            }
+                            made
                         }
                     }
                     None => return err("this type needs an explicit default value"),
@@ -6250,7 +6268,9 @@ impl Engine {
     // a <= b: a's set within b's.
     pub fn subset(&mut self, a: &V, b: &V) -> Result<bool> {
         let (ka, kb) = (self.set_kind(a)?, self.set_kind(b)?);
-        if ka == Some("type") || kb == Some("type") {
+        // (Types compare as types, a list of types beside one too; a type
+        // beside a value compares nothing.)
+        if (ka == Some("type") || kb == Some("type")) && self.is_type_value(a)? && self.is_type_value(b)? {
             return self.within(a, b);
         }
         let same = ka == kb && ka.is_some() && (ka != Some("sequence") || matches!(&*self.force(a)?, Value::Str(..)) == matches!(&*self.force(b)?, Value::Str(..)));
@@ -6514,6 +6534,59 @@ impl Engine {
 
     // ---- natives
 
+    // A function taking one more argument, as a resource's callbacks are.
+    fn unary(&mut self, f: &V, role: &str) -> Result<V> {
+        let g = self.force(f)?;
+        let arity = match &*g {
+            Value::Native(n, a) => n.arity as isize - a.len() as isize,
+            Value::Clauses(cf, a) => cf.arity as isize - a.len() as isize,
+            Value::Closure { params, at, .. } => (params.len() - at) as isize,
+            _ => -1,
+        };
+        if arity != 1 {
+            return err(format!("{role} must take one remaining argument"));
+        }
+        Ok(g)
+    }
+    // Lazy data finished while a resource is alive: callables, actions and
+    // references cannot escape through it.
+    fn scoped_data(&mut self, v: &V, ancestors: &mut Vec<usize>) -> Result<V> {
+        let x = self.reference(v)?;
+        let key = Rc::as_ptr(&x) as *const u8 as usize;
+        if ancestors.contains(&key) {
+            return err("resource scope cannot return cyclic data");
+        }
+        if matches!(&*x, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) | Value::Mutable(_) | Value::Type(_) | Value::Io(_)) {
+            return err("resource scope must return data, not a callable, action or reference");
+        }
+        ancestors.push(key);
+        let made = match &*x {
+            Value::Nil | Value::Cons(..) | Value::Range(..) => {
+                let mut items = vec![];
+                for i in self.elements(&x)? {
+                    items.push(self.scoped_data(&i, ancestors)?);
+                }
+                list_of(items)
+            }
+            Value::Record(fields) => {
+                let mut out = vec![];
+                for (k, f) in fields.clone() {
+                    out.push((k, self.scoped_data(&f, ancestors)?));
+                }
+                Rc::new(Value::Record(out))
+            }
+            Value::Variant { tag, fields, family } => {
+                let mut out = vec![];
+                for f in fields.clone() {
+                    out.push(self.scoped_data(&f, ancestors)?);
+                }
+                Rc::new(Value::Variant { tag: tag.clone(), fields: out, family: family.clone() })
+            }
+            _ => x.clone(),
+        };
+        ancestors.pop();
+        Ok(made)
+    }
     fn action(&mut self, f: impl Fn(&mut Engine) -> Result<IoStep> + 'static) -> Step {
         Step::Val(Rc::new(Value::Io(Rc::new(f))))
     }
@@ -6568,6 +6641,11 @@ impl Engine {
             }
             "intrinsics.append" => {
                 let x = self.force(&args[0])?;
+                // (A type is no list to join: String ++ "hi".)
+                if let Value::Type(_) = &*x {
+                    let y = self.force(&args[1])?;
+                    return err(format!("cannot apply '++' to {} and {}", show::kind_name(&x), show::kind_name(&y)));
+                }
                 // (A named value joins as its base does, keeping its name with
                 // its own or, for a named String, text: n ++ "c" is a Name.)
                 let named = |v: &V| match &**v {
@@ -7032,6 +7110,46 @@ impl Engine {
                             }
                         },
                     }))
+                }));
+            }
+            // bracket acquire release use: each may be an action, run in
+            // turn; release runs however use ends, and use's result is
+            // finished while the resource lives.
+            "bracket" => {
+                let (acquire, release, using) = (args[0].clone(), args[1].clone(), args[2].clone());
+                return Ok(self.action(move |e| {
+                    let release = e.unary(&release, "bracket release")?;
+                    let using = e.unary(&using, "bracket callback")?;
+                    let resource = e.run_io(acquire.clone())?;
+                    let result = e.apply_value(&using, resource.clone()).and_then(|x| e.run_io(x)).and_then(|x| e.scoped_data(&x, &mut vec![]));
+                    let released = e.apply_value(&release, resource).and_then(|x| e.run_io(x));
+                    let r = result?;
+                    released?;
+                    Ok(IoStep::Done(r))
+                }));
+            }
+            // withFile path use: use given [read = the file's text, an
+            // action], the file closed however use ends.
+            "withFile" => {
+                let (path, using) = (args[0].clone(), args[1].clone());
+                return Ok(self.action(move |e| {
+                    let using = e.unary(&using, "withFile callback")?;
+                    let path = e.text_of(&path).map_err(|_| runtime("withFile expects a path string"))?;
+                    let file = std::fs::File::open(&path).map_err(|x| runtime(format!("withFile: {}", x)))?;
+                    let open = Rc::new(std::cell::RefCell::new(Some(file)));
+                    let held = open.clone();
+                    let read = Rc::new(Value::Io(Rc::new(move |_e: &mut Engine| {
+                        use std::io::Read;
+                        let mut slot = held.borrow_mut();
+                        let Some(f) = slot.as_mut() else { return err("file resource is closed") };
+                        let mut text = String::new();
+                        f.read_to_string(&mut text).map_err(|x| runtime(format!("withFile: {}", x)))?;
+                        Ok(IoStep::Done(string(&text)))
+                    })));
+                    let resource = Rc::new(Value::Record(vec![("read".into(), read)]));
+                    let result = e.apply_value(&using, resource).and_then(|x| e.run_io(x)).and_then(|x| e.scoped_data(&x, &mut vec![]));
+                    *open.borrow_mut() = None;
+                    Ok(IoStep::Done(result?))
                 }));
             }
             "readFile" => {
