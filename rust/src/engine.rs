@@ -264,6 +264,16 @@ impl Engine {
             }
             Ok(())
         });
+        // (Then every name the program reads, run or not, must be bound.)
+        let result = result.and_then(|()| {
+            if self.checking.as_ref().is_some_and(|c| c.unknown) {
+                return Ok(());
+            }
+            match unbound_in(&program.statements, &env, self) {
+                Some(message) => err(message),
+                None => Ok(()),
+            }
+        });
         let state = self.checking.take().unwrap_or_default();
         if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("check: {:?} unknown={}", result.as_ref().err().map(|e| e.to_string()), state.unknown); }
         (self.instances, self.attachments, self.fixities, self.modules, self.budget) = saved;
@@ -294,6 +304,7 @@ impl Engine {
             || m.ends_with(" cannot represent a negative integer")
             || m.starts_with("lossy conversion to Int; round explicitly")
             || m.starts_with("unbound variable '")
+            || m.starts_with("unknown constructor '")
             || m.starts_with("operator '") && m.contains("' cannot combine ")
             || m.starts_with("cannot append ")
             || m.starts_with("cannot compare ")
@@ -9373,3 +9384,147 @@ struct Checking {
 }
 // How far a static run goes before it gives up deciding.
 const CHECK_STEPS: u64 = 2_000_000;
+
+// The first name a program reads that nothing binds, or constructor a
+// pattern names that nothing declares, as the checker reports it. A
+// scope's definitions are in scope for all of it; a block that opens a
+// record ([..] = r) may bind any name, so its names are not judged.
+fn unbound_in(statements: &[TopLevel], env: &Env, e: &mut Engine) -> Option<String> {
+    let mut bound: Vec<Rc<str>> = vec![];
+    for s in statements {
+        let found = match s {
+            TopLevel::Def { clauses, .. } => clauses.iter().find_map(|c| unbound_clause(c, &mut bound, env, e)),
+            TopLevel::PatDef { pattern, value, .. } => unknown_constructor(pattern, &bound, env, e).or_else(|| unbound_expr(value, &mut bound, env, e)),
+            TopLevel::Expr(x) => match is_use(x) {
+                Some(opened) => unbound_expr(opened, &mut bound, env, e),
+                None => unbound_expr(x, &mut bound, env, e),
+            },
+            TopLevel::Type(_) => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+fn known_name(n: &str, bound: &[Rc<str>], env: &Env) -> bool {
+    n == "_" || bound.iter().any(|b| &**b == n) || env.get(n).is_some()
+}
+fn unbound_clause(c: &Clause, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
+    for p in &c.params {
+        if let Some(m) = unknown_constructor(p, bound, env, e) {
+            return Some(m);
+        }
+    }
+    let at = bound.len();
+    for p in &c.params {
+        bound.extend(pattern_names(p));
+    }
+    let found = c.guard.as_ref().and_then(|g| unbound_expr(g, bound, env, e)).or_else(|| unbound_expr(&c.body, bound, env, e));
+    bound.truncate(at);
+    found
+}
+fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine) -> Option<String> {
+    match p {
+        Pattern::Constr { tag, args, typed: false, head: false } => {
+            if !known_name(tag, bound, env) {
+                return Some(format!("unknown constructor '{tag}' in a pattern"));
+            }
+            args.iter().find_map(|a| unknown_constructor(a, bound, env, e))
+        }
+        Pattern::Constr { args, .. } => args.iter().find_map(|a| unknown_constructor(a, bound, env, e)),
+        Pattern::List(ps) => ps.iter().find_map(|a| unknown_constructor(a, bound, env, e)),
+        Pattern::Cons { head, tail, .. } => unknown_constructor(head, bound, env, e).or_else(|| unknown_constructor(tail, bound, env, e)),
+        Pattern::As { left, right } => unknown_constructor(left, bound, env, e).or_else(|| unknown_constructor(right, bound, env, e)),
+        Pattern::Schema { value, .. } | Pattern::TypeBind { value, .. } => unknown_constructor(value, bound, env, e),
+        Pattern::Guarded { value, .. } => unknown_constructor(value, bound, env, e),
+        _ => None,
+    }
+}
+// The statements of a block, a record written as items or a list of code:
+// each name one binds is in scope for all of them.
+fn unbound_block(stmts: &[E], bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
+    if stmts.iter().any(|s| is_use(s).is_some()) {
+        return None;
+    }
+    let at = bound.len();
+    for s in stmts {
+        match &**s {
+            // (Some v = Some 3 takes a value apart, binding v.)
+            Expr::StmDef { name, clauses, .. } => {
+                bound.push(name.clone());
+                if upper(name) {
+                    bound.extend(clauses.iter().flat_map(|c| c.params.iter().flat_map(pattern_names)));
+                }
+            }
+            Expr::PatDef { pattern, .. } => bound.extend(pattern_names(pattern)),
+            Expr::TypeDef(def) => {
+                bound.push(def.name.clone());
+                bound.extend(def.variants.iter().map(|v| v.tag.clone()));
+            }
+            _ => {}
+        }
+    }
+    let mut found = None;
+    for s in stmts {
+        found = match &**s {
+            Expr::StmDef { clauses, .. } => clauses.iter().find_map(|c| unbound_clause(c, bound, env, e)),
+            Expr::PatDef { pattern, value, update, .. } => unknown_constructor(pattern, bound, env, e)
+                .or_else(|| unbound_expr(value, bound, env, e))
+                .or_else(|| update.as_ref().and_then(|u| unbound_expr(&u.value, bound, env, e))),
+            Expr::TypeDef(_) => None,
+            _ => unbound_expr(s, bound, env, e),
+        };
+        if found.is_some() {
+            break;
+        }
+    }
+    bound.truncate(at);
+    found
+}
+fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
+    match &**x {
+        Expr::Var(n) => (!known_name(n, bound, env)).then(|| format!("unbound variable '{n}'")),
+        // (A type's names may be its variables: only the value is read.)
+        Expr::App { a, ascribed: true, .. } => unbound_expr(a, bound, env, e),
+        Expr::App { types: true, .. } => None,
+        // (v.x's key is no name.)
+        Expr::App { f, field: true, .. } => unbound_expr(f, bound, env, e),
+        Expr::Lambda { params, body } => {
+            let at = bound.len();
+            bound.extend(params.iter().cloned());
+            let found = unbound_expr(body, bound, env, e);
+            bound.truncate(at);
+            found
+        }
+        Expr::PatternLambda { params, body, guard } => unbound_clause(&Clause { params: params.clone(), body: body.clone(), guard: guard.clone() }, bound, env, e),
+        Expr::Block { stmts, .. } => unbound_block(stmts, bound, env, e),
+        Expr::Record { items: Some(items), .. } => unbound_block(items, bound, env, e),
+        Expr::Record { v, items: None, .. } => {
+            let at = bound.len();
+            let mut found = None;
+            for (k, value) in v {
+                if &**k == "_" {
+                    return None;
+                }
+                found = unbound_expr(value, bound, env, e);
+                if found.is_some() {
+                    break;
+                }
+                bound.push(k.clone());
+            }
+            bound.truncate(at);
+            found
+        }
+        Expr::List { v, types: false } => unbound_block(v, bound, env, e),
+        // (Code joined after code may read the names the code before binds.)
+        Expr::Binop { op, l, r, .. } if &**op == "++" && matches!(&**r, Expr::List { .. }) => unbound_expr(l, bound, env, e),
+        Expr::List { .. } => None,
+        // (A dot's keys are no names the program must bind: r.x reads x where
+        // it is bound and is the key "x" else; r.{...} reads r's fields.)
+        Expr::RecordAccess { rec, .. } | Expr::Pluck { rec, .. } => unbound_expr(rec, bound, env, e),
+        Expr::StmDef { clauses, .. } => clauses.iter().find_map(|c| unbound_clause(c, bound, env, e)),
+        Expr::TypeDef(_) => None,
+        _ => crate::ast::children(x).iter().find_map(|c| unbound_expr(c, bound, env, e)),
+    }
+}
