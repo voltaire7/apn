@@ -116,6 +116,10 @@ pub struct Engine {
     bound_fields_kept: usize,
     // The places of a match's alternatives (see clause_places), by their code.
     match_places: HashMap<Vec<usize>, Vec<usize>>,
+    // Each union of list types given its arguments, made once (Pairs Int).
+    shape_cache: HashMap<String, V>,
+    // The unions of list types unfolding makes, by their members.
+    unions_made: HashMap<Vec<usize>, V>,
     // The cells a List T conversion made, with T: a tail already converted
     // to the type is kept as it is, so a list made by recursion converts once.
     converted: HashMap<usize, (std::rc::Weak<Value>, V)>,
@@ -150,7 +154,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -2296,14 +2300,54 @@ impl Engine {
         if list_tags.iter().any(|x| *x) && def.variants.iter().any(|v| v.result.is_some()) {
             // A family of lists (Vect n a): its index counts the items, each
             // step adding as many as its :: holds before its tail.
-            let step = def.variants.iter().map(|v| v.arity.saturating_sub(1)).max().unwrap_or(1).max(1);
+            // (a :: a :: Pairs k a adds two: the items before its tail,
+            // however the :: nest.)
+            let step = def.variants.iter().map(|v| {
+                let mut count = v.arity.saturating_sub(1);
+                let mut tail = v.fields.last().cloned();
+                while let Some(t) = tail {
+                    match &*parser::bare_type(&t) {
+                        Expr::Binop { op, r, .. } if &**op == "::" => {
+                            count += 1;
+                            tail = Some(r.clone());
+                        }
+                        _ => tail = None,
+                    }
+                }
+                count
+            }).max().unwrap_or(1).max(1);
             let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: vec![], refine: None, counts: Some(step), description: None, read: false })));
             env.root().set(&def.name, t);
             return Ok(None);
         }
         if list_tags.iter().any(|x| *x) && list_tags.iter().all(|x| *x) {
-            // A union of list types: a type of lists.
-            env.root().set(&def.name, type_named("List"));
+            // (X a = [] | a :: X a is the list's own type, List.)
+            let is_var = |e: &E, n: &str| matches!(&*parser::bare_type(e), Expr::Var(m) if &**m == n);
+            let list_union = def.parameters.len() == 1 && def.variants.len() == 2 && def.variants.iter().all(|v| v.result.is_none())
+                && def.variants.iter().any(|v| v.arity == 0)
+                && def.variants.iter().any(|v| v.arity == 2 && is_var(&v.fields[0], &def.parameters[0]) && matches!(&*parser::bare_type(&v.fields[1]), Expr::App { f, a, .. } if is_var(f, &def.name) && is_var(a, &def.parameters[0])));
+            if list_union {
+                env.root().set(&def.name, type_named("List"));
+                return Ok(None);
+            }
+            // A union of list types (Pairs a = [] | a :: a :: Pairs a): a
+            // type of lists whose alternatives unfold as a value is read.
+            let alternatives: Vec<E> = def.variants.iter().map(|v| if v.arity == 0 {
+                list(vec![])
+            } else {
+                binop("::", v.fields[0].clone(), v.fields[1].clone())
+            }).collect();
+            let made = scope(Some(env), false);
+            made.set("$listShape", Rc::new(Value::Native(Native { kind: NativeKind::Named("$listShape".into()), arity: 3 }, vec![])));
+            let params: Vec<E> = def.parameters.iter().map(|p| var(p)).collect();
+            let body = app(app(app(var("$listShape"), rc(Expr::Str(def.name.clone()))), list(params)), list(alternatives));
+            let bound = if def.parameters.is_empty() {
+                thunk(&body, &made)
+            } else {
+                let clause = Clause { params: def.parameters.iter().map(|p| Pattern::Var(p.clone())).collect(), body, guard: None };
+                Rc::new(Value::Clauses(Rc::new(ClauseFn { name: def.name.clone(), clauses: vec![clause], arity: def.parameters.len(), env: made, fallback: None, shape: Default::default() }), vec![]))
+            };
+            env.root().set(&def.name, bound);
             return Ok(None);
         }
         if def.variants.is_empty() || fresh {
@@ -4557,6 +4601,193 @@ impl Engine {
     pub fn instances_of(&self, method: &str) -> Vec<V> {
         self.instances.get(method).cloned().unwrap_or_default()
     }
+    // A type of lists: a list of types ([], [Int], [Int..]), List a, or a
+    // union of them.
+    fn list_shaped(&mut self, t: &V) -> Result<bool> {
+        let t = self.force(t)?;
+        Ok(match &*t {
+            Value::Nil => true,
+            Value::Cons(h, _) => {
+                let h = h.clone();
+                self.is_type_value(&h)?
+            }
+            Value::Type(u) if u.family.is_none() && &*u.name == "List" && u.arguments.len() == 1 => true,
+            Value::Type(u) if !u.choices.is_empty() && u.refine.is_none() => {
+                for c in u.choices.clone() {
+                    if !self.list_shaped(&c)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            _ => false,
+        })
+    }
+    // Whether a value is one of a type of lists, unfolding the type as the
+    // value is read: met again on the same cell (a list that is its own
+    // tail, an endless range), it belongs, as its unfoldings never end.
+    fn shape_member(&mut self, t: &V, v: &V, met: &mut HashSet<(usize, String)>) -> Result<bool> {
+        let t = self.force(t)?;
+        let x = self.force(v)?;
+        let at = match &*x {
+            Value::Range(_, step, _) => format!("range {}", show::render(self, &num(step.clone()), false)?),
+            _ => format!("{}", Rc::as_ptr(&x) as *const u8 as usize),
+        };
+        let key = (Rc::as_ptr(&t) as *const u8 as usize, at);
+        match &*t {
+            Value::Type(u) if !u.choices.is_empty() && u.refine.is_none() => {
+                if met.contains(&key) {
+                    return Ok(true);
+                }
+                met.insert(key.clone());
+                for c in u.choices.clone() {
+                    if self.shape_member(&c, &x, met)? {
+                        return Ok(true);
+                    }
+                }
+                met.remove(&key);
+                Ok(false)
+            }
+            Value::Type(u) if u.family.is_none() && &*u.name == "List" && u.arguments.len() == 1 => {
+                if met.contains(&key) {
+                    return Ok(true);
+                }
+                if !self.is_list(&x)? {
+                    return Ok(false);
+                }
+                met.insert(key.clone());
+                let fits = match self.cell(&x)? {
+                    None => true,
+                    Some((h, rest)) => self.item_of(&u.arguments[0], &h)? && self.shape_member(&t, &rest, met)?,
+                };
+                if !fits {
+                    met.remove(&key);
+                }
+                Ok(fits)
+            }
+            Value::Nil => Ok(self.is_list(&x)? && self.cell(&x)?.is_none()),
+            Value::Cons(h, tail) => {
+                let (h, tail) = (h.clone(), tail.clone());
+                if !self.is_list(&x)? {
+                    return Ok(false);
+                }
+                match self.cell(&x)? {
+                    Some((y, rest)) => Ok(self.item_of(&h, &y)? && self.shape_member(&tail, &rest, met)?),
+                    None => Ok(false),
+                }
+            }
+            _ => self.item_of(&t, &x),
+        }
+    }
+    // Whether a value is wholly one of a type (as isType reads it).
+    fn item_of(&mut self, t: &V, v: &V) -> Result<bool> {
+        if self.list_shaped(t)? {
+            if let Value::Type(_) = &*self.force(t)? {
+                return self.shape_member(t, v, &mut HashSet::new());
+            }
+        }
+        let made = match self.member(t, v) {
+            Ok(Some(x)) => x,
+            Ok(None) => return Ok(false),
+            Err(e) if e.kind == Kind::Runtime => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        match self.settle(t, &made, 0, &mut HashSet::new()) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind == Kind::Runtime => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+    // A type of lists one step unfolded: None for [], else a head type and
+    // the rest's type.
+    fn unfold(&mut self, t: &V) -> Result<Vec<Option<(V, V)>>> {
+        let t = self.force(t)?;
+        Ok(match &*t {
+            Value::Type(u) if !u.choices.is_empty() && u.refine.is_none() => {
+                let mut out = vec![];
+                for c in u.choices.clone() {
+                    out.extend(self.unfold(&c)?);
+                }
+                out
+            }
+            Value::Type(u) if u.family.is_none() && &*u.name == "List" && u.arguments.len() == 1 => vec![None, Some((u.arguments[0].clone(), t.clone()))],
+            Value::Nil => vec![None],
+            Value::Cons(h, tail) => vec![Some((h.clone(), tail.clone()))],
+            _ => vec![],
+        })
+    }
+    // The union of types of lists unfolding meets, one value for the same members.
+    fn union_made(&mut self, members: Vec<V>) -> V {
+        if members.len() == 1 {
+            return members[0].clone();
+        }
+        let key: Vec<usize> = members.iter().map(|m| Rc::as_ptr(m) as *const u8 as usize).collect();
+        if let Some(u) = self.unions_made.get(&key) {
+            return u.clone();
+        }
+        let u = Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: members, refine: None, counts: None, description: None, read: false })));
+        self.unions_made.insert(key, u.clone());
+        u
+    }
+    // Types of lists compare as they unfold: [] within an alternative [],
+    // and a :: as within those whose head holds its head, its rest within
+    // the union of their rests. A pair met again holds (List Int <= Seq
+    // Int); one that fails is withdrawn.
+    fn shape_within(&mut self, a: &V, b: &V, met: &mut HashSet<(usize, usize)>) -> Result<bool> {
+        let (a, b) = (self.force(a)?, self.force(b)?);
+        let key = (Rc::as_ptr(&a) as *const u8 as usize, Rc::as_ptr(&b) as *const u8 as usize);
+        if met.contains(&key) {
+            return Ok(true);
+        }
+        met.insert(key);
+        let others = self.unfold(&b)?;
+        let mut holds = true;
+        for cell in self.unfold(&a)? {
+            let Some((head, tail)) = cell else {
+                if !others.iter().any(|o| o.is_none()) {
+                    holds = false;
+                    break;
+                }
+                continue;
+            };
+            let h = self.force(&head)?;
+            let heads = match &*h {
+                Value::Type(u) if !u.choices.is_empty() && u.refine.is_none() && !self.list_shaped(&h)? => u.choices.clone(),
+                _ => vec![h.clone()],
+            };
+            for h in heads {
+                let mut fits = vec![];
+                for (oh, ot) in others.iter().flatten() {
+                    if self.type_within(&h, oh, met)? {
+                        fits.push(self.force(ot)?);
+                    }
+                }
+                if fits.is_empty() {
+                    holds = false;
+                    break;
+                }
+                let rest = self.union_made(fits);
+                if !self.shape_within(&tail, &rest, met)? {
+                    holds = false;
+                    break;
+                }
+            }
+            if !holds {
+                break;
+            }
+        }
+        if !holds {
+            met.remove(&key);
+        }
+        Ok(holds)
+    }
+    // An item type within another, either a type of lists unfolded.
+    fn type_within(&mut self, a: &V, b: &V, met: &mut HashSet<(usize, usize)>) -> Result<bool> {
+        if self.list_shaped(a)? && self.list_shaped(b)? {
+            return self.shape_within(a, b, met);
+        }
+        self.within(a, b)
+    }
     // A type value taken apart by a pattern headed by a free name: the
     // name binds the type's head, the patterns after it its arguments.
     fn type_apart(&mut self, tag: &Rc<str>, args: &[Pattern], v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
@@ -5215,6 +5446,9 @@ impl Engine {
         // (A type variable takes any value.)
         if lower(&ty.name) && ty.family.is_none() && ty.arguments.is_empty() {
             return Ok(Some(v.clone()));
+        }
+        if !ty.choices.is_empty() && ty.refine.is_none() && self.list_shaped(&t)? {
+            return Ok(self.shape_member(&t, v, &mut HashSet::new())?.then(|| v.clone()));
         }
         if !ty.choices.is_empty() {
             // (A choice that cannot take the value, failing on it, is passed;
@@ -6180,6 +6414,12 @@ impl Engine {
                     None => false,
                 }
             }
+            // (A union is the set of its members' values, in any order; types
+            // of lists are equal when each is within the other.)
+            (Value::Type(x), Value::Type(y)) if (!x.choices.is_empty() && x.refine.is_none() || !y.choices.is_empty() && y.refine.is_none()) && !Rc::ptr_eq(&a, &b) => {
+                let (a, b) = (a.clone(), b.clone());
+                self.within(&a, &b)? && self.within(&b, &a)?
+            }
             (Value::Type(x), Value::Type(y)) => {
                 if x.name != y.name || x.arguments.len() != y.arguments.len() {
                     return Ok(false);
@@ -6520,7 +6760,13 @@ impl Engine {
     // Whether every value of type a is one of b.
     fn within(&mut self, a: &V, b: &V) -> Result<bool> {
         let (a, b) = (self.force(a)?, self.force(b)?);
-        if self.equal(&a, &b)? {
+        let shaped = |x: &Value| matches!(x, Value::Type(u) if !u.choices.is_empty() && u.refine.is_none());
+        if (shaped(&a) || shaped(&b)) && self.list_shaped(&a)? && self.list_shaped(&b)? {
+            return self.shape_within(&a, &b, &mut HashSet::new());
+        }
+        // (A union's equality is read through within, below.)
+        let union = |x: &Value| matches!(x, Value::Type(u) if !u.choices.is_empty() && u.refine.is_none());
+        if Rc::ptr_eq(&a, &b) || !union(&a) && !union(&b) && self.equal(&a, &b)? {
             return Ok(true);
         }
         let (Value::Type(x), Value::Type(y)) = (&*a, &*b) else {
@@ -7465,6 +7711,24 @@ impl Engine {
                     let test = Rc::new(Value::Native(Native { kind: NativeKind::Named("$intersection".into()), arity: 2 }, vec![list_of(forced[1..].to_vec())]));
                     Rc::new(Value::Type(Rc::new(TypeV { name: names.join(" & ").into(), arguments: vec![], family: None, choices: vec![forced[0].clone()], refine: Some(test), counts: None, description: None, read: false })))
                 }
+            }
+            // A union of list types given its arguments: one type for each,
+            // its alternatives read when they are unfolded.
+            "$listShape" => {
+                let name = self.text_of(&args[0])?;
+                let arguments = self.elements(&args[1])?;
+                let mut key = name.clone();
+                for a in &arguments {
+                    key.push(' ');
+                    key.push_str(&show::render(self, a, false)?);
+                }
+                if let Some(t) = self.shape_cache.get(&key) {
+                    return Ok(Step::Val(t.clone()));
+                }
+                let choices = self.elements(&args[2])?;
+                let t = Rc::new(Value::Type(Rc::new(TypeV { name: name.as_str().into(), arguments, family: None, choices, refine: None, counts: None, description: None, read: false })));
+                self.shape_cache.insert(key, t.clone());
+                t
             }
             "$intersection" => {
                 let mut all = true;
