@@ -2243,14 +2243,56 @@ impl Engine {
     // A copy of a collection with one key set: a list's item (or several,
     // given a list of indices), an association list's or a record's field, a
     // HashMap's key.
+    // A slot's new value, as its old one requires: a type's member where
+    // it holds a type, else a value of the old one's type (a number
+    // converted losslessly to its numeric type, text, a Bool, a function).
+    fn assign_slot(&mut self, slot: &V, value: V) -> Result<V> {
+        let slot = self.force(slot)?;
+        if self.is_type_value(&slot)? {
+            return if self.is_type_value(&value)? { Ok(value) } else { self.fill(&slot, &value) };
+        }
+        let mismatch = |e: &mut Engine, v: &V| -> Result<V> {
+            let (a, b) = (e.type_of(v)?, e.type_of(&slot)?);
+            let (a, b) = (show::render(e, &a, false)?, show::render(e, &b, false)?);
+            err(format!("cannot use {} where {} is required", a, b))
+        };
+        let data = self.force(&value)?;
+        match &*slot {
+            Value::Bool(_) if !matches!(&*data, Value::Bool(_)) => mismatch(self, &data),
+            Value::Str(..) => match &*data {
+                Value::Str(..) => Ok(data.clone()),
+                _ if self.is_list(&data)? => Ok(string(&self.text_of(&data)?)),
+                _ => mismatch(self, &data),
+            },
+            Value::Num(n, t) => match &*data {
+                Value::Num(..) | Value::Char(_) => {
+                    let name = numbers::numeric_type(n, t.as_deref()).to_string();
+                    self.cast(&name, &data)
+                }
+                _ => mismatch(self, &data),
+            },
+            Value::Char(_) => match &*data {
+                Value::Num(..) | Value::Char(_) => self.cast("Char", &data),
+                _ => mismatch(self, &data),
+            },
+            Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) if !Engine::callable(&data) => mismatch(self, &data),
+            Value::Variant { family: Some(f), .. } => {
+                let t = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None })));
+                self.ascribe(&t, data)
+            }
+            _ => Ok(value),
+        }
+    }
+
     pub fn with(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
         let c = self.force(collection)?;
         let k = self.force(key)?;
         if let Value::Map(pairs) = &*c {
             let mut out = pairs.clone();
-            for p in out.iter_mut() {
-                if self.equal(&p.0, &k)? {
-                    p.1 = value;
+            for i in 0..out.len() {
+                if self.equal(&out[i].0, &k)? {
+                    let slot = out[i].1.clone();
+                    out[i].1 = self.assign_slot(&slot, value)?;
                     return Ok(Rc::new(Value::Map(out)));
                 }
             }
@@ -2260,8 +2302,11 @@ impl Engine {
         if let Value::Record(fields) = &*c {
             let name = self.text_of(&k).map_err(|_| runtime("a record's field is set by its name"))?;
             let mut out = fields.clone();
-            match out.iter_mut().find(|(f, _)| **f == *name) {
-                Some(f) => f.1 = value,
+            match out.iter().position(|(f, _)| **f == *name) {
+                Some(i) => {
+                    let slot = out[i].1.clone();
+                    out[i].1 = self.assign_slot(&slot, value)?;
+                }
                 None => out.push((name.as_str().into(), value)),
             }
             return Ok(Rc::new(Value::Record(out)));
@@ -2280,7 +2325,8 @@ impl Engine {
                 let n = items.len() as i64;
                 let at = i.to_i64().map(|i| if i < 0 { i + n } else { i }).filter(|i| *i >= 0 && *i < n);
                 let Some(at) = at else { return err(format!("index {} out of range", i)) };
-                items[at as usize] = value;
+                let slot = items[at as usize].clone();
+                items[at as usize] = self.assign_slot(&slot, value)?;
             }
             Value::Str(..) => {
                 let name = self.text_of(&k)?;
