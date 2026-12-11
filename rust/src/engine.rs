@@ -89,6 +89,10 @@ pub struct Engine {
     attachments: FastMap<FnKey, Vec<(V, usize, Rc<str>)>>,
     // Conversions under way (a to instance ascribing again stops).
     converting: usize,
+    // The prelude's definition of each native it models (see MODELED), by
+    // the native's name: what typeOf describes the native as.
+    modeled: HashMap<Rc<str>, V>,
+    describing: HashSet<Rc<str>>,
     // The standard natives a module sees beside the prelude.
     standard: Env,
     // What readStdin gives, where the host's stdin is not read (the corpus).
@@ -115,13 +119,25 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, stdout: String::new(), program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
-        let statements: Vec<TopLevel> = prelude.statements.into_iter().filter(|s| !matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name))).collect();
+        let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
         let mut env = engine.program.clone();
         engine.run_in(&statements, &prelude.fixities, &mut env)?;
         engine.program = env;
+        for (name, native) in MODELED {
+            let clauses: Vec<Clause> = definitions.iter().filter_map(|s| match s {
+                TopLevel::Def { name: n, clauses } if &**n == *name => Some(clauses.clone()),
+                _ => None,
+            }).flatten().collect();
+            let Some(first) = clauses.first() else { continue };
+            let here = scope(Some(&engine.program), false);
+            let arity = first.params.len();
+            let definition = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: (*name).into(), clauses, arity, env: here.clone(), fallback: None, shape: Default::default() }), vec![]));
+            here.set(name, definition.clone());
+            engine.modeled.insert((*native).into(), definition);
+        }
         for (name, native) in MODELED {
             if name != native {
                 let field = native.strip_prefix("intrinsics.").unwrap();
@@ -1525,7 +1541,7 @@ impl Engine {
             // A family of lists (Vect n a): its index counts the items, each
             // step adding as many as its :: holds before its tail.
             let step = def.variants.iter().map(|v| v.arity.saturating_sub(1)).max().unwrap_or(1).max(1);
-            let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: vec![], refine: None, counts: Some(step) })));
+            let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: vec![], refine: None, counts: Some(step), description: None })));
             env.root().set(&def.name, t);
             return Ok(None);
         }
@@ -1536,7 +1552,7 @@ impl Engine {
         }
         if def.variants.is_empty() || fresh {
             let family = Rc::new(Family { name: def.name.clone(), def: def.clone(), env: scope(Some(env), false) });
-            let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: Some(family.clone()), choices: vec![], refine: None, counts: None })));
+            let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: Some(family.clone()), choices: vec![], refine: None, counts: None, description: None })));
             env.root().set(&def.name, t.clone());
             family.env.set(&def.name, t);
             for v in &def.variants {
@@ -1570,7 +1586,7 @@ impl Engine {
         let t = if list_parts == def.variants.len() {
             type_named("List")
         } else {
-            Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: members, refine: None, counts: None })))
+            Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: members, refine: None, counts: None, description: None })))
         };
         env.root().set(&def.name, t);
         Ok(None)
@@ -2117,7 +2133,7 @@ impl Engine {
                         for a in &args {
                             forced.push(self.force(a)?);
                         }
-                        Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: tag.clone(), arguments: forced, family: family.clone(), choices: vec![], refine: None, counts: None })))))
+                        Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: tag.clone(), arguments: forced, family: family.clone(), choices: vec![], refine: None, counts: None, description: None })))))
                     }
                     NativeKind::Constructor { tag, family, logic } => match logic {
                         Some(l) => {
@@ -2194,7 +2210,7 @@ impl Engine {
             Value::Type(t) => {
                 let mut arguments = t.arguments.clone();
                 arguments.push(arg);
-                Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: t.name.clone(), arguments, family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts })))))
+                Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: t.name.clone(), arguments, family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts, description: None })))))
             }
             Value::Mutable(cell) => {
                 let inner = cell.borrow().clone();
@@ -2384,7 +2400,7 @@ impl Engine {
             },
             Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) if !Engine::callable(&data) => mismatch(self, &data),
             Value::Variant { family: Some(f), .. } => {
-                let t = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None })));
+                let t = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None })));
                 self.ascribe(&t, data)
             }
             _ => Ok(value),
@@ -2947,7 +2963,7 @@ impl Engine {
             let t = if family.def.parameters.is_empty() { self.eval(e, &family.env)? } else { self.type_of(x)? };
             arguments.push(self.force(&t)?);
         }
-        let target = Rc::new(Value::Type(Rc::new(TypeV { name: tag.clone(), arguments, family: Some(family.clone()), choices: vec![], refine: None, counts: None })));
+        let target = Rc::new(Value::Type(Rc::new(TypeV { name: tag.clone(), arguments, family: Some(family.clone()), choices: vec![], refine: None, counts: None, description: None })));
         let to = self.lookup("to", &self.prelude.clone())?;
         self.converting += 1;
         let r = self.apply_value(&to, target).and_then(|g| self.apply_value(&g, v.clone())).and_then(|x| self.force(&x));
@@ -2974,7 +2990,7 @@ impl Engine {
         let ty = match &*bound {
             Value::Type(ty) => ty.clone(),
             Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), .. }, .. }, applied) if applied.is_empty() && f.name == *name => {
-                Rc::new(TypeV { name: name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None })
+                Rc::new(TypeV { name: name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None })
             }
             _ => return Ok(None),
         };
@@ -3422,7 +3438,7 @@ impl Engine {
                         });
                     }
                 }
-                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments, family: Some(f.clone()), choices: vec![], refine: None, counts: None }))));
+                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments, family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None }))));
             }
             Value::Variant { tag, .. } => return Ok(type_named(tag)),
             Value::Type(_) => "Type",
@@ -3435,7 +3451,33 @@ impl Engine {
                     let parts: Vec<V> = pairs.iter().map(|(k, x)| if n == 0 { k.clone() } else { x.clone() }).collect();
                     arguments.push(if parts.is_empty() { type_named(name) } else { self.union_of_types(&parts)? });
                 }
-                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "HashMap".into(), arguments, family: None, choices: vec![], refine: None, counts: None }))));
+                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "HashMap".into(), arguments, family: None, choices: vec![], refine: None, counts: None, description: None }))));
+            }
+            Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) => {
+                // A native the prelude models has its definition's type (its
+                // own recursive calls, described meanwhile, the native's), given
+                // the arguments the native was: take 2.
+                if let Value::Native(Native { kind: NativeKind::Named(n), .. }, applied) = &*v {
+                    if let Some(definition) = self.modeled.get(n).cloned().filter(|_| !self.describing.contains(n)) {
+                        self.describing.insert(n.clone());
+                        let mut f = definition;
+                        let mut r = Ok(());
+                        for a in applied.clone() {
+                            match self.apply_value(&f, a) {
+                                Ok(g) => f = g,
+                                Err(e) => {
+                                    r = Err(e);
+                                    break;
+                                }
+                            }
+                        }
+                        let t = r.and_then(|_| self.type_of(&f));
+                        self.describing.remove(n);
+                        return t;
+                    }
+                }
+                let description = crate::describe::describe(self, &v, false);
+                return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "Function".into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: Some(description.into()) }))));
             }
             _ => "Function",
         }))
@@ -3502,7 +3544,7 @@ impl Engine {
             None => return Ok(None),
         };
         let from = self.function_type(&from)?.unwrap_or(from);
-        Ok(Some(Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, to], family: None, choices: vec![], refine: None, counts: None })))))
+        Ok(Some(Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, to], family: None, choices: vec![], refine: None, counts: None, description: None })))))
     }
     // A value given to a type where a function's argument or result is: a
     // function type's contract, a type variable's any value, another type's
@@ -3758,6 +3800,15 @@ impl Engine {
                     }
                 }
                 true
+            }
+            // (A described type equals a bare one of its kind, typeOf (x -> x)
+            // == Function, and another by its text, variables renamed.)
+            (Value::Type(x), Value::Type(y)) if x.description.is_some() || y.description.is_some() => {
+                let bare = |t: &TypeV| t.arguments.is_empty() && t.description.is_none() && t.choices.is_empty();
+                match (&x.description, &y.description) {
+                    (Some(p), Some(q)) => canonical_type_text(p) == canonical_type_text(q),
+                    _ => (bare(x) || bare(y)) && x.name == y.name,
+                }
             }
             (Value::Type(x), Value::Type(y)) => {
                 if x.name != y.name || x.arguments.len() != y.arguments.len() {
@@ -4783,7 +4834,7 @@ impl Engine {
                         for c in &choices {
                             names.push(show::render(self, c, false)?);
                         }
-                        Rc::new(Value::Type(Rc::new(TypeV { name: names.join(" | ").into(), arguments: vec![], family: None, choices, refine: None, counts: None })))
+                        Rc::new(Value::Type(Rc::new(TypeV { name: names.join(" | ").into(), arguments: vec![], family: None, choices, refine: None, counts: None, description: None })))
                     }
                 }
             }
@@ -4805,7 +4856,7 @@ impl Engine {
             }
             "intrinsics.refine" => {
                 let base = self.force(&args[0])?;
-                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: vec![base], refine: Some(args[1].clone()), counts: None })))
+                Rc::new(Value::Type(Rc::new(TypeV { name: "".into(), arguments: vec![], family: None, choices: vec![base], refine: Some(args[1].clone()), counts: None, description: None })))
             }
             "intrinsics.match" => {
                 let value = args[0].clone();
@@ -5341,7 +5392,7 @@ fn template_list(templates: V, values: V) -> V {
 
 // A clause's patterns and guard, names renamed in order (f (x : Int) and
 // f (y : Int) are one clause; _ is a name nothing else uses).
-fn clause_key(own: &Rc<str>, c: &Clause) -> String {
+pub fn clause_key(own: &Rc<str>, c: &Clause) -> String {
     // (The definition's own name is itself, no parameter: x x = 1 tests x.)
     let mut names: Vec<Rc<str>> = vec![own.clone()];
     let mut unused = 0;
@@ -5414,4 +5465,36 @@ fn type_variables(t: &E, inner: bool, out: &mut Vec<Rc<str>>) {
         Expr::Block { stmts, .. } if stmts.len() == 1 => type_variables(&stmts[0], inner, out),
         _ => {}
     }
+}
+
+// A type's text with its variables named in order of appearance, so types
+// differing only in variable names read alike.
+fn canonical_type_text(text: &str) -> String {
+    let mut names: Vec<String> = vec![];
+    let mut out = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_alphabetic() && (i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_')) {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if c.is_lowercase() {
+                let n = names.iter().position(|w| *w == word).unwrap_or_else(|| {
+                    names.push(word.clone());
+                    names.len() - 1
+                });
+                out.push_str(&format!("t{n}"));
+            } else {
+                out.push_str(&word);
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }

@@ -202,6 +202,8 @@ pub struct TypeV {
     pub refine: Option<V>,
     // A family of lists (Vect n a): how many items each step of its index adds.
     pub counts: Option<usize>,
+    // A function's type as typeOf describes it (a -> b -> a).
+    pub description: Option<Rc<str>>,
 }
 
 // How a value was written: its expression, the scope it was written in, and
@@ -281,7 +283,7 @@ pub fn deferred(f: impl FnOnce(&mut crate::engine::Engine) -> Result<V> + 'stati
     Rc::new(Value::Thunk(RefCell::new(Thunk::Deferred(Box::new(f))), None))
 }
 pub fn type_named(name: &str) -> V {
-    Rc::new(Value::Type(Rc::new(TypeV { name: name.into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None })))
+    Rc::new(Value::Type(Rc::new(TypeV { name: name.into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None })))
 }
 pub fn list_of(items: Vec<V>) -> V {
     let mut l = nil();

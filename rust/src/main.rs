@@ -7,6 +7,7 @@
 mod ast;
 mod bigint;
 mod corpus;
+mod describe;
 mod dump;
 mod engine;
 mod error;
