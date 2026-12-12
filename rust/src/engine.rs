@@ -109,6 +109,8 @@ pub struct Engine {
     // The prelude's definition of each native it models (see MODELED), by
     // the native's name: what typeOf describes the native as.
     modeled: HashMap<Rc<str>, V>,
+    // Whether the call running is one written where a type goes (see union).
+    type_operands: bool,
     // What each function's clauses extend (see extends), by the function.
     extensions: HashMap<usize, (std::rc::Weak<Value>, V)>,
     // The pairs of functions being compared (a function naming itself).
@@ -176,7 +178,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
         let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
@@ -3240,6 +3242,16 @@ impl Engine {
                             self.apply(&t, handlers)?
                         }
                     }
+                }
+                // (| and & written where a type goes join types: [Int] |
+                // [Int,Int] there is a union, elsewhere the greater list.)
+                Expr::App { f, a, types: true, .. } => {
+                    let head = self.eval(f, &env)?;
+                    let arg = self.argument(a, &env)?;
+                    let was = std::mem::replace(&mut self.type_operands, true);
+                    let r = self.apply(&head, arg);
+                    self.type_operands = was;
+                    r?
                 }
                 Expr::App { f, a, ascribed, .. } => {
                     let head = self.eval(f, &env)?;
@@ -9351,12 +9363,13 @@ impl Engine {
                 num(numbers::arithmetic("+", &n, &Numeric::Int(BigInt::from_i64(1)))?)
             }
             "intrinsics.union" => {
+                let types = std::mem::replace(&mut self.type_operands, false);
                 let members = self.elements(&a)?;
                 let mut forced = vec![];
                 for m in &members {
                     forced.push(self.force(m)?);
                 }
-                if self.of_values(&forced)? {
+                if !types && self.of_values(&forced)? {
                     let mut acc = forced[0].clone();
                     for b in &forced[1..] {
                         acc = self.joined(&acc, b)?;
@@ -9385,12 +9398,13 @@ impl Engine {
                 }
             }
             "intrinsics.intersection" => {
+                let types = std::mem::replace(&mut self.type_operands, false);
                 let members = self.elements(&a)?;
                 let mut forced = vec![];
                 for m in &members {
                     forced.push(self.force(m)?);
                 }
-                if self.of_values(&forced)? {
+                if !types && self.of_values(&forced)? {
                     let mut acc = forced[0].clone();
                     for b in &forced[1..] {
                         acc = self.common(&acc, b)?;
