@@ -10,6 +10,7 @@ mod cli;
 mod corpus;
 mod describe;
 mod dump;
+mod editor;
 mod engine;
 mod error;
 mod highlight;

@@ -4819,6 +4819,11 @@ impl Engine {
 
     // One step of the run's budget, if it has one.
     fn tick(&mut self) -> Result<()> {
+        // (Ctrl+C in a REPL's evaluation stops it there.)
+        if INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
+            INTERRUPTED.store(false, std::sync::atomic::Ordering::Relaxed);
+            return err("interrupted");
+        }
         if let Some(b) = &mut self.budget {
             if *b == 0 || self.stdout.len() > 1 << 22 {
                 if self.checking.is_some() {
@@ -5707,6 +5712,17 @@ impl Engine {
                 Err(runtime(format!("no {method} instance for {target}")).hint(if method == "throw" { "define one, such as `throw _ = None`" } else { "define one, such as `return = Some`" }))
             }
         }
+    }
+    // The names the program's scope binds, the prelude's among them (for
+    // completion).
+    pub fn bound_names(&self) -> Vec<String> {
+        let mut out = vec![];
+        let mut s = Some(self.program.clone());
+        while let Some(sc) = s {
+            out.extend(sc.order().iter().map(|n| n.to_string()));
+            s = sc.parent.clone();
+        }
+        out
     }
     // Whether a value is a module an import gave.
     pub fn is_module(&self, v: &V) -> bool {
@@ -11009,6 +11025,10 @@ fn fails_directly(body: &E) -> bool {
         _ => false,
     }
 }
+// Set where an evaluation is to stop (the REPL's Ctrl+C): the next step
+// fails with "interrupted".
+pub static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 // What a static run keeps (see check).
 #[derive(Default)]
 struct Checking {

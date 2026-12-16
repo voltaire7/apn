@@ -1,7 +1,7 @@
 // The REPL (docs/repl.md, src/repl.ts): each input a statement, run as a
 // file's are, its value echoed unless it binds, prints, is a module or is an
-// action's empty result. This is the line loop piped input gets; a terminal
-// gets it too until the line editor is ported.
+// action's empty result. Piped input gets this line loop; a terminal, the
+// line editor (editor.rs).
 
 use crate::ast::{is_use, Expr, TopLevel};
 use crate::engine::Engine;
@@ -45,7 +45,7 @@ fn silent(source: &str) -> bool {
 }
 
 // A chunk run: its value's text, or None where it echoes nothing.
-fn run_chunk(engine: &mut Engine, source: &str) -> Result<Option<String>, Error> {
+pub fn run_chunk(engine: &mut Engine, source: &str) -> Result<Option<String>, Error> {
     let quiet = silent(source);
     let v = engine.run(source)?;
     if quiet || engine.is_module(&v) {
@@ -61,7 +61,11 @@ fn run_chunk(engine: &mut Engine, source: &str) -> Result<Option<String>, Error>
 pub fn main() -> i32 {
     println!("APN interpreter v{}", crate::cli::VERSION);
     println!("Applicative Polish Notation — lazy, statically checked with inference and Dynamic boundaries.");
-    println!("Commands: :help :quit\n");
+    if std::io::stdin().is_terminal() {
+        println!(":help :quit  |  Up/Down history  |  Tab complete/indent  |  Ctrl+C/D quit");
+    } else {
+        println!("Commands: :help :quit\n");
+    }
     let mut engine = match Engine::new(true) {
         Ok(e) => e,
         Err(e) => {
@@ -79,6 +83,11 @@ pub fn main() -> i32 {
 // :quit.
 pub fn session(engine: &mut Engine) {
     let file = std::mem::replace(&mut engine.file, false);
+    if std::io::stdin().is_terminal() {
+        crate::editor::session(engine);
+        engine.file = file;
+        return;
+    }
     let color = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let prompt = ">>> ";
     let mut out = std::io::stdout();
