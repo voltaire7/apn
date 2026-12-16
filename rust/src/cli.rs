@@ -132,10 +132,7 @@ pub fn main(input: &[String]) -> i32 {
             crate::page::build_site(std::path::Path::new(&a[1]), std::path::Path::new(output)).map(|()| format!("Built {}/index.html and editor.html", output.trim_end_matches('/')))
         }),
         Some("--lint") => crate::lint::main(&args[1..]),
-        Some(mode @ "--lsp") => {
-            eprintln!("error: {mode} is not in the Rust interpreter yet");
-            2
-        }
+        Some("--lsp") => crate::lsp::main(),
         _ if args.is_empty() => crate::repl::main(),
         _ => run_file(&args[0], &args[1..]),
     }

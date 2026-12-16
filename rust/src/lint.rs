@@ -14,6 +14,16 @@ pub struct Diagnostic {
     pub message: String,
 }
 
+impl Diagnostic {
+    // As the language server's protocol writes one.
+    pub fn json(&self) -> String {
+        format!("{{\"range\":{},\"severity\":{},\"source\":\"apn\",\"code\":{},\"message\":{}}}", range(self.start, self.end), self.severity, quote(&self.code), quote(&self.message))
+    }
+}
+pub fn range(start: (usize, usize), end: (usize, usize)) -> String {
+    format!("{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}}", start.0, start.1, end.0, end.1)
+}
+
 // A character index as a line and a UTF-16 column.
 pub fn position(src: &[char], index: usize) -> (usize, usize) {
     let index = index.min(src.len());
@@ -108,9 +118,7 @@ pub fn main(args: &[String]) -> i32 {
                 println!("{file}:{}:{}: {}[{}]: {}", d.start.0 + 1, d.start.1 + 1, if d.severity == 1 { "error" } else { "warning" }, d.code, d.message);
             }
         }
-        let shown: Vec<String> = diagnostics.iter().map(|d| format!(
-            "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"severity\":{},\"source\":\"apn\",\"code\":{},\"message\":{}}}",
-            d.start.0, d.start.1, d.end.0, d.end.1, d.severity, quote(&d.code), quote(&d.message))).collect();
+        let shown: Vec<String> = diagnostics.iter().map(Diagnostic::json).collect();
         results.push(format!("{{\"file\":{},\"diagnostics\":[{}]}}", quote(file), shown.join(",")));
     }
     if json {

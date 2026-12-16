@@ -17,7 +17,7 @@ const STACK_LIMIT: usize = 20_000;
 
 // The natives: name and arity. Those the prelude also defines (MODELED in
 // src/natives.ts) run as themselves; their definitions are what they mean.
-const NATIVES: &[(&str, usize)] = &[
+pub const NATIVES: &[(&str, usize)] = &[
     ("exit", 1), ("repl", 0),
     ("intrinsics.match", 2), ("$intersection", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
     ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
@@ -43,7 +43,7 @@ const MODELED: &[(&str, &str)] = &[
     ("$", "intrinsics.apply"), ("\\", "intrinsics.compose"), ("&&", "intrinsics.and"), ("||", "intrinsics.or"),
 ];
 // The natives a module sees beside the prelude (src/natives.ts STANDARD_NATIVES).
-const STANDARD_NATIVES: &[(&str, usize)] = &[
+pub const STANDARD_NATIVES: &[(&str, usize)] = &[
     ("readFile", 1), ("bracket", 3), ("withFile", 2), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
     ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0), ("toJson", 1), ("prettyJson", 1), ("fromJson", 1),
     ("sendRequest", 5), ("p5Object", 2), ("p5SketchType", 0), ("withLibrary", 3), ("allocate", 2), ("peek", 2), ("poke", 3), ("offset", 2), ("nullPointer", 1),

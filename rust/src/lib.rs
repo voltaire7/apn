@@ -28,6 +28,8 @@ pub mod json;
 pub mod lexer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lint;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lsp;
 pub mod numbers;
 pub mod p5;
 #[cfg(not(target_arch = "wasm32"))]

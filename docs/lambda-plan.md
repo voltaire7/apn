@@ -596,8 +596,10 @@ green (AGENTS.md, Run / verify):
    where the program parses to the same tree without them, but where the
    house style keeps them (a lambda argument, an ascription, a section, a
    definition's parameters, a type). `--types` reports the static check's
-   first error, where TypeScript's strict session lists each. Not yet:
-   `--lsp`, `--sk`; tests that drive the
+   first error, where TypeScript's strict session lists each. `--lsp`
+   (`lsp.rs`) answers a session as the TypeScript server does (diagnostics,
+   colors, outline, completion with its import edits, hover). Not yet:
+   `--sk`; tests that drive the
    WebAssembly pages; and a
    block whose statement is a C call giving `[]` binds it in the list
    monad, where TypeScript runs it as a statement.

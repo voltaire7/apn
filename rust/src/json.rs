@@ -41,6 +41,20 @@ impl Json {
     }
 }
 
+impl Json {
+    // The value as JSON text, as JavaScript's JSON.stringify writes it.
+    pub fn text(&self) -> String {
+        match self {
+            Json::Null => "null".into(),
+            Json::Bool(b) => b.to_string(),
+            Json::Num(n) => crate::numbers::js_number(*n),
+            Json::Str(s) => quote(s),
+            Json::Arr(v) => format!("[{}]", v.iter().map(Json::text).collect::<Vec<_>>().join(",")),
+            Json::Obj(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{}:{}", quote(k), v.text())).collect::<Vec<_>>().join(",")),
+        }
+    }
+}
+
 pub fn parse(text: &str) -> Result<Json, String> {
     let chars: Vec<char> = text.chars().collect();
     let mut p = Reader { s: &chars, i: 0 };
