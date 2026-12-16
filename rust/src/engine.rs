@@ -2260,10 +2260,27 @@ impl Engine {
         while let Some((h, t)) = self.cell(&cur)? {
             let Some((e, _)) = self.written(&h) else { break };
             if item_binds(&e) || matches!(&*e, Expr::PatDef { eager: true, .. }) {
+                // (An item opening a record, [..] = r, binds its fields,
+                // which its value pairs with their names.)
                 let names = match &*e {
                     Expr::StmDef { name: n, .. } => vec![n.clone()],
                     Expr::PatDef { pattern, .. } => pattern_names(pattern),
-                    _ => vec![],
+                    _ => {
+                        let value = self.force(&h)?;
+                        let items = self.elements(&value)?;
+                        let mut names = vec![];
+                        if let (2, Ok(n)) = (items.len(), self.text_of(&items[0])) {
+                            names.push(n.as_str().into());
+                        } else {
+                            for p in items {
+                                let pair = if self.is_list(&p)? { self.elements(&p)? } else { vec![] };
+                                if let Some(Ok(n)) = pair.first().map(|k| self.text_of(k)) {
+                                    names.push(n.as_str().into());
+                                }
+                            }
+                        }
+                        names
+                    }
                 };
                 if names.iter().any(|n| &**n == name) {
                     if matches!(&*e, Expr::PatDef { eager: true, .. }) {
@@ -2272,7 +2289,8 @@ impl Engine {
                     let simple = matches!(&*e, Expr::StmDef { name: n, .. } if &**n == name) || matches!(&*e, Expr::PatDef { pattern: Pattern::Var(_), .. });
                     let value = self.force(&h)?;
                     let pairs = self.elements(&value)?;
-                    let value = if simple && pairs.len() == 2 {
+                    let single = pairs.len() == 2 && self.text_of(&pairs[0]).ok().as_deref() == Some(name);
+                    let value = if simple && pairs.len() == 2 || single {
                         pairs[1].clone()
                     } else {
                         let mut v = None;
