@@ -4846,13 +4846,16 @@ impl Engine {
         if let Value::Str(s, at) = &*v {
             return Ok(s[*at..].to_string());
         }
+        // (Read as it goes: [0..] is no String at its first item.)
         let mut out = String::new();
-        for x in self.elements(&v)? {
+        let mut cur = v.clone();
+        while let Some((x, rest)) = self.cell(&cur)? {
             let x = self.force(&x)?;
             match &*x {
                 Value::Char(c) => out.push(*c),
                 _ => return err("expected a String"),
             }
+            cur = rest;
         }
         Ok(out)
     }
@@ -6082,6 +6085,8 @@ impl Engine {
                 Ok(Some(self.matches(value, v, env, binds)?))
             }
             ("List", 1) => {
+                // (A record is its pairs: [a = 1] is [["a", 1]].)
+                let v = &self.as_pairs(v)?;
                 if !self.is_list(v)? {
                     return Ok(Some(false));
                 }
@@ -6688,8 +6693,12 @@ impl Engine {
             // (List T: each item converted to T as it is read; a String is a
             // List a as it is.)
             "List" => {
-                // (An undecided monadic value takes the list's monad.)
-                let x = if matches!(&*x, Value::Pending(_)) { self.realize(&x, "List")? } else { x };
+                // (An undecided monadic value takes the list's monad; a
+                // record is its pairs, [a = 1] is [["a", 1]].)
+                let x = match &*x {
+                    Value::Pending(_) => self.realize(&x, "List")?,
+                    _ => self.as_pairs(&x)?,
+                };
                 if !self.is_list(&x)? {
                     None
                 } else {
@@ -7563,13 +7572,22 @@ impl Engine {
     // Whether the items of a list a List T takes may each be a T, as far as
     // they are known without computing anything: a number may convert to
     // another when used; another value not a T never is one.
+    // A record as the list of its pairs, [a = 1] as [["a", 1]]; any other
+    // value as it is.
+    fn as_pairs(&mut self, v: &V) -> Result<V> {
+        let x = self.force(v)?;
+        Ok(match &*x {
+            Value::Record(fields) => list_of(fields.iter().map(|(k, f)| list_of(vec![string(k), f.clone()])).collect()),
+            _ => x,
+        })
+    }
     // (So are a constructed value's fields its type's parameters give:
     // Some "a" is no Option Int.)
     fn items_may_be(&mut self, t: &V, v: &V) -> Result<bool> {
         let t = self.force(t)?;
         let Value::Type(ty) = &*t else { return Ok(true) };
         if &*ty.name == "List" && ty.family.is_none() && ty.arguments.len() == 1 {
-            let mut cur = v.clone();
+            let mut cur = if known_now(v) { self.as_pairs(v)? } else { v.clone() };
             while known_now(&cur) {
                 let Value::Cons(h, rest) = &*self.force(&cur)? else { break };
                 let (h, rest) = (h.clone(), rest.clone());
