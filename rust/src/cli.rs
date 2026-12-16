@@ -170,6 +170,7 @@ fn run_file(file: &str, args: &[String]) -> i32 {
         }
     };
     engine.echo = true;
+    engine.file = true;
     engine.args = args.to_vec();
     match engine.run(&source) {
         Ok(_) => 0,

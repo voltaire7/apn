@@ -159,6 +159,8 @@ pub struct Engine {
     pub stdin: Option<String>,
     // What getArgs gives: the command line's arguments after the program.
     pub args: Vec<String>,
+    // Whether the program is a file run once, not a REPL's entries.
+    pub file: bool,
 }
 
 fn err<T>(message: impl Into<String>) -> Result<T> {
@@ -181,7 +183,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![] };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], file: false };
         let prelude = crate::ast::RECORDING.with(|r| {
             r.set(false);
             let p = parser::parse(parser::PRELUDE_SOURCE);
@@ -407,6 +409,8 @@ impl Engine {
         let m = e.message.clone();
         let decided = m.starts_with("length mismatch:")
             || m.starts_with("this call fails whenever it runs: ")
+            || m == "this call reaches fail whenever it runs"
+            || m.starts_with("a statement in a do-block must be an action")
             || m == "this pattern can never match its value"
             || m.starts_with("no clause of '") && m.ends_with("' matches these arguments")
             || m.contains(" is not in ")
@@ -679,8 +683,17 @@ impl Engine {
                     }
                     let here = env.clone();
                     let v = self.eval(e, &here)?;
-                    if n + 1 < count {
-                        self.dropped(&v)?;
+                    // (A file is a block run once: its last statement's value
+                    // is dropped too, as the REPL would show it.)
+                    if n + 1 < count || self.file && top {
+                        self.dropped(&v).map_err(|mut error| {
+                            if let (None, Some((start, end, src))) = (error.pos, crate::ast::location(e)) {
+                                error.pos = Some(start);
+                                error.len = Some(end - start);
+                                error.src = Some(src);
+                            }
+                            error
+                        })?;
                     }
                     last = self.run_stmt(v)?;
                 }
@@ -2078,6 +2091,18 @@ impl Engine {
             if !shape.overloads[n].is_empty() {
                 return Ok(Some(Step::Val(Rc::new(Value::Pending(Rc::new(Pending::Call(cf.clone(), args.to_vec(), shape.overloads[n].clone())))))));
             }
+            // (A static run's call taking a clause written as fail message
+            // fails whenever it runs; a fail written elsewhere is the run's.)
+            if self.checking.is_some() && fails_directly(&c.body) {
+                let message = match &*parser::bare_type(&c.body) {
+                    Expr::App { a, .. } => self.eval(a, &child).and_then(|m| show::render(self, &m, true)),
+                    _ => Ok(String::new()),
+                };
+                return match message {
+                    Ok(text) => err(format!("this call fails whenever it runs: {text}")),
+                    Err(_) => err("this call reaches fail whenever it runs"),
+                };
+            }
             return Ok(Some(Step::Tail(c.body.clone(), child)));
         }
         Ok(None)
@@ -3281,7 +3306,9 @@ impl Engine {
                     // (A static run that cannot decide a condition cannot
                     // establish the types that follow from it.)
                     let t = match t {
-                        Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && !e.message.starts_with("not known before the run") => return err(UNRESOLVED),
+                        Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && !e.message.starts_with("not known before the run") => {
+                            return err(UNRESOLVED);
+                        }
                         other => other?,
                     };
                     // (Clauses a program adds to get may take a Bool given
@@ -3315,7 +3342,18 @@ impl Engine {
                     };
                     let arg = if takes_types { type_named("_") } else { self.argument(a, &env)? };
                     if *ascribed {
-                        Step::Val(self.ascribe(&head, arg)?)
+                        // (What a static run computes for Dynamic is the run's
+                        // to judge: its failure there is not known before it.)
+                        let dynamic = self.checking.is_some() && matches!(&*self.force(&head)?, Value::Type(t) if &*t.name == "Dynamic" && t.family.is_none());
+                        match self.ascribe(&head, arg) {
+                            Ok(v) if dynamic => match self.force(&v) {
+                                Ok(_) => Step::Val(v),
+                                Err(e) if e.kind == Kind::Runtime => return Err(self.unknown()),
+                                Err(e) => return Err(e),
+                            },
+                            Err(e) if dynamic && e.kind == Kind::Runtime => return Err(self.unknown()),
+                            r => Step::Val(r?),
+                        }
                     } else {
                         self.apply(&head, arg)?
                     }
@@ -9752,7 +9790,7 @@ impl Engine {
                 let text = show::render(self, &a, true)?;
                 // (A static run reaching it: the call fails whenever it runs.)
                 if self.checking.is_some() {
-                    return err(format!("this call fails whenever it runs: {text}"));
+                    return Err(self.unknown());
                 }
                 return err(text);
             }
