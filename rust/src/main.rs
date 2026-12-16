@@ -18,6 +18,7 @@ mod lexer;
 mod numbers;
 mod parser;
 mod printer;
+mod repl;
 mod show;
 mod value;
 

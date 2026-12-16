@@ -126,10 +126,7 @@ pub fn main(input: &[String]) -> i32 {
             eprintln!("error: {mode} is not in the Rust interpreter yet");
             2
         }
-        _ if args.is_empty() => {
-            eprintln!("error: the REPL is not in the Rust interpreter yet");
-            2
-        }
+        _ if args.is_empty() => crate::repl::main(),
         _ => run_file(&args[0], &args[1..]),
     }
 }

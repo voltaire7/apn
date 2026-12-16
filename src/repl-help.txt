@@ -1,0 +1,142 @@
+Language:
+  symbol = value   (the ONLY binding form; top level or inside { } blocks)
+  [a,b] = value (destructuring binding; records match by field name)
+  Some v = value (declared constructors destructure; capital defs are errors)
+  [x = 1, y = x + 1]  (a record: its fields are bindings, each in scope for those after it)
+  [x : Float, y : Float = 1]  (declared fields: a type, or a typed value); [[..] = r, z = 3] spreads r
+  [`my value` = 1]  (a field that is not a name is in backticks; read r.`my value` or r "my value")
+  [a = x, b = y] = value  (rename destructure: a and b from fields x and y)
+  [["x", 1]] "x"  (association lookup; last matching string key)
+  nums 0 / nums -1 / nums [0,2]   (single or multiple indices)
+  (["x", 1] : [String,Int])  (a list template converts item by item)
+  vec [z = 3, x = 1]   (a copy with those fields; [] : T makes a type's value)
+  rec.field / rec "key" / rec.[x,y] / rec.[a = x]  (access, pluck, renamed pluck)
+  rec.(expression) / rec.{ statements }  (evaluate with record fields in a local scope)
+  vec.x = 10 / obj.child.x = 10 / vec.[x,y] = [1,2]  (record update: rebinds a modified
+              copy, scoped like any def — blocks shadow; [] seeds a record)
+  vec.[x : Float] = [1]  (a typed entry declares the field anew: x is the Float 1.0)
+  f = { ... }  ({ stays on the = line; body +4 spaces; } aligned)
+  x -> expr; x, y -> expr; (x : Int), y -> expr   (lambdas; t x -> t takes a type apart)
+  xs * x -> { expr } * y -> expr   (braces end the first lambda)
+  cond ? a : b   (ternary)
+  x ~ [ pat -> expr, ... ]   (match: an operator; alternatives are pattern lambdas)
+  literal patterns: 0  1.5  "s"  'c'  True  [1..9]   (tried before other clauses)
+  func ((Int -> Int) f) = Int { f 123 }   (checked function contract)
+  ((a -> a) f), ((+ 1) : a -> a), (a -> a) == typeOf f   a lambda read as a function type
+  List Int is a list of any length; [Int] is exactly one Int; [Int..] endlessly many
+  f x = 1; f x = "one"   overloads by result type: (f 0 : Int) is 1, (f 0 : String) "one"
+  Option a = Some a | None
+  Count = Int     (a named Int: an Int wherever one is accepted, keeps its name)
+  Positive = (n : Int) | n > 0   (a refinement: the Ints for which the condition holds)
+  Box x = _   (a constructor: Box 5 stands for itself; Rect (w : Float) (h : Float) = _ converts fields)
+  UserId (id : Int) = _   (a distinct type: none of Int's operations; UserId x patterns unwrap)
+  f (x : Int) : Int = x + x   (: T after the parameters is the type of f x, its result)
+  Circle (r : Float) : Shape = _   (a constructor of Shape; Shape = Circle Float | ... stands for it)
+  Opt a : Type = _   (a type: a constructor declared into Type; constructors are declared into it)
+  Add x (Num 0) = x, then Add x y = _   (rules before a constructor's declaration run first)
+  Percent (x : Float) = x > 100 ? Percent 100.0 : _   (a constructor's logic; _ is the value itself)
+  Box 5 [Box = x -> x] => 5   (a value applied to a function per constructor; its pattern is this)
+  assert c x           x once c holds (a failure reports c and its location)
+  [1,2,3]  [0..5] [0,0.5..100] [0..]  ranges; 0:[] conses
+  ['a'..'e'] => "abcde"; take 6 (iterate (*2) 1) => [1,2,4,8,16,32]
+  ones = 1:ones; take 5 ones   lazy heads/tails; drop 5 ones
+  map/filter/zipWith/foldr consume lazy lists; Ctrl+C stops output
+  f $ x             application: f (x); f $ g $ x = f (g x)
+  (+ 2)  (2 +)  (+)  (- 2)  (10 -)  (-)  operator sections   (-2 is a number)
+  operators are prelude functions: (+) 1 2; infixl/infixr/infix 0..9 declare fixity
+  (Money a) + (Money b) = Money (a + b)   beside Money: joins + everywhere
+  xs +++ ys = ...; (<+>) = f   new operators work but are not recommended
+  ( ) and { } are groups/blocks: [] when empty, value = last stmt
+  house style (apn --lint): x = 1, lists [1,2,3] and [1 + 1, 2], records [x = 1, y = 2], (x), { x }
+  [f x, g y] = [x, y]   (defines f x = x and g y = y; both sides of = space their commas alike)
+  operators spaced on both sides or neither: 1 + 2, 1+2 (not 1 +2); -x negates, f -1 passes -1
+  ; or newline       statement separators (blocks & top level)
+  print, readFile, fetch, set ... are IO actions: statements and <- run them
+  repl opens a session on the names where it runs
+  x <- action        run it now and bind its result (outer value only); x <- return v is strict
+  f n = { print n; return n }   a block running an action is an action; it ends with one
+  IO [] is the type of an action yielding []; IO [] { print "hi" } checks one; return x
+  map/<$>, return, <*>, >>=, >>, =<<, sequence, mapM, when, unless (IO, lists, Option)
+  while [n < 3] (set n (n + 1)) runs its code anew each pass; loop action runs forever
+  for [i = 0, i < 3, i = i + 1] { print i }: the step rebinds i (or set a cell)
+  throw e (None, Err e, [], an IO failure), guard c: a False guard throws "guard failed"; so does a discarded None/Err
+  map f (Leaf x) = ...; Box x >>= f = ...; return = Box   instances (beside the type)
+  Option Int { return 42 } => Some 42; List Int { a <- [1,2]; return a }   any monad
+  indentation: strict 4-space layout (exactly +4 per level); lines are at most 99 characters
+  a deeper line continues an application, an operator chain, a list item or a record field
+  [1,2,3] * x -> print x      (seq * fn iterates; int * fn counts)
+  recursion, higher-order fns, records, variants
+  [..] <- import "std/number"   import a library module and open its names
+  text <- import "std/text"; text.words "a b"   one module (a file or a folder), not opened
+  [..] = record   opens its fields in this scope (or each record of a list, in turn)
+  text <- readFile "input.input"; input <- readInput; args <- getArgs (script I/O)
+  Bool True; String "hi"; Char 'a'; List [1,2]; Record [x = 1]
+  (x -> x : Function); (Int : Type); (YourConstructor value : Variant)
+  Int/UInt, Int8..Int128/UInt8..UInt128, Float/Float32, Fraction, Complex
+  'a' + 1 is 'b' (a Char is its code point); "hi" 1 is 'i' (String = List Char)
+  f Zero = 1; f (Succ k) = ... (UInt as naturals: Zero is 0, Succ k matches k + 1)
+  f (Lambda p b) = ... (a function as code: Lambda [x] [x + 1] is x -> x + 1)
+  Box 1 [Box = x -> x] (a value given a function per constructor takes it apart)
+  Vec n a = Nil -> Vec Zero a | Cons a (Vec k a) -> Vec (Succ k) a (indexed family)
+  to String x; from String "42"; to JSON x; from JSON text; (cs : String) joins Chars
+  describe Int = ...  (a bare type name in a pattern matches that type)
+  do [print "hi", return 42] — the block { print "hi"; return 42 }
+  123 : Int32; to Int (truncate 3.7); typeOf value; ([x : Float] : Type)
+  values are sets: Int | String; Int <= Number; [1] <= [1,2]; [1,2] & [1,3]; 3 | 5
+  x : Int32 = 123; x = 123 : Int32; f (n : Int) = ...  (declare, ascribe, type a pattern)
+  append : Vect n a -> Vect m a -> Vect (n + m) a  (declares the clauses after it)
+  myTypeOf (x : t) = print t   (bind the runtime type and value)
+  f (x : Int) = ...; f (x : Number) = ... (typed overloads)
+  100 * _ -> (0 : Int) repeats; 100 * (0 : Int) multiplies
+  m = insert [["x", 123]] ([] : HashMap _ _); lookup "x" m; m "x"
+  has/remove key map; keys/values/pairs map; map updates are persistent
+  sqrt -1 => 0+1i (function - number applies it to the negated number)
+  exact integers/rationals: 0xFF, 0b1010, 0o17, 1 / 3; floats: .1, 1e3
+  1 + 2.0 => 3.0; exact/inexact convert; quotient truncates division
+  sqrt -1 => 0+1i; literals 1i, 3+4i, 2@3 (radians); realPart/imagPart
+  isNumber/isInteger/isExact; numerator/denominator; round ties to even
+  f x = _   data: f 2 stands for itself (sin 0 = 0 before sin x = _ gives rules); fail "todo" is unfinished code
+  f x | x > 0 = 1   a guarded clause; or f x then a line each: | x > 0 = 1, | else = 0
+  f : (n : Float) | n > 0 -> Float   a refinement in a type: a requirement on callers
+  List _ / Option _   (_ given to a type is any: typeOf x <= List _)
+  arr 0 = 10   update an existing list; arr (-1) = 10 updates its last item
+  both sides of = are required; use [] for an empty result
+
+print x    any value (strings raw), returns x;  emit  = no newline
+debug x    x's outer layer, its parts as terms: debug [1 + 1] => [1 + 1], debug (1 + 1) => 2
+           a list or record literal as written, line breaks and comments kept
+step n code  n levels into code: step 2 [inner] => its body's last statement
+[x = 1] ++ [x + 1] joins code: [2]; code 0 = (x = 10) replaces an item; code.x reads x, code.x = 5 rebinds it
+toAST [1 + 2] => ["[]", ["+", 1, 2]]; import "std/syntax": fromAST, eval, toLambda
+Mutable: x = Mutable 0; set x $ (x + 1); print x
+Builtins: head tail take drop length null enumerate map filter zipWith
+          foldl foldr pairs format to from exit load step
+
+numbers <- load "lib/std/number"  runs lib/std/number.apn (omit the extension)
+               in a scope of its own, its value the record it ends in:
+               numbers.sq 4, or [..] = numbers. halting is system's  halt = exit 0.
+0-arg defs: ordinary value bodies are lazy and memoized; an ACTION
+               body (f = { ... } / f = print "hi" — same thing) declares
+               a 0-arg FUNCTION: the bare name at statement level runs it
+               print f also runs it; debug [f] shows it without running it
+
+Types are written after ':'; '::' is cons:
+  x = 5 : Int    x : Int = 5    f (x : Int) = x + 1    (f : Int -> Int) <- expr
+Run: deno run --allow-read main.ts examples/features.apn
+
+REPL:
+  Up/Down    move between lines; first/last line browses history
+  Tab        complete names/builtins/:commands; with nothing to
+             complete, insert 4 spaces (the indent unit)
+  Backspace  behind a full indent level deletes all 4 spaces; on a blank
+             continuation line it undoes the line break (cursor at the
+             end of the line above)
+  Enter      continues after an opener or inside a multiline bracket block
+             on the next line ("... " prompt, auto-indent);
+             cursor position decides, regardless of syntax validity
+  Shift+Enter reverses Enter; Option+Left/Right moves by word, as fish does
+  paste      multi-line text is inserted, not run; Enter then runs it
+  editor     editors/neovim/try-apn FILE opens your usual Neovim with APN LSP
+  Ctrl+C     clear input (empty: quit)  Ctrl+D quit  Ctrl+L clear screen
+  Ctrl+A/E   line start/end  Ctrl+U/K kill to line start/end  Ctrl+Y yank
+  Ctrl+W     kill a path component (foo/bar loses bar)  Option+Backspace/D a word

@@ -161,6 +161,9 @@ pub struct Engine {
     pub args: Vec<String>,
     // Whether the program is a file run once, not a REPL's entries.
     pub file: bool,
+    // Whether the last statement run was an action (the REPL does not echo
+    // an action's empty result, as GHCi does not echo ()).
+    pub ran_action: bool,
 }
 
 fn err<T>(message: impl Into<String>) -> Result<T> {
@@ -183,7 +186,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], file: false };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], file: false, ran_action: false };
         let prelude = crate::ast::RECORDING.with(|r| {
             r.set(false);
             let p = parser::parse(parser::PRELUDE_SOURCE);
@@ -278,11 +281,11 @@ impl Engine {
         if self.checked {
             self.check(&program)?;
         }
+        // (A failed run leaves the scope as it was.)
+        let before = self.program.clone();
         let mut env = self.program.clone();
         let r = self.run_in(&program.statements, &program.fixities, &mut env);
-        if r.is_ok() {
-            self.program = env;
-        }
+        self.program = if r.is_ok() { env } else { before };
         r
     }
 
@@ -695,6 +698,7 @@ impl Engine {
                             error
                         })?;
                     }
+                    self.ran_action = matches!(&*self.force(&v)?, Value::Io(_) | Value::Pending(_));
                     last = self.run_stmt(v)?;
                 }
             }
@@ -5693,6 +5697,10 @@ impl Engine {
                 Err(runtime(format!("no {method} instance for {target}")).hint(if method == "throw" { "define one, such as `throw _ = None`" } else { "define one, such as `return = Some`" }))
             }
         }
+    }
+    // Whether a value is a module an import gave.
+    pub fn is_module(&self, v: &V) -> bool {
+        self.modules.values().any(|m| Rc::ptr_eq(m, v))
     }
     // A method's instances, oldest first.
     pub fn instances_of(&self, method: &str) -> Vec<V> {
