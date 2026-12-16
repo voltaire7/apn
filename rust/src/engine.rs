@@ -46,7 +46,7 @@ const MODELED: &[(&str, &str)] = &[
 const STANDARD_NATIVES: &[(&str, usize)] = &[
     ("readFile", 1), ("bracket", 3), ("withFile", 2), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
     ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0), ("toJson", 1), ("prettyJson", 1), ("fromJson", 1),
-    ("sendRequest", 5), ("withLibrary", 3), ("allocate", 2), ("peek", 2), ("poke", 3), ("offset", 2), ("nullPointer", 1),
+    ("sendRequest", 5), ("p5Object", 2), ("p5SketchType", 0), ("withLibrary", 3), ("allocate", 2), ("peek", 2), ("poke", 3), ("offset", 2), ("nullPointer", 1),
 ];
 
 // The intrinsics that are methods, by the name each is bound to: a type's
@@ -4055,6 +4055,11 @@ impl Engine {
                 }
                 match &n.kind {
                     NativeKind::Named(name) => self.call_native(name, args),
+                    // (A p5 method: an action asking the page.)
+                    NativeKind::Host { target, method, call } => {
+                        let (target, method, call) = (target.clone(), method.clone(), *call);
+                        Ok(self.action(move |e| Ok(IoStep::Done(crate::p5::ask(e, &target, &method, &args, call)?))))
+                    }
                     NativeKind::Foreign { symbol, address, parameters, result, owner } => {
                         let (symbol, address, parameters, result, owner) = (symbol.clone(), *address, parameters.clone(), result.clone(), owner.clone());
                         Ok(Step::Val(crate::ffi::invoke(self, &symbol, address, &parameters, &result, &owner, &args)?))
@@ -9570,6 +9575,12 @@ impl Engine {
                 }
                 return Ok(Step::Val(crate::ffi::native(self, name, &args)?));
             }
+            "p5Object" => {
+                let make = self.text_of(&args[0])?;
+                let given = self.elements(&args[1])?;
+                return Ok(Step::Val(crate::p5::object(&make, given)?));
+            }
+            "p5SketchType" => return Ok(Step::Val(crate::p5::sketch_type())),
             "readFile" => {
                 let path = self.text_of(&a).map_err(|_| runtime("readFile expects strings"))?;
                 return Ok(self.action(move |e| match e.files.read(std::path::Path::new(&path)) {

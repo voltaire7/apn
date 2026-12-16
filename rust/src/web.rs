@@ -58,6 +58,8 @@ pub struct Page {
     next_token: u32,
     // The callbacks of the sketches the last view drew, by number.
     pub sketches: Vec<V>,
+    // Messages a sketch sent (p.send), applied once its callback returns.
+    queued: Vec<V>,
     result: Vec<u8>,
 }
 
@@ -525,12 +527,12 @@ pub extern "C" fn apn_start(ptr: *mut u8, len: usize) -> usize {
     let engine = match Engine::new(true) {
         Ok(e) => e,
         Err(e) => {
-            let page = Box::new(Page { engine: Engine::new(false).expect("an engine"), app: None, waiting: BTreeMap::new(), next_token: 0, sketches: vec![], result: vec![] });
+            let page = Box::new(Page { engine: Engine::new(false).expect("an engine"), app: None, waiting: BTreeMap::new(), next_token: 0, sketches: vec![], queued: vec![], result: vec![] });
             unsafe { PAGE = Some(Box::into_raw(page)) };
             return answer(Err(e));
         }
     };
-    let page = Box::new(Page { engine, app: None, waiting: BTreeMap::new(), next_token: 0, sketches: vec![], result: vec![] });
+    let page = Box::new(Page { engine, app: None, waiting: BTreeMap::new(), next_token: 0, sketches: vec![], queued: vec![], result: vec![] });
     unsafe { PAGE = Some(Box::into_raw(page)) };
     answer(start(&payload))
 }
@@ -591,4 +593,110 @@ pub extern "C" fn apn_deliver(token: u32, ptr: *mut u8, len: usize) -> usize {
 // A message a sketch sent its view's program (p.send).
 pub fn send_message(message: V) -> Result<()> {
     page().send(message)
+}
+
+// ---- sketches (see p5.rs)
+
+thread_local! {
+    static ANSWER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+// The page's answer to a request (host_p5), which it wrote with apn_answer.
+pub fn host_answer(_len: usize) -> String {
+    ANSWER.with(|a| std::mem::take(&mut *a.borrow_mut()))
+}
+#[no_mangle]
+pub extern "C" fn apn_answer(ptr: *mut u8, len: usize) {
+    let text = input(ptr, len);
+    ANSWER.with(|a| *a.borrow_mut() = text);
+}
+pub fn queue_message(message: V) -> Result<()> {
+    page().queued.push(message);
+    Ok(())
+}
+// A sketch's callback record: a program's (p5.sketch) or a view's canvas.
+fn callbacks(n: usize) -> Result<Vec<(Rc<str>, V)>> {
+    let p = page();
+    let v = p.sketches.get(n).cloned().ok_or_else(|| runtime("p5: no such sketch"))?;
+    let v = p.engine.force(&v)?;
+    let v = match &*v {
+        Value::Variant { tag, fields, .. } if &**tag == "P5Sketch" => p.engine.force(&fields[0])?,
+        _ => v,
+    };
+    let Value::Record(fields) = &*v else { return Err(runtime("p5: a sketch expects a callback record")) };
+    for (k, _) in fields {
+        if &**k != "preload" && !crate::p5::P5_EVENTS.contains(&&**k) {
+            return Err(runtime(format!("p5: unknown callback '{k}'")));
+        }
+    }
+    Ok(fields.clone())
+}
+// A sketch's callbacks by name, and the objects its preload names.
+#[no_mangle]
+pub extern "C" fn apn_sketch(n: usize) -> usize {
+    answer((|| {
+        let fields = callbacks(n)?;
+        let names: Vec<String> = fields.iter().filter(|(k, _)| &**k != "preload").map(|(k, _)| json::quote(k)).collect();
+        let mut preload = vec![];
+        if let Some((_, list)) = fields.iter().find(|(k, _)| &**k == "preload") {
+            let e = &mut page().engine;
+            for item in e.elements(list)? {
+                preload.push(crate::p5::encode(e, &item)?);
+            }
+        }
+        Ok(format!("{{\"callbacks\":[{}],\"preload\":[{}]}}", names.join(","), preload.join(",")))
+    })())
+}
+// A sketch's callback run with its p; what it gives (a Bool for p5), and
+// whether a message it sent changed the view's program.
+#[no_mangle]
+pub extern "C" fn apn_sketch_dispatch(n: usize, ptr: *mut u8, len: usize) -> usize {
+    let event = input(ptr, len);
+    answer((|| {
+        let fields = callbacks(n)?;
+        let Some((_, callback)) = fields.iter().find(|(k, _)| **k == *event) else { return Ok("{}".into()) };
+        let p = page();
+        let applied = p.engine.apply_value(callback, crate::p5::sketch_record())?;
+        let result = p.engine.run_statement_value(applied)?;
+        let result = p.engine.force(&result)?;
+        let value = match &*result {
+            Value::Bool(b) => b.to_string(),
+            _ => "null".into(),
+        };
+        let queued = std::mem::take(&mut p.queued);
+        let changed = !queued.is_empty();
+        for m in queued {
+            p.send(m)?;
+        }
+        Ok(format!("{{\"value\":{value},\"changed\":{changed}}}"))
+    })())
+}
+// An APN function p5 calls back, given p5's arguments (or the sketch's p
+// when it gives none): what it gives, as JSON.
+#[no_mangle]
+pub extern "C" fn apn_call(n: usize, ptr: *mut u8, len: usize) -> usize {
+    let args = json::parse(&input(ptr, len)).unwrap_or(Json::Arr(vec![]));
+    answer((|| {
+        let f = crate::p5::CROSSING.with(|c| c.borrow().functions.get(n).cloned()).ok_or_else(|| runtime("p5: no such function"))?;
+        let e = &mut page().engine;
+        let given: Vec<V> = if args.arr().is_empty() { vec![crate::p5::sketch_record()] } else { args.arr().iter().map(crate::p5::decode).collect() };
+        let mut r = f;
+        for a in given {
+            r = e.apply_value(&r, a)?;
+        }
+        let r = e.run_statement_value(r)?;
+        Ok(format!("{{\"value\":{}}}", crate::p5::encode(e, &r)?))
+    })())
+}
+// How the page makes an object a description names: its maker and arguments.
+#[no_mangle]
+pub extern "C" fn apn_description(n: usize) -> usize {
+    answer((|| {
+        let (make, args) = crate::p5::CROSSING.with(|c| c.borrow().descriptions.get(n).map(|(m, a, _)| (m.clone(), a.clone()))).ok_or_else(|| runtime("p5: no such object"))?;
+        let e = &mut page().engine;
+        let mut parts = vec![];
+        for a in &args {
+            parts.push(crate::p5::encode(e, a)?);
+        }
+        Ok(format!("{{\"make\":{},\"args\":[{}]}}", json::quote(&make), parts.join(",")))
+    })())
 }

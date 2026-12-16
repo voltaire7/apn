@@ -188,6 +188,9 @@ pub enum NativeKind {
     // A C function a library binds (see ffi.rs): its symbol, address,
     // parameter and result types, and whether its library is closed.
     Foreign { symbol: Rc<str>, address: usize, parameters: Rc<[String]>, result: Rc<str>, owner: Rc<std::cell::Cell<bool>> },
+    // A method of a p5 object the page holds (see p5.rs): its target as the
+    // page reads it, its name, and whether it yields p5's answer (call).
+    Host { target: Rc<str>, method: Rc<str>, call: bool },
 }
 
 #[derive(Clone)]

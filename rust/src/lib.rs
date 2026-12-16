@@ -25,6 +25,7 @@ pub mod http;
 pub mod json;
 pub mod lexer;
 pub mod numbers;
+pub mod p5;
 pub mod parser;
 pub mod printer;
 #[cfg(not(target_arch = "wasm32"))]
