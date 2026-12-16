@@ -7116,6 +7116,8 @@ impl Engine {
                         here.set(n, v.clone());
                         v
                     }
+                    // (_ -> Int: any argument.)
+                    Pattern::Wildcard => type_named("_"),
                     _ => return Ok(None),
                 };
                 if !self.is_type_value(&from)? && self.function_type(&from)?.is_none() {

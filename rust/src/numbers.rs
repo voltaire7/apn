@@ -472,7 +472,10 @@ pub fn parse_number_text(text: &str) -> Option<Numeric> {
     }
     if let Some((n, d)) = s.split_once('/') {
         let int = |t: &str| { let t = t.strip_prefix('+').unwrap_or(t); let (neg, t) = match t.strip_prefix('-') { Some(x) => (true, x), None => (false, t) }; if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit()) { None } else { BigInt::parse_radix(t, 10).map(|v| if neg { v.neg() } else { v }) } };
-        return rational(int(n)?, int(d)?).ok();
+        // (Else, 1/2+3i, a complex number's parts.)
+        if let (Some(n), Some(d)) = (int(n), int(d)) {
+            return rational(n, d).ok();
+        }
     }
     let decimal = |t: &str| -> bool {
         let t = t.strip_prefix(['+', '-']).unwrap_or(t);
