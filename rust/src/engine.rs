@@ -2828,7 +2828,11 @@ impl Engine {
             }
         }
         let here = env.clone();
-        let mut v = self.eval(value, &here)?;
+        // (A pattern's value is computed where it is read, the pattern
+        // reading only what it takes apart: v.x = missing : Dynamic binds
+        // names. An update, binding the name it changes, converts at once:
+        // v.x = .2 for an Int field fails there.)
+        let mut v = if eager || matches!(pattern, Pattern::Var(_)) { self.eval(value, &here)? } else { thunk(value, &here) };
         if eager {
             // (The result's outer value is evaluated now: x <- return (x + 1)
             // reads the old x, and a cell made there is one cell.)
