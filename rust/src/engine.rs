@@ -4294,7 +4294,15 @@ impl Engine {
                 }
                 err(format!("index {} out of range", n_text(n)))
             }
-            (Value::Nil | Value::Cons(..) | Value::Range(..), _) => err("indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates"),
+            (Value::Nil | Value::Cons(..) | Value::Range(..), _) => {
+                // (A value of a type the program declares indexes as its to
+                // instance makes it: [10,20,30] (Level 2).)
+                let n = self.arithmetic_value(&k)?;
+                if matches!(&*n, Value::Num(..)) {
+                    return self.builtin_get(v, n);
+                }
+                err("indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates")
+            }
             // (Data, a value with no other meaning applied, takes only handlers.)
             (Value::Variant { tag, .. }, _) => {
                 let tag = tag.clone();
