@@ -11,6 +11,7 @@ mod describe;
 mod dump;
 mod engine;
 mod error;
+mod http;
 mod json;
 mod lexer;
 mod numbers;

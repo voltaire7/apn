@@ -46,6 +46,7 @@ const MODELED: &[(&str, &str)] = &[
 const STANDARD_NATIVES: &[(&str, usize)] = &[
     ("readFile", 1), ("bracket", 3), ("withFile", 2), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
     ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0), ("toJson", 1), ("prettyJson", 1), ("fromJson", 1),
+    ("sendRequest", 5),
 ];
 
 // The intrinsics that are methods, by the name each is bound to: a type's
@@ -9384,6 +9385,43 @@ impl Engine {
                     print!("{}", e.stdout);
                     let _ = std::io::stdout().flush();
                     std::process::exit(code)
+                }));
+            }
+            // sendRequest url method headers body timeout: the request
+            // lib/std/http.apn's fetch makes; its response a record of
+            // status, ok, statusText, url, headers (by lowercase name) and body.
+            "sendRequest" => {
+                let url = self.text_of(&args[0])?;
+                let method = self.text_of(&args[1])?;
+                let mut headers = vec![];
+                for pair in self.elements(&args[2])? {
+                    let kv = self.elements(&pair)?;
+                    if kv.len() != 2 {
+                        return err("fetch: a header is a [name,value] pair");
+                    }
+                    headers.push((self.text_of(&kv[0])?, self.text_of(&kv[1])?));
+                }
+                let body = self.text_of(&args[3])?;
+                let timeout = match &*self.force(&args[4])? {
+                    Value::Num(Numeric::Int(k), _) => k.to_i64().unwrap_or(0).max(0) as u64,
+                    _ => 0,
+                };
+                let request = crate::http::Request { url, method, headers, body: (!body.is_empty()).then_some(body), timeout };
+                return Ok(self.action(move |e| {
+                    // (A static run sends nothing.)
+                    if e.checking.is_some() {
+                        return Err(e.unknown());
+                    }
+                    let r = crate::http::send(&request).map_err(|m| runtime(format!("fetch: {}: {}", request.url, m)))?;
+                    let headers = list_of(r.headers.iter().map(|(k, v)| list_of(vec![string(k), string(v)])).collect());
+                    Ok(IoStep::Done(Rc::new(Value::Record(vec![
+                        ("status".into(), int(r.status as i64)),
+                        ("ok".into(), boolean((200..300).contains(&r.status))),
+                        ("statusText".into(), string(&r.status_text)),
+                        ("url".into(), string(&r.url)),
+                        ("headers".into(), headers),
+                        ("body".into(), string(&r.body)),
+                    ]))))
                 }));
             }
             "readFile" => {
