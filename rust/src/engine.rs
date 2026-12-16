@@ -866,6 +866,10 @@ impl Engine {
         let kind = NativeKind::Foreign { symbol: symbol.clone(), address, parameters: parameters.clone().into(), result: result.as_str().into(), owner: owner.clone() };
         Rc::new(Value::Native(Native { kind, arity: parameters.len() }, vec![]))
     }
+    // The prelude's scope, where the standard names are bound.
+    pub fn standard_scope(&self) -> Env {
+        self.standard.clone()
+    }
     pub fn run_statement_value(&mut self, v: V) -> Result<V> {
         self.run_stmt(v)
     }
@@ -1855,7 +1859,7 @@ impl Engine {
         Ok(self.takes_all(b, a, env)? && (!self.takes_all(a, b, env)? || a.guard.is_some() && b.guard.is_none()))
     }
     // Whether clause b's patterns take every argument clause a's do.
-    fn takes_all(&mut self, b: &Clause, a: &Clause, env: &Env) -> Result<bool> {
+    pub fn takes_all(&mut self, b: &Clause, a: &Clause, env: &Env) -> Result<bool> {
         if a.params.len() != b.params.len() {
             return Ok(false);
         }

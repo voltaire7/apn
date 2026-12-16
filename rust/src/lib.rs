@@ -12,6 +12,8 @@ pub mod cli;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod corpus;
 pub mod describe;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod diagnostics;
 pub mod dump;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod editor;

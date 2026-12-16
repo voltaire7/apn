@@ -161,6 +161,21 @@ pub fn is_use(e: &Expr) -> Option<&E> {
     }
 }
 
+// The literal path a call of function is given, written f "path", f $ "path"
+// or in parentheses: import "std/text", load "board".
+pub fn literal_call<'a>(e: &'a Expr, function: &str) -> Option<&'a str> {
+    let (f, a) = match e {
+        Expr::App { f, a, .. } => (f, a),
+        Expr::Pipe { x, f } => (f, x),
+        Expr::Block { stmts, style: '(' } if stmts.len() == 1 => return literal_call(&stmts[0], function),
+        _ => return None,
+    };
+    match (&**f, &**a) {
+        (Expr::Var(name), Expr::Str(path)) if &**name == function => Some(path),
+        _ => None,
+    }
+}
+
 // Whether an expression holds _ as a value (a constructor's logic does), not
 // as the any a type is given (List _).
 pub fn holds_placeholder(e: &Expr) -> bool {
@@ -240,6 +255,12 @@ pub fn record_location(e: &E, start: usize, end: usize, text: &Rc<str>) {
         }
         l.entry(Rc::as_ptr(e) as usize).or_insert((Rc::downgrade(e), start, end, text.clone()));
     });
+}
+// Where an expression was written, as the parser recorded it for this node.
+pub fn own_location(e: &Expr) -> Option<(usize, usize)> {
+    LOCATIONS.with(|l| {
+        l.borrow().get(&(e as *const Expr as usize)).filter(|(w, ..)| w.upgrade().is_some_and(|x| std::ptr::eq(&*x, e))).map(|(_, s, t, _)| (*s, *t))
+    })
 }
 // Where an expression was written: its start, end and source (a
 // parenthesized one's, where its parentheses are not recorded).

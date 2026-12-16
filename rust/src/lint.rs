@@ -34,11 +34,27 @@ pub fn lint(source: &str, types: bool, directory: &std::path::Path) -> Vec<Diagn
         let end = line_end.min(start + len.max(1));
         Diagnostic { start: position(&src, start), end: position(&src, end), severity: 1, code: code.into(), message: e.message.clone() }
     };
-    if let Err(e) = crate::parser::parse(source) {
-        let code = if e.kind == crate::error::Kind::Lex { "lex" } else { "parse" };
-        return vec![failure(&e, code)];
-    }
-    let mut out: Vec<Diagnostic> = crate::style::findings(source).into_iter().map(|f| Diagnostic {
+    let program = match crate::parser::parse(source) {
+        Ok(p) => p,
+        Err(e) => {
+            let code = if e.kind == crate::error::Kind::Lex { "lex" } else { "parse" };
+            return vec![failure(&e, code)];
+        }
+    };
+    let tree = crate::json::parse(&crate::dump::placed_program(&program)).unwrap_or(crate::json::Json::Arr(vec![]));
+    let mut found = match crate::cli::new_engine() {
+        Ok(mut engine) => crate::diagnostics::matches::run(&program.statements, &src, directory, &mut engine),
+        Err(_) => vec![],
+    };
+    found.extend(crate::diagnostics::all(&tree, &src));
+    let mut out: Vec<Diagnostic> = found.into_iter().map(|f| Diagnostic {
+        start: position(&src, f.start),
+        end: position(&src, f.end),
+        severity: 2,
+        code: f.code.into(),
+        message: f.message,
+    }).collect();
+    out.extend(crate::style::findings(source).into_iter().map(|f| Diagnostic {
         start: position(&src, f.pos),
         end: position(&src, f.pos + f.len),
         severity: 2,
@@ -47,7 +63,7 @@ pub fn lint(source: &str, types: bool, directory: &std::path::Path) -> Vec<Diagn
             Some(h) => format!("{} ({h})", f.message),
             None => f.message,
         },
-    }).collect();
+    }));
     if types {
         let checked = crate::cli::new_engine().and_then(|mut engine| {
             engine.source_dir = directory.to_path_buf();

@@ -585,13 +585,19 @@ green (AGENTS.md, Run / verify):
    scripts), built by cargo for `wasm32-unknown-unknown` when a page is
    made; every Elm, browser and p5.js example's page shows what the
    TypeScript one does in Chromium, but for clocks and randomness. `--lint`
-   reports parse errors and the house style (`style.rs`: the spacing, layout
-   and line-length findings match the TypeScript linter's on 4,000 sources
-   with style broken at random); parentheses are unnecessary where the
-   program parses to the same tree without them, but where the house style
-   keeps them (a lambda argument, an ascription, a section, a definition's
-   parameters, a type). Not yet: the linter's match, unused, division and
-   termination diagnostics; `--lsp`, `--sk`; tests that drive the
+   reports parse errors, the house style (`style.rs`) and the analyses
+   (`diagnostics.rs`: unused parameters, zero divisors, calls that cannot
+   shrink, read over the canonical tree as the TypeScript ones walk theirs;
+   alternatives that never run and matches that leave constructors out,
+   ranked by the engine's clause order); its output is the TypeScript
+   linter's on every `.apn` file in the repository, its analyses agree on
+   the corpus's sources, and its spacing, layout and line-length findings on
+   4,000 sources with style broken at random. Parentheses are unnecessary
+   where the program parses to the same tree without them, but where the
+   house style keeps them (a lambda argument, an ascription, a section, a
+   definition's parameters, a type). `--types` reports the static check's
+   first error, where TypeScript's strict session lists each. Not yet:
+   `--lsp`, `--sk`; tests that drive the
    WebAssembly pages; and a
    block whose statement is a C call giving `[]` binds it in the list
    monad, where TypeScript runs it as a statement.

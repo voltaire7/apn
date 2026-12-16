@@ -1134,8 +1134,15 @@ impl Parser {
         j
     }
 
+    // Where an expression was written, for a failure or a diagnostic to name.
+    fn place(&self, e: &E, start: usize, end: usize) {
+        if let Some(text) = &self.text {
+            crate::ast::record_location(e, start, end.max(start + 1), text);
+        }
+    }
     fn parse_operators(&mut self, min_prec: u8, outer: Option<(String, Fixity)>) -> Result<E> {
         let unknown_before = self.unknown_operators;
+        let start = self.peek().pos;
         let mut left = self.parse_operand()?;
         loop {
             if self.continue_line(&|x| sym(x).is_some_and(|v| v == "?" || is_operator_name(v))) {
@@ -1178,7 +1185,13 @@ impl Parser {
             }
             self.next();
             self.skip_continuation();
+            let right_start = self.peek().pos;
             let right = self.parse_operators(if fixity.assoc == Assoc::Right { fixity.prec } else { fixity.prec + 1 }, Some((v.clone(), fixity)))?;
+            // (The operands' places, for diagnostics such as x / 0.)
+            if v == "$" {
+                self.place(&left, start, t.pos);
+            }
+            self.place(&right, right_start, self.tok(self.i).pos);
             left = if v == "$" { rc(Expr::Pipe { f: left, x: right }) } else { binop(&v, left, right) };
             let following = self.peek();
             if let Some(fv) = sym(&following).filter(|o| is_operator_name(o)) {
@@ -1222,6 +1235,7 @@ impl Parser {
     }
 
     fn parse_app(&mut self) -> Result<E> {
+        let start = self.peek().pos;
         let piece = self.parse_primary()?;
         let mut f = self.parse_postfix(piece)?;
         loop {
@@ -1244,12 +1258,17 @@ impl Parser {
             if let Some(op) = prefix {
                 self.next();
                 let e = self.parse_piece()?;
-                f = app(f, rc(Expr::Unop { op, e }));
+                let a = rc(Expr::Unop { op, e });
+                self.place(&a, t.pos, self.tok(self.i).pos);
+                f = app(f, a);
+                self.place(&f, start, self.tok(self.i).pos);
                 continue;
             }
             if Parser::is_argument(&t) || t.is_sym("{") {
                 let a = self.parse_piece()?;
+                self.place(&a, t.pos, self.tok(self.i).pos);
                 f = app(f, a);
+                self.place(&f, start, self.tok(self.i).pos);
             } else {
                 break;
             }

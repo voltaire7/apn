@@ -545,8 +545,8 @@ fn unnecessary_parentheses(toks: &[Token], src: &[char], source: &str, out: &mut
         });
     }
 }
-// The groups on a definition's left side, at its own level: a statement's,
-// before its = or <-, by their ( tokens.
+// The groups on a definition's left side: a statement's, before its = or
+// <-, but in a list pattern's items, by their ( tokens.
 fn left_sides(toks: &[Token]) -> HashSet<usize> {
     let mut out = HashSet::new();
     // Each bracket level's groups since its statement started, innermost last.
@@ -561,9 +561,14 @@ fn left_sides(toks: &[Token]) -> HashSet<usize> {
                     }
                     levels.push(vec![]);
                 }
+                // (A group's groups are its statement's too; a list
+                // pattern's items are judged as items.)
                 ")" | "]" | "}" => {
                     if levels.len() > 1 {
-                        levels.pop();
+                        let inner = levels.pop().unwrap();
+                        if v == ")" {
+                            levels.last_mut().unwrap().extend(inner);
+                        }
                     }
                 }
                 ";" | "," => levels.last_mut().unwrap().clear(),

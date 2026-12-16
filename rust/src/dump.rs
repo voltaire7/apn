@@ -39,6 +39,15 @@ fn s(v: &str) -> String {
 thread_local! {
     // Whether a group of one expression prints as the expression (see plain_program).
     static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Whether an expression carries where it was written ($start and $end).
+    static PLACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+// A program's tree with each expression's place, as the linter reads it.
+pub fn placed_program(p: &Program) -> String {
+    PLACED.with(|f| f.set(true));
+    let out = program(p);
+    PLACED.with(|f| f.set(false));
+    out
 }
 // A program's tree with each group of one expression, (e), read as e: two
 // spellings that differ only in such parentheses print the same.
@@ -50,6 +59,18 @@ pub fn plain_program(p: &Program) -> String {
 }
 
 pub fn expr(e: &Expr) -> String {
+    let shown = unplaced(e);
+    if !PLACED.with(|f| f.get()) {
+        return shown;
+    }
+    // (Only an expression's own place: a group's is its own parentheses'.)
+    let own = if let Expr::Block { stmts, .. } = e { if stmts.len() == 1 { None } else { crate::ast::own_location(e) } } else { crate::ast::own_location(e) };
+    match own {
+        Some((start, end)) if shown.ends_with('}') => format!("{},\"$start\":{start},\"$end\":{end}}}", &shown[..shown.len() - 1]),
+        _ => shown,
+    }
+}
+fn unplaced(e: &Expr) -> String {
     if let Expr::Block { stmts, style: '(' } = e {
         if stmts.len() == 1 && PLAIN.with(|f| f.get()) && !matches!(&*stmts[0], Expr::StmDef { .. } | Expr::PatDef { .. } | Expr::TypeDef(_)) {
             return expr(&stmts[0]);

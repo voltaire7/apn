@@ -83,18 +83,6 @@ struct Dependencies {
     strings: Vec<String>,
     computed: bool,
 }
-fn literal_argument<'a>(e: &'a Expr, function: &str) -> Option<&'a str> {
-    let (f, a) = match e {
-        Expr::App { f, a, .. } => (f, a),
-        Expr::Pipe { x, f } => (f, x),
-        Expr::Block { stmts, style: '(' } if stmts.len() == 1 => return literal_argument(&stmts[0], function),
-        _ => return None,
-    };
-    match (&**f, &**a) {
-        (Expr::Var(name), Expr::Str(path)) if &**name == function => Some(path),
-        _ => None,
-    }
-}
 fn dependencies(source: &str) -> Option<Dependencies> {
     let program = crate::parser::parse(source).ok()?;
     let mut found = Dependencies::default();
@@ -106,10 +94,10 @@ fn dependencies(source: &str) -> Option<Dependencies> {
             Expr::Str(s) if !s.is_empty() && !s.contains('\n') => found.strings.push(s.to_string()),
             _ => {}
         }
-        if let Some(path) = literal_argument(e, "import") {
+        if let Some(path) = crate::ast::literal_call(e, "import") {
             found.imports.push(path.to_string());
         }
-        if let Some(path) = literal_argument(e, "load") {
+        if let Some(path) = crate::ast::literal_call(e, "load") {
             found.loads.push(path.to_string());
         }
         let mut parts = children(e);
