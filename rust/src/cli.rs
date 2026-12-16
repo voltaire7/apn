@@ -131,7 +131,8 @@ pub fn main(input: &[String]) -> i32 {
             let output = a.get(2).ok_or_else(|| "usage: apn --site FOLDER OUTPUT".to_string())?;
             crate::page::build_site(std::path::Path::new(&a[1]), std::path::Path::new(output)).map(|()| format!("Built {}/index.html and editor.html", output.trim_end_matches('/')))
         }),
-        Some(mode @ ("--lint" | "--lsp")) => {
+        Some("--lint") => crate::lint::main(&args[1..]),
+        Some(mode @ "--lsp") => {
             eprintln!("error: {mode} is not in the Rust interpreter yet");
             2
         }

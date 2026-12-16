@@ -36,7 +36,25 @@ fn s(v: &str) -> String {
     quote(v)
 }
 
+thread_local! {
+    // Whether a group of one expression prints as the expression (see plain_program).
+    static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+// A program's tree with each group of one expression, (e), read as e: two
+// spellings that differ only in such parentheses print the same.
+pub fn plain_program(p: &Program) -> String {
+    PLAIN.with(|f| f.set(true));
+    let out = program(p);
+    PLAIN.with(|f| f.set(false));
+    out
+}
+
 pub fn expr(e: &Expr) -> String {
+    if let Expr::Block { stmts, style: '(' } = e {
+        if stmts.len() == 1 && PLAIN.with(|f| f.get()) && !matches!(&*stmts[0], Expr::StmDef { .. } | Expr::PatDef { .. } | Expr::TypeDef(_)) {
+            return expr(&stmts[0]);
+        }
+    }
     match e {
         Expr::Range { lo, second, hi } => Obj::new("t", "range").f("lo", expr(lo)).opt("second", second.as_ref().map(|x| expr(x))).opt("hi", hi.as_ref().map(|x| expr(x))).done(),
         Expr::Numeric(n) => Obj::new("t", "numeric").f("v", s(&number_text(n, false))).done(),
@@ -59,7 +77,9 @@ pub fn expr(e: &Expr) -> String {
             .opt("items", items.as_ref().map(|i| arr(i.iter().map(|x| expr(x)).collect())))
             .opt("declared", declared.as_ref().map(|d| arr(d.iter().map(|x| s(x)).collect())))
             .done(),
-        Expr::RecordAccess { rec, field, argument, scoped } => Obj::new("t", "recordAccess").f("rec", expr(rec)).f("field", s(field)).opt("argument", argument.as_ref().map(|x| expr(x))).flag("scoped", *scoped).done(),
+        // (A scoped access's field is its argument's spelling, which a plain
+        // tree leaves out.)
+        Expr::RecordAccess { rec, field, argument, scoped } => Obj::new("t", "recordAccess").f("rec", expr(rec)).f("field", if *scoped && PLAIN.with(|f| f.get()) { s("") } else { s(field) }).opt("argument", argument.as_ref().map(|x| expr(x))).flag("scoped", *scoped).done(),
         Expr::Pluck { rec, entries, values, quoted } => Obj::new("t", "pluck")
             .f("rec", expr(rec))
             .f("entries", arr(entries.iter().map(|x| match x {

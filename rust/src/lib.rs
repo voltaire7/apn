@@ -24,6 +24,8 @@ pub mod host;
 pub mod http;
 pub mod json;
 pub mod lexer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lint;
 pub mod numbers;
 pub mod p5;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +35,7 @@ pub mod printer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod repl;
 pub mod show;
+pub mod style;
 pub mod value;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod word_motion;

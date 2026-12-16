@@ -584,8 +584,15 @@ green (AGENTS.md, Run / verify):
    the bundle and the pages, `rust/web/` the page's and the editor's
    scripts), built by cargo for `wasm32-unknown-unknown` when a page is
    made; every Elm, browser and p5.js example's page shows what the
-   TypeScript one does in Chromium, but for clocks and randomness. Not yet:
-   `--lint`, `--lsp`, `--sk`; tests that drive the WebAssembly pages; and a
+   TypeScript one does in Chromium, but for clocks and randomness. `--lint`
+   reports parse errors and the house style (`style.rs`: the spacing, layout
+   and line-length findings match the TypeScript linter's on 4,000 sources
+   with style broken at random); parentheses are unnecessary where the
+   program parses to the same tree without them, but where the house style
+   keeps them (a lambda argument, an ascription, a section, a definition's
+   parameters, a type). Not yet: the linter's match, unused, division and
+   termination diagnostics; `--lsp`, `--sk`; tests that drive the
+   WebAssembly pages; and a
    block whose statement is a C call giving `[]` binds it in the list
    monad, where TypeScript runs it as a statement.
 

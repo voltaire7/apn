@@ -55,7 +55,7 @@ const STANDARD_NATIVES: &[(&str, usize)] = &[
 pub const METHODS: &[(&str, &str)] = &[("map", "map"), ("intrinsics.return", "return"), ("intrinsics.throw", "throw"), ("intrinsics.bind", ">>="), ("intrinsics.ap", "<*>")];
 
 // The built-in types (src/type-system.ts TYPE_NAMES, less the prelude's).
-const TYPE_NAMES: &[&str] = &[
+pub const TYPE_NAMES: &[&str] = &[
     "Int", "UInt", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Int128", "UInt128", "Char", "Float",
     "Float32", "Float64", "Fraction", "Complex", "ComplexExact", "Number", "Real", "Integer", "Exact", "Inexact", "Dynamic",
     "Mutable", "Pointer", "HashMap", "Bool", "String", "Record", "Function", "Type", "Variant", "IO",
