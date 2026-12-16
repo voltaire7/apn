@@ -12,6 +12,7 @@ mod describe;
 mod dump;
 mod editor;
 mod engine;
+mod ffi;
 mod error;
 mod highlight;
 mod http;

@@ -28,6 +28,7 @@ pub fn kind_name(v: &Value) -> &'static str {
         Value::Mutable(_) => "mutable",
         Value::Map(_) => "hashmap",
         Value::Pending(_) => "pending",
+        Value::Pointer(_) => "pointer",
         Value::Range(..) => "range",
     }
 }
@@ -322,6 +323,7 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             render_in(e, &inner, raw, ancestors)?
         }
         Value::Thunk(..) => "...".into(),
+        Value::Pointer(p) => format!("Pointer 0x{:x}", p.address),
         Value::Map(pairs) => {
             let items = list_of(pairs.iter().map(|(k, x)| list_of(vec![k.clone(), x.clone()])).collect());
             render_in(e, &items, false, ancestors)?

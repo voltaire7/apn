@@ -46,7 +46,7 @@ const MODELED: &[(&str, &str)] = &[
 const STANDARD_NATIVES: &[(&str, usize)] = &[
     ("readFile", 1), ("bracket", 3), ("withFile", 2), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
     ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0), ("toJson", 1), ("prettyJson", 1), ("fromJson", 1),
-    ("sendRequest", 5),
+    ("sendRequest", 5), ("withLibrary", 3), ("allocate", 2), ("peek", 2), ("poke", 3), ("offset", 2), ("nullPointer", 1),
 ];
 
 // The intrinsics that are methods, by the name each is bound to: a type's
@@ -855,6 +855,15 @@ impl Engine {
         r
     }
 
+    // A bound C function as APN calls it: a function of its parameters, or,
+    // taking none, a value computed at each read (see reference).
+    pub fn foreign(&mut self, symbol: Rc<str>, address: usize, parameters: Vec<String>, result: String, owner: Rc<std::cell::Cell<bool>>) -> V {
+        let kind = NativeKind::Foreign { symbol: symbol.clone(), address, parameters: parameters.clone().into(), result: result.as_str().into(), owner: owner.clone() };
+        Rc::new(Value::Native(Native { kind, arity: parameters.len() }, vec![]))
+    }
+    pub fn run_statement_value(&mut self, v: V) -> Result<V> {
+        self.run_stmt(v)
+    }
     // A statement's value: an action runs (its result the value).
     // (An undecided value runs as IO: return 5 is an action there.)
     fn run_stmt(&mut self, v: V) -> Result<V> {
@@ -3162,6 +3171,13 @@ impl Engine {
     pub fn reference(&mut self, v: &V) -> Result<V> {
         let mut v = v.clone();
         loop {
+            // (A C function of no arguments is called where it is read, again
+            // at each read: c.tick + c.tick calls it twice.)
+            if let Value::Native(Native { kind: NativeKind::Foreign { symbol, address, result, owner, .. }, arity: 0 }, _) = &*v {
+                let (symbol, address, result, owner) = (symbol.clone(), *address, result.clone(), owner.clone());
+                v = crate::ffi::invoke(self, &symbol, address, &[], &result, &owner, &[])?;
+                continue;
+            }
             let Value::Thunk(cell, _) = &*v else { return Ok(v) };
             if self.depth > STACK_LIMIT {
                 return err("call stack overflow");
@@ -4045,6 +4061,10 @@ impl Engine {
                 }
                 match &n.kind {
                     NativeKind::Named(name) => self.call_native(name, args),
+                    NativeKind::Foreign { symbol, address, parameters, result, owner } => {
+                        let (symbol, address, parameters, result, owner) = (symbol.clone(), *address, parameters.clone(), result.clone(), owner.clone());
+                        Ok(Step::Val(crate::ffi::invoke(self, &symbol, address, &parameters, &result, &owner, &args)?))
+                    }
                     NativeKind::Contract { target, from, to } => {
                         let (target, from, written) = (target.clone(), from.clone(), to.clone());
                         let mut to = written.clone();
@@ -5006,6 +5026,7 @@ impl Engine {
             Value::Str(s, at) => *at < s.len(),
             Value::Record(f) => !f.is_empty(),
             Value::Map(p) => !p.is_empty(),
+            Value::Pointer(p) => p.address != 0,
             _ => true,
         })
     }
@@ -6831,6 +6852,7 @@ impl Engine {
             "Type" => self.is_type_value(&x)?.then_some(x.clone()),
             "Variant" => matches!(&*x, Value::Variant { .. }).then_some(x.clone()),
             "Function" => Engine::callable(&x).then_some(x.clone()),
+            "Pointer" => matches!(&*x, Value::Pointer(_)).then_some(x.clone()),
             "IO" => match &*x {
                 Value::Io(_) => Some(x.clone()),
                 Value::Pending(_) => Some(self.realize(&x, "IO")?),
@@ -7147,6 +7169,7 @@ impl Engine {
                 let description = crate::describe::describe(self, &v, false);
                 return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "Function".into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: Some(description.into()), read: false }))));
             }
+            Value::Pointer(_) => "Pointer",
             _ => "Function",
         }))
     }
@@ -7443,6 +7466,8 @@ impl Engine {
             return Ok(x);
         }
         match &*s {
+            // (A Pointer's zero is the null pointer.)
+            Value::Type(t) if t.family.is_none() && t.arguments.is_empty() && &*t.name == "Pointer" => crate::ffi::native(self, "nullPointer", &[]),
             // (A numeric type's zero is of that type: Int8's 0 keeps its range.)
             Value::Type(t) if t.family.is_none() && t.arguments.is_empty() && numbers::numeric_type_name(&t.name) && !matches!(&*t.name, "Char" | "Fraction" | "Complex" | "ComplexExact" | "Inexact") => {
                 let name = t.name.clone();
@@ -7994,6 +8019,8 @@ impl Engine {
                 let (a, b) = (a.clone(), b.clone());
                 self.functions_within(&a, &b)? && self.functions_within(&b, &a)?
             }
+            // (Pointers are equal at one address.)
+            (Value::Pointer(p), Value::Pointer(q)) => p.address == q.address,
             _ => Rc::ptr_eq(&a, &b),
         })
     }
@@ -9115,6 +9142,14 @@ impl Engine {
                 let (target, value) = (args[0].clone(), args[1].clone());
                 return Ok(self.action(move |e| {
                     let cell = e.reference(&target)?;
+                    // (An allocation takes a value of the type it holds.)
+                    if let Value::Pointer(p) = &*cell {
+                        if e.checking.is_some() {
+                            return Err(e.unknown());
+                        }
+                        let p = p.clone();
+                        return Ok(IoStep::Done(crate::ffi::set(e, &p, &value)?));
+                    }
                     let Value::Mutable(c) = &*cell else { return err("set expects a Mutable target") };
                     // (Read against the old contents before the cell changes,
                     // afresh at each run: set c (c + 1) run twice adds 2.)
@@ -9539,6 +9574,14 @@ impl Engine {
                         ("body".into(), string(&r.body)),
                     ]))))
                 }));
+            }
+            // (C interop's natives, values as in TypeScript; a static run
+            // touches no memory and opens no library.)
+            "withLibrary" | "allocate" | "peek" | "poke" | "offset" | "nullPointer" => {
+                if self.checking.is_some() && !matches!(name, "nullPointer" | "offset") {
+                    return Err(self.unknown());
+                }
+                return Ok(Step::Val(crate::ffi::native(self, name, &args)?));
             }
             "readFile" => {
                 let path = self.text_of(&a).map_err(|_| runtime("readFile expects strings"))?;

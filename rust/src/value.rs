@@ -185,6 +185,9 @@ pub enum NativeKind {
     // A function under a function type's contract (f : Int -> Int): its
     // argument made a from, its result a to.
     Contract { target: V, from: V, to: V },
+    // A C function a library binds (see ffi.rs): its symbol, address,
+    // parameter and result types, and whether its library is closed.
+    Foreign { symbol: Rc<str>, address: usize, parameters: Rc<[String]>, result: Rc<str>, owner: Rc<std::cell::Cell<bool>> },
 }
 
 #[derive(Clone)]
@@ -269,6 +272,8 @@ pub enum Value {
     Thunk(RefCell<Thunk>, Option<Written>),
     // A HashMap: its pairs, each key once, in the order first inserted.
     Map(Vec<(V, V)>),
+    // An address in native memory (see ffi.rs).
+    Pointer(Rc<crate::ffi::Pointer>),
     // A value no monad has been decided for yet: return x, throw e, and a
     // bind on one, made in the monad a context names (see Engine::realize).
     Pending(Rc<Pending>),

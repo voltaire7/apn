@@ -574,8 +574,13 @@ green (AGENTS.md, Run / verify):
    program; Ctrl+C stops an evaluation at the engine's next step. `fetch`
    reads `data:` URLs itself, speaks `http://` over a socket and hands
    `https://` to the host's `curl` (TLS is not in Rust's standard library);
-   `--no-prelude` leaves the intrinsics alone. Not yet: `--lint`, `--lsp`,
-   `--html`, `--site`, `--sk`, FFI.
+   `--no-prelude` leaves the intrinsics alone. C interop (`ffi.rs`) opens a
+   library with the C library's `dlopen` and calls a function by passing its
+   integer and float arguments in their register classes, one call shape per
+   result class (x86-64 and AArch64, up to six integer and eight float
+   arguments). Not yet: `--lint`, `--lsp`, `--html`, `--site`, `--sk`; and
+   a block whose statement is a C call giving `[]` binds it in the list
+   monad, where TypeScript runs it as a statement.
 
 The free-symbol sessions (`planned.jsonl`) pass only here; corpus sessions
 that expect the TypeScript interpreter's unbound-name error where 5b makes a

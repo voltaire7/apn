@@ -255,7 +255,9 @@ pub fn format_error(e: &Error, source: Option<&str>, color: bool) -> String {
         if line <= lines.len() {
             out.push(show(line));
         }
-        let caret = format!("{}{}", " ".repeat(col.saturating_sub(1)), "^".repeat(e.len.unwrap_or(1).max(1)));
+        // (A place spanning lines is marked to the end of its first.)
+        let rest = lines.get(line - 1).map(|l| l.chars().count() + 1).unwrap_or(col).saturating_sub(col).max(1);
+        let caret = format!("{}{}", " ".repeat(col.saturating_sub(1)), "^".repeat(e.len.unwrap_or(1).clamp(1, rest)));
         out.push(format!("{}{}", paint(dim, &format!("{} | ", " ".repeat(gutter))), paint(green, &caret)));
         if line < lines.len() {
             out.push(show(line + 1));

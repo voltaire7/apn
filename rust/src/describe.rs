@@ -796,6 +796,7 @@ impl<'a> D<'a> {
         match &**v {
             Value::Num(n, t) => self.named(numbers::numeric_type(n, t.as_deref()), vec![]),
             Value::Type(_) => self.named("Type", vec![]),
+            Value::Pointer(_) => self.named("Pointer", vec![]),
             Value::Thunk(cell, _) => {
                 let state = match &*cell.borrow() {
                     Thunk::Done(x) => Ok(x.clone()),
@@ -837,6 +838,14 @@ impl<'a> D<'a> {
                     }
                     NativeKind::Named(name) => self.native(name, n.arity),
                     NativeKind::Constructor { .. } => self.fresh(),
+                    // (A C function: its parameter and result types.)
+                    NativeKind::Foreign { parameters, result, .. } => {
+                        let r = self.named(result, vec![]);
+                        parameters.iter().rev().fold(r, |to, p| {
+                            let from = self.named(p, vec![]);
+                            self.arrow(from, to)
+                        })
+                    }
                 };
                 for arg in applied {
                     let x = self.inspect(arg);

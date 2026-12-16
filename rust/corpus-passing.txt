@@ -5,6 +5,7 @@ ascription.jsonl 1-55
 association-list-lookup.jsonl 1-18
 bigint.jsonl 1-37
 brace-lambda.jsonl 1-6
+c-interop.jsonl 1
 cli-options.jsonl 1-2
 collection-shapes.jsonl 1-40
 combinator.jsonl 1-32
@@ -107,4 +108,4 @@ variant-index.jsonl 1-15
 variant-type.jsonl 1-34
 vect-pattern.jsonl 1-35
 wildcard-schema.jsonl 1-35
-zero-initialization.jsonl 1-58 60-95
+zero-initialization.jsonl 1-95
