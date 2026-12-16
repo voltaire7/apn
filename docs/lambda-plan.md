@@ -528,14 +528,14 @@ green (AGENTS.md, Run / verify):
    partly applied function shown as what is left of it, a list of text's
    Chars named String where a type variable read off text names it,
    overloads that differ only in result type, methods shown with their
-   instances, `step`. 4,796 of 4,943 corpus sessions pass (December 2026),
+   instances, `step`. 4,815 of 4,943 corpus sessions pass (December 2026),
    and
    `examples/features.apn` runs to its end; `apn --corpus --verbose` lists
    the others, checked ones marked (they wait for step 4). Until the checker
    exists, an undecided value is decided by `describeType`'s inference of
    its expression where TypeScript reads the checker's. Of the rest, about
    half need the checker (sessions run checked, or expecting a type error);
-   of the 147 sessions left, most need inference (step 4): typed patterns
+   of the 128 sessions left, most need inference (step 4): typed patterns
    that choose by the type the checker inferred for code not yet run
    (`map f xs`), a choice used as each type it may be. A typed pattern
    decides by the parts already known (a literal `"a"` is no `Int`). 108 of the 121 programs in
@@ -563,6 +563,16 @@ green (AGENTS.md, Run / verify):
    a choice used as each type it may be).
 5. The command line, the REPL, the modules and the effects that need the host
    (files, HTTP, FFI); then `apn` runs the Rust interpreter and `src/` goes.
+   Started: `cli.rs` takes the TypeScript command line's options, checks a
+   file before running it (`--check` checks alone) and shows a failure as
+   `formatError` does, at the place the parser recorded for the innermost
+   expression the program wrote; `repl.rs` is the REPL's line loop (piped
+   input, and a terminal until the line editor is ported), its `:help` the
+   file `src/repl-help.txt` both interpreters read, and `repl` opens it from
+   a program. `fetch` reads `data:` URLs itself, speaks `http://` over a
+   socket and hands `https://` to the host's `curl` (TLS is not in Rust's
+   standard library). Not yet: the line editor, `--lint`, `--lsp`, `--html`,
+   `--site`, `--no-prelude`, `--sk`, FFI.
 
 The free-symbol sessions (`planned.jsonl`) pass only here; corpus sessions
 that expect the TypeScript interpreter's unbound-name error where 5b makes a
