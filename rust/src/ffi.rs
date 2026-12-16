@@ -27,12 +27,30 @@ pub struct Pointer {
     pub owner: Option<Rc<Cell<bool>>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(target_os = "linux", link(name = "dl"))]
 extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
     fn dlerror() -> *const c_char;
+}
+// (A browser opens no C library.)
+#[cfg(target_arch = "wasm32")]
+unsafe fn dlopen(_: *const c_char, _: c_int) -> *mut c_void {
+    std::ptr::null_mut()
+}
+#[cfg(target_arch = "wasm32")]
+unsafe fn dlsym(_: *mut c_void, _: *const c_char) -> *mut c_void {
+    std::ptr::null_mut()
+}
+#[cfg(target_arch = "wasm32")]
+unsafe fn dlclose(_: *mut c_void) -> c_int {
+    0
+}
+#[cfg(target_arch = "wasm32")]
+unsafe fn dlerror() -> *const c_char {
+    c"C libraries open only in the command-line runtime".as_ptr()
 }
 const RTLD_NOW: c_int = 2;
 

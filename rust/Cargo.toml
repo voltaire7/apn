@@ -3,6 +3,16 @@ name = "apn"
 version = "0.1.0"
 edition = "2021"
 
+# The library is also built as WebAssembly for the browser:
+#     cargo build --release --target wasm32-unknown-unknown --lib
+[lib]
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "apn"
+path = "src/main.rs"
+
 [dependencies]
 
 [profile.release]

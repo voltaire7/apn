@@ -1,30 +1,7 @@
 // The Rust interpreter (docs/lambda-plan.md, step 6): the command line of
 // cli.rs, as the TypeScript apn's; `apn --ast FILE...` prints each parsed (see dump.rs); `apn --corpus [--update] [--verbose] [NAME.jsonl ...]` replays the
 // corpus (see corpus.rs).
-// (Parts are built before the engine uses them.)
-#![allow(dead_code)]
-
-mod ast;
-mod bigint;
-mod cli;
-mod corpus;
-mod describe;
-mod dump;
-mod editor;
-mod engine;
-mod ffi;
-mod error;
-mod highlight;
-mod http;
-mod json;
-mod lexer;
-mod numbers;
-mod parser;
-mod printer;
-mod repl;
-mod show;
-mod value;
-mod word_motion;
+use apn::{cli, corpus, dump, highlight, parser};
 
 fn main() {
     // (Deep recursion is a program's right: the evaluator runs on a large stack.)

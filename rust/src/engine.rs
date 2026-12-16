@@ -159,6 +159,8 @@ pub struct Engine {
     pub stdin: Option<String>,
     // What getArgs gives: the command line's arguments after the program.
     pub args: Vec<String>,
+    // Where files are read: the disk, or a browser's bundle.
+    pub files: crate::files::Files,
     // Whether the program is a file run once, not a REPL's entries.
     pub file: bool,
     // The REPL session repl opens, where the command line gives one.
@@ -192,7 +194,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -746,18 +748,14 @@ impl Engine {
 
     // ---- modules
 
-    fn library() -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../lib")
-    }
-
     // The module a path names from a folder: a file (name.apn), else a
     // folder's entries; the standard library's are std/name.
     // A module by its name: name.apn, else a name/ folder, here, then in
     // the parent folders up to the program's.
     fn resolve(&self, spec: &str) -> Option<(String, Option<std::path::PathBuf>, Vec<(String, String)>)> {
         if spec != "std" && !spec.starts_with("std/") {
-            let top = std::fs::canonicalize(&self.program_dir).ok();
-            let mut dir = std::fs::canonicalize(&self.source_dir).ok()?;
+            let top = self.files.canonical(&self.program_dir);
+            let mut dir = self.files.canonical(&self.source_dir)?;
             loop {
                 if let Some(found) = self.resolve_in(spec, &dir) {
                     return Some(found);
@@ -772,29 +770,25 @@ impl Engine {
     }
     fn resolve_in(&self, spec: &str, dir: &std::path::Path) -> Option<(String, Option<std::path::PathBuf>, Vec<(String, String)>)> {
         let (base, name, std) = if spec == "std" {
-            (Engine::library().join("std"), String::new(), true)
+            (self.files.std_dir(), String::new(), true)
         } else if let Some(rest) = spec.strip_prefix("std/") {
-            (Engine::library().join("std"), rest.to_string(), true)
+            (self.files.std_dir(), rest.to_string(), true)
         } else {
-            (dir.to_path_buf(), spec.to_string(), dir.starts_with(Engine::library()))
+            (dir.to_path_buf(), spec.to_string(), self.files.canonical(dir).is_some_and(|d| self.files.canonical(&self.files.library()).is_some_and(|l| d.starts_with(l))))
         };
         let file = base.join(format!("{}.apn", name));
-        if !name.is_empty() && file.is_file() {
-            let key = std::fs::canonicalize(&file).ok()?.display().to_string();
+        if !name.is_empty() && self.files.is_file(&file) {
+            let key = self.files.canonical(&file)?.display().to_string();
             return Some((key, Some(file), vec![]));
         }
         let folder = if name.is_empty() { base.clone() } else { base.join(&name) };
-        let mut listed: Vec<String> = std::fs::read_dir(&folder).ok()?.filter_map(|e| {
-            let e = e.ok()?;
-            let n = e.file_name().into_string().ok()?;
-            if e.path().is_dir() { Some(n) } else { n.strip_suffix(".apn").map(str::to_string) }
-        }).collect();
+        let mut listed: Vec<String> = self.files.read_dir(&folder)?.into_iter().filter_map(|(n, dir)| if dir { Some(n) } else { n.strip_suffix(".apn").map(str::to_string) }).collect();
         listed.sort();
         listed.dedup();
         if listed.is_empty() {
             return None;
         }
-        let key = std::fs::canonicalize(&folder).ok()?.display().to_string() + "/";
+        let key = self.files.canonical(&folder)?.display().to_string() + "/";
         let prefix = if std { if spec == "std" { "std/".to_string() } else { format!("{}/", spec) } } else { format!("{}/", spec) };
         Some((key, None, listed.into_iter().map(|n| (n.clone(), format!("{}{}", prefix, n))).collect()))
     }
@@ -846,7 +840,7 @@ impl Engine {
     // A module file runs against the prelude only: its value is its last
     // statement's.
     fn run_module_file(&mut self, path: &std::path::Path) -> Result<V> {
-        let source = std::fs::read_to_string(path).map_err(|_| runtime(format!("load: cannot read '{}'", path.display())))?;
+        let source = self.files.read(path).map_err(|_| runtime(format!("load: cannot read '{}'", path.display())))?;
         let program = parser::parse(&source)?;
         let mut env = scope(Some(&self.standard), false);
         let saved = std::mem::replace(&mut self.source_dir, path.parent().map(|p| p.to_path_buf()).unwrap_or_default());
@@ -9349,9 +9343,9 @@ impl Engine {
             "intrinsics.readFileFrom" => {
                 let name = self.text_of(&a).map_err(|_| runtime("readFileFrom expects a file path string"))?;
                 let dir = self.source_dir.clone();
-                return Ok(self.action(move |_| {
+                return Ok(self.action(move |e| {
                     let path = if name.starts_with('/') { std::path::PathBuf::from(&name) } else { dir.join(&name) };
-                    match std::fs::read_to_string(&path) {
+                    match e.files.read(&path) {
                         Ok(text) => Ok(IoStep::Done(string(&text))),
                         Err(_) => err(format!("readFileFrom: cannot read '{}' (looked in '{}')", name, absolute_path(&path).display())),
                     }
@@ -9361,7 +9355,7 @@ impl Engine {
                 let name = self.text_of(&a)?;
                 return Ok(self.action(move |e| {
                     let path = if name.starts_with('/') { std::path::PathBuf::from(&name) } else { e.source_dir.join(&name) };
-                    if !path.is_file() {
+                    if !e.files.is_file(&path) {
                         return err(format!("load: cannot read '{}' (looked in '{}')", name, absolute_path(&path).display()));
                     }
                     Ok(IoStep::Done(e.run_module_file(&path)?))
@@ -9585,7 +9579,7 @@ impl Engine {
             }
             "readFile" => {
                 let path = self.text_of(&a).map_err(|_| runtime("readFile expects strings"))?;
-                return Ok(self.action(move |_| match std::fs::read_to_string(&path) {
+                return Ok(self.action(move |e| match e.files.read(std::path::Path::new(&path)) {
                     Ok(t) => Ok(IoStep::Done(string(&t))),
                     Err(e) => err(format!("readFile: {}: readfile '{}'", e, path)),
                 }));
