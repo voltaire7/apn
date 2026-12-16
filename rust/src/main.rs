@@ -22,6 +22,7 @@ mod printer;
 mod repl;
 mod show;
 mod value;
+mod word_motion;
 
 fn main() {
     // (Deep recursion is a program's right: the evaluator runs on a large stack.)
