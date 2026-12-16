@@ -12,6 +12,7 @@ mod describe;
 mod dump;
 mod engine;
 mod error;
+mod highlight;
 mod http;
 mod json;
 mod lexer;
@@ -36,6 +37,17 @@ fn run() -> i32 {
             match parser::parse(&text) {
                 Ok(p) => println!("{}", dump::program(&p)),
                 Err(e) => println!("error {}", e),
+            }
+        }
+        return 0;
+    }
+    // (--tokens FILE...: the highlighter's tokens, to compare with
+    // src/highlight.ts.)
+    if args.first().map(String::as_str) == Some("--tokens") {
+        for file in &args[1..] {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            for t in highlight::tokens(&text, &mut vec![0]) {
+                println!("{} {} {} {}", t.line, t.start, t.length, t.kind);
             }
         }
         return 0;
