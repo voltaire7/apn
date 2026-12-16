@@ -9205,7 +9205,7 @@ impl Engine {
                     let path = if name.starts_with('/') { std::path::PathBuf::from(&name) } else { dir.join(&name) };
                     match std::fs::read_to_string(&path) {
                         Ok(text) => Ok(IoStep::Done(string(&text))),
-                        Err(_) => err(format!("readFileFrom: cannot read '{}' (looked in '{}')", name, path.display())),
+                        Err(_) => err(format!("readFileFrom: cannot read '{}' (looked in '{}')", name, absolute_path(&path).display())),
                     }
                 }));
             }
@@ -9214,7 +9214,7 @@ impl Engine {
                 return Ok(self.action(move |e| {
                     let path = if name.starts_with('/') { std::path::PathBuf::from(&name) } else { e.source_dir.join(&name) };
                     if !path.is_file() {
-                        return err(format!("load: cannot read '{}' (looked in '{}')", name.trim_end_matches(".apn"), path.display()));
+                        return err(format!("load: cannot read '{}' (looked in '{}')", name, absolute_path(&path).display()));
                     }
                     Ok(IoStep::Done(e.run_module_file(&path)?))
                 }));
@@ -9390,7 +9390,7 @@ impl Engine {
                 let path = self.text_of(&a).map_err(|_| runtime("readFile expects strings"))?;
                 return Ok(self.action(move |_| match std::fs::read_to_string(&path) {
                     Ok(t) => Ok(IoStep::Done(string(&t))),
-                    Err(e) => err(format!("readFile: {}", e)),
+                    Err(e) => err(format!("readFile: {}: readfile '{}'", e, path)),
                 }));
             }
             "chars" => {
@@ -10842,6 +10842,23 @@ fn expr_pattern(e: &E) -> Option<Pattern> {
     })
 }
 
+// A path made absolute and normal, its . and .. read (as the TypeScript
+// interpreter names a file it looked for).
+fn absolute_path(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let whole = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
+    let mut out = std::path::PathBuf::new();
+    for c in whole.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
 // Whether a body is fail message, written there: what it gives is its
 // failure.
 fn fails_directly(body: &E) -> bool {
