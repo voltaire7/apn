@@ -18,13 +18,17 @@ pub struct Error {
     pub message: String,
     pub pos: Option<usize>,
     pub hint: Option<String>,
+    // How many characters from pos, and the source pos is in, where the
+    // failure took the place of an expression (see parser::location).
+    pub len: Option<usize>,
+    pub src: Option<std::rc::Rc<str>>,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub fn new(kind: Kind, message: impl Into<String>, pos: Option<usize>) -> Error {
-        Error { kind, message: message.into(), pos, hint: None }
+        Error { kind, message: message.into(), pos, hint: None, len: None, src: None }
     }
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(hint.into());

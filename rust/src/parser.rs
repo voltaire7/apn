@@ -144,6 +144,8 @@ pub struct Program {
 struct Parser {
     toks: Rc<Vec<Token>>,
     src: Rc<Vec<char>>,
+    // The source, where expressions' places are recorded (not the prelude's).
+    text: Option<Rc<str>>,
     i: usize,
     seen: usize,
     fixities: Rc<Fixities>,
@@ -606,6 +608,7 @@ impl Parser {
         Parser {
             toks,
             src,
+            text: None,
             i: 0,
             seen: 0,
             fixities,
@@ -1069,7 +1072,13 @@ impl Parser {
 
     fn parse_expr(&mut self) -> Result<E> {
         self.skip_continuation();
-        self.parse_pipe()
+        let start = self.peek().pos;
+        let e = self.parse_pipe()?;
+        if let Some(text) = self.text.clone() {
+            let end = self.peek().pos.max(start + 1);
+            crate::ast::record_location(&e, start, end, &text);
+        }
+        Ok(e)
     }
     fn skip_continuation(&mut self) -> bool {
         let mut j = self.i;
@@ -3635,6 +3644,9 @@ pub fn parse(src: &str) -> Result<Program> {
     declare_fixities(&toks, &mut fixities)?;
     let chars: Vec<char> = src.chars().collect();
     let mut p = Parser::new(Rc::new(toks), Rc::new(chars), Rc::new(fixities.clone()));
+    if crate::ast::RECORDING.with(|r| r.get()) {
+        p.text = Some(src.into());
+    }
     p.check_colons()?;
     let mut out = p.parse_top_level()?;
     p.apply_declarations_top(&mut out)?;

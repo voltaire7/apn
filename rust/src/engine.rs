@@ -157,6 +157,8 @@ pub struct Engine {
     standard: Env,
     // What readStdin gives, where the host's stdin is not read (the corpus).
     pub stdin: Option<String>,
+    // What getArgs gives: the command line's arguments after the program.
+    pub args: Vec<String>,
 }
 
 fn err<T>(message: impl Into<String>) -> Result<T> {
@@ -179,8 +181,13 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None };
-        let prelude = parser::parse(parser::PRELUDE_SOURCE)?;
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![] };
+        let prelude = crate::ast::RECORDING.with(|r| {
+            r.set(false);
+            let p = parser::parse(parser::PRELUDE_SOURCE);
+            r.set(true);
+            p
+        })?;
         let modeled: HashSet<&str> = MODELED.iter().map(|(n, _)| *n).collect();
         let (definitions, statements): (Vec<TopLevel>, Vec<TopLevel>) = prelude.statements.into_iter().partition(|s| matches!(s, TopLevel::Def { name, .. } if modeled.contains(&**name)));
         let mut env = engine.program.clone();
@@ -205,7 +212,12 @@ impl Engine {
                 engine.program.root().set(name, v);
             }
         }
-        let do_program = parser::parse(DO_SOURCE)?;
+        let do_program = crate::ast::RECORDING.with(|r| {
+            r.set(false);
+            let p = parser::parse(DO_SOURCE);
+            r.set(true);
+            p
+        })?;
         let mut env = engine.program.clone();
         engine.run_in(&do_program.statements, &do_program.fixities, &mut env)?;
         engine.program = env;
@@ -253,6 +265,11 @@ impl Engine {
         nil()
     }
 
+    // A program checked without running it (apn --check).
+    pub fn check_only(&mut self, source: &str) -> Result<()> {
+        let program = parser::parse(source)?;
+        self.check(&program)
+    }
     // A program run in this engine's scope: its value, its last statement's.
     pub fn run(&mut self, source: &str) -> Result<V> {
         let program = parser::parse(source)?;
@@ -3184,6 +3201,19 @@ impl Engine {
         }
         let r = self.eval_loop(e.clone(), env.clone());
         self.depth -= 1;
+        // (A failure with no place of its own, fail "x" or head [], is where
+        // the innermost expression the program wrote that ran it is.)
+        let r = match r {
+            Err(mut error) if error.pos.is_none() && matches!(error.kind, Kind::Runtime | Kind::Type) => {
+                if let Some((start, end, src)) = crate::ast::location(e) {
+                    error.pos = Some(start);
+                    error.len = Some(end - start);
+                    error.src = Some(src);
+                }
+                Err(error)
+            }
+            r => r,
+        };
         // (An undecided value from code inferred to be in a monad is in that
         // monad: c ? return x : Err e is a Result.)
         match r {
@@ -9303,8 +9333,19 @@ impl Engine {
                 let which = name.to_string();
                 return Ok(self.action(move |e| {
                     // (A static run knows no clock, no chance, no terminal.)
-                    if e.checking.is_some() && (matches!(which.as_str(), "currentTime" | "zoneOffset" | "entropy") || which == "readStdin" && e.stdin.is_none()) {
+                    if e.checking.is_some() && matches!(which.as_str(), "currentTime" | "zoneOffset" | "entropy") {
                         return Err(e.unknown());
+                    }
+                    // (Input is read once, where it is first asked for: a static
+                    // run reads what the run will, unless it is a terminal.)
+                    if which == "readStdin" && e.stdin.is_none() {
+                        use std::io::IsTerminal;
+                        if e.checking.is_some() && std::io::stdin().is_terminal() {
+                            return Err(e.unknown());
+                        }
+                        let mut text = String::new();
+                        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
+                        e.stdin = Some(text);
                     }
                     Ok(IoStep::Done(match which.as_str() {
                         "currentTime" => int(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)),
@@ -9315,15 +9356,8 @@ impl Engine {
                             h.write_u64(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0));
                             int((h.finish() & 0xffff_ffff) as i64)
                         }
-                        "getArgs" => nil(),
-                        _ => match &e.stdin {
-                            Some(t) => string(t),
-                            None => {
-                                let mut text = String::new();
-                                let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
-                                string(&text)
-                            }
-                        },
+                        "getArgs" => list_of(e.args.iter().map(|a| string(a)).collect()),
+                        _ => string(e.stdin.as_deref().unwrap_or_default()),
                     }))
                 }));
             }
@@ -11045,7 +11079,11 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
                 }
                 head = g;
             }
-            let found = unbound_expr(a, bound, env, e);
+            // (A list written as an argument, binding nothing, is code the
+            // callee may never evaluate, toAST [f x + 1]; where it is
+            // evaluated the run reads its names.)
+            let code = matches!(&**a, Expr::List { v, types: false } if !v.iter().any(|x| item_binds(x) || matches!(&**x, Expr::PatDef { .. })));
+            let found = if code { None } else { unbound_expr(a, bound, env, e) };
             bound.truncate(at);
             found
         }

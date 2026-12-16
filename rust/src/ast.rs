@@ -223,6 +223,49 @@ fn clause_bodies(e: &Expr) -> Vec<E> {
 }
 
 // The expression with each direct subexpression replaced by f's.
+// Where each expression a program wrote is (start and end, as character
+// indices, and its source), for a failure to name: weakly, so an
+// expression no program holds any more is forgotten.
+type Place = (std::rc::Weak<Expr>, usize, usize, Rc<str>);
+thread_local! {
+    static LOCATIONS: std::cell::RefCell<std::collections::HashMap<usize, Place>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    // Whether parsing records places (not while the prelude is read).
+    pub static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+pub fn record_location(e: &E, start: usize, end: usize, text: &Rc<str>) {
+    LOCATIONS.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.len() > 1 << 16 && l.len().is_power_of_two() {
+            l.retain(|_, (w, ..)| w.strong_count() > 0);
+        }
+        l.entry(Rc::as_ptr(e) as usize).or_insert((Rc::downgrade(e), start, end, text.clone()));
+    });
+}
+// Where an expression was written: its start, end and source (a
+// parenthesized one's, where its parentheses are not recorded).
+pub fn location(e: &E) -> Option<(usize, usize, Rc<str>)> {
+    if let Expr::Block { stmts, .. } = &**e {
+        if let [one] = stmts.as_slice() {
+            if let Some(found) = location(one) {
+                return Some(found);
+            }
+        }
+    }
+    LOCATIONS.with(|l| {
+        let l = l.borrow();
+        let (w, start, end, text) = l.get(&(Rc::as_ptr(e) as usize))?;
+        w.upgrade().filter(|x| Rc::ptr_eq(x, e)).map(|_| (*start, *end, text.clone()))
+    })
+}
+
+// The place of an expression rebuilt from another (a pass rewriting the
+// tree), where the other has one.
+fn copy_location(from: &E, to: &E) {
+    if let Some((start, end, text)) = LOCATIONS.with(|l| l.borrow().get(&(Rc::as_ptr(from) as usize)).filter(|(w, ..)| w.upgrade().is_some_and(|x| Rc::ptr_eq(&x, from))).map(|(_, s, e, t)| (*s, *e, t.clone()))) {
+        record_location(to, start, end, &text);
+    }
+}
+
 pub fn map_children(e: &E, f: &mut dyn FnMut(&E) -> E) -> E {
     let new = match &**e {
         Expr::Range { lo, second, hi } => Expr::Range { lo: f(lo), second: second.as_ref().map(&mut *f), hi: hi.as_ref().map(&mut *f) },
@@ -257,7 +300,9 @@ pub fn map_children(e: &E, f: &mut dyn FnMut(&E) -> E) -> E {
         },
         _ => return e.clone(),
     };
-    rc(new)
+    let made = rc(new);
+    copy_location(e, &made);
+    made
 }
 
 // Code with names renamed, as written (no scope is consulted).
