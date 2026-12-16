@@ -6658,7 +6658,10 @@ impl Engine {
                     None => checked.push(f.clone()),
                 }
             }
-            return Ok(Some(Rc::new(Value::Variant { tag: tag.clone(), fields: checked, family: Some(f.clone()) })));
+            // (It is of the type it was made as: None : Option Int.)
+            let made = Rc::new(Value::Variant { tag: tag.clone(), fields: checked, family: Some(f.clone()) });
+            self.remember_type(&made, t.clone());
+            return Ok(Some(made));
         }
         let x = self.force(v)?;
         if numbers::numeric_type_name(&ty.name) && !matches!(&*ty.name, "Number" | "Complex") {

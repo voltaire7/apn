@@ -91,7 +91,7 @@ strict-checking.jsonl 1
 sugar.jsonl 1-190
 syntax.jsonl 1-120
 tail-call.jsonl 1-10
-template-application.jsonl 1-74 76-208
+template-application.jsonl 1-208
 ternary.jsonl 1-10
 top-level-layout.jsonl 1-5
 truthiness.jsonl 1-22
