@@ -24,6 +24,12 @@ impl Json {
             _ => None,
         }
     }
+    pub fn num(&self) -> Option<f64> {
+        match self {
+            Json::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
     pub fn bool(&self) -> bool {
         matches!(self, Json::Bool(true))
     }

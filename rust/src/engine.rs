@@ -5749,6 +5749,10 @@ impl Engine {
         }
         out
     }
+    // The value the program's scope binds to a name.
+    pub fn bound_value(&self, name: &str) -> Option<V> {
+        self.program.get(name)
+    }
     // Whether a value is a module an import gave.
     pub fn is_module(&self, v: &V) -> bool {
         self.modules.values().any(|m| Rc::ptr_eq(m, v))
@@ -8740,13 +8744,7 @@ impl Engine {
     // What the program prints: kept for its caller, or written out at once.
     pub fn write(&mut self, text: &str, newline: bool) {
         if self.echo {
-            use std::io::Write;
-            let mut out = std::io::stdout().lock();
-            let _ = out.write_all(text.as_bytes());
-            if newline {
-                let _ = out.write_all(b"\n");
-            }
-            let _ = out.flush();
+            crate::host::print(text, newline);
             return;
         }
         self.stdout.push_str(text);
@@ -9459,14 +9457,9 @@ impl Engine {
                         e.stdin = Some(text);
                     }
                     Ok(IoStep::Done(match which.as_str() {
-                        "currentTime" => int(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)),
+                        "currentTime" => int(crate::host::now_ms()),
                         "zoneOffset" => int(0),
-                        "entropy" => {
-                            use std::hash::{BuildHasher, Hasher};
-                            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-                            h.write_u64(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0));
-                            int((h.finish() & 0xffff_ffff) as i64)
-                        }
+                        "entropy" => int(crate::host::entropy()),
                         "getArgs" => list_of(e.args.iter().map(|a| string(a)).collect()),
                         _ => string(e.stdin.as_deref().unwrap_or_default()),
                     }))
@@ -10609,7 +10602,7 @@ fn range_item(lo: &Numeric, step: &Numeric, n: u64) -> Result<Numeric> {
 // An APN value for JSON text (src/json.ts): objects their [key,value]
 // pairs (a repeated key keeps its last value), arrays lists, integers exact,
 // other numbers Floats, null [].
-fn from_json(text: &str, name: &str) -> Result<V> {
+pub fn from_json(text: &str, name: &str) -> Result<V> {
     let chars: Vec<char> = text.chars().collect();
     let mut pos = 0;
     let fail = |m: String, pos: usize| -> Result<V> { err(format!("{name}: {m} at position {pos}")) };

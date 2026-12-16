@@ -20,6 +20,7 @@ pub mod ffi;
 pub mod files;
 pub mod error;
 pub mod highlight;
+pub mod host;
 pub mod http;
 pub mod json;
 pub mod lexer;
@@ -32,3 +33,5 @@ pub mod show;
 pub mod value;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod word_motion;
+#[cfg(target_arch = "wasm32")]
+pub mod web;

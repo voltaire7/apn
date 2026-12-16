@@ -1,0 +1,4 @@
+# The WebAssembly build's stack: the evaluator recurses deeply (natively it
+# runs on a large thread; see main.rs).
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=67108864"]
