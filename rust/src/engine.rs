@@ -18,7 +18,7 @@ const STACK_LIMIT: usize = 20_000;
 // The natives: name and arity. Those the prelude also defines (MODELED in
 // src/natives.ts) run as themselves; their definitions are what they mean.
 const NATIVES: &[(&str, usize)] = &[
-    ("exit", 1),
+    ("exit", 1), ("repl", 0),
     ("intrinsics.match", 2), ("$intersection", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
     ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
     ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
@@ -161,6 +161,8 @@ pub struct Engine {
     pub args: Vec<String>,
     // Whether the program is a file run once, not a REPL's entries.
     pub file: bool,
+    // The REPL session repl opens, where the command line gives one.
+    pub interactive: Option<fn(&mut Engine)>,
     // Whether the last statement run was an action (the REPL does not echo
     // an action's empty result, as GHCi does not echo ()).
     pub ran_action: bool,
@@ -186,7 +188,15 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], file: false, ran_action: false };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], file: false, ran_action: false, interactive: None };
+        // (A native of no arguments is an action: repl.)
+        for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
+            let v = match engine.call_native(name, vec![nil()])? {
+                Step::Val(v) => v,
+                Step::Tail(..) => nil(),
+            };
+            globals.set(name, v);
+        }
         let prelude = crate::ast::RECORDING.with(|r| {
             r.set(false);
             let p = parser::parse(parser::PRELUDE_SOURCE);
@@ -9780,6 +9790,19 @@ impl Engine {
                 }
                 let r = self.apply_value(&args[0], args[2].clone())?;
                 self.in_monad(&r, &target)?
+            }
+            // (A session on the running program, where the command line
+            // gives one.)
+            "repl" => {
+                return Ok(self.action(|e| match e.interactive {
+                    // (A static run opens none: what is typed there is the run's.)
+                    _ if e.checking.is_some() => Err(e.unknown()),
+                    Some(session) => {
+                        session(e);
+                        Ok(IoStep::Done(nil()))
+                    }
+                    None => err("repl needs a terminal: run the program with apn"),
+                }));
             }
             "print" | "emit" => {
                 let x = a.clone();

@@ -78,6 +78,7 @@ recursive-inference.jsonl 1-2
 repeated-pattern.jsonl 1-45
 repl-colors.jsonl 1-10
 repl-regressions.jsonl 1-10
+repl-session.jsonl 1
 scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
 semantics.jsonl 1-19 21-75 79-101 103-111 115 118-121 123-134 137-172

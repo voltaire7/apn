@@ -59,7 +59,6 @@ fn run_chunk(engine: &mut Engine, source: &str) -> Result<Option<String>, Error>
 }
 
 pub fn main() -> i32 {
-    let terminal = std::io::stdin().is_terminal();
     println!("APN interpreter v{}", crate::cli::VERSION);
     println!("Applicative Polish Notation — lazy, statically checked with inference and Dynamic boundaries.");
     println!("Commands: :help :quit\n");
@@ -71,7 +70,16 @@ pub fn main() -> i32 {
         }
     };
     engine.echo = true;
-    let color = terminal && std::io::stdout().is_terminal();
+    engine.interactive = Some(session);
+    session(&mut engine);
+    0
+}
+
+// A session on the engine's scope: it returns when the input ends or on
+// :quit.
+pub fn session(engine: &mut Engine) {
+    let file = std::mem::replace(&mut engine.file, false);
+    let color = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let prompt = ">>> ";
     let mut out = std::io::stdout();
     let _ = write!(out, "{prompt}");
@@ -87,7 +95,8 @@ pub fn main() -> i32 {
         }
         if pending.is_empty() && matches!(line, ":quit" | ":q") {
             println!("bye");
-            return 0;
+            engine.file = file;
+            return;
         }
         if pending.is_empty() && matches!(line, ":help" | ":h") {
             print!("{HELP}");
@@ -97,7 +106,7 @@ pub fn main() -> i32 {
         }
         pending = if pending.is_empty() { line.to_string() } else { format!("{pending}\n{line}") };
         // (A chunk the parser finds unfinished waits for more lines.)
-        match run_chunk(&mut engine, &pending) {
+        match run_chunk(engine, &pending) {
             Ok(Some(text)) => println!("{text}"),
             Ok(None) => {}
             Err(e) if matches!(e.kind, crate::error::Kind::Parse | crate::error::Kind::Lex) && incomplete(&e.message) => {
@@ -115,5 +124,5 @@ pub fn main() -> i32 {
         let _ = out.flush();
     }
     println!();
-    0
+    engine.file = file;
 }
