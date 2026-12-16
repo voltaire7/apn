@@ -6,8 +6,8 @@
 <title>APN</title>
 <style>
 /* Catppuccin Latte (light) and Frappé (dark) surfaces, as the examples page
-   (examples/elm/index.apn) has them; src/editor.ts sets data-theme and adds
-   the token colors from src/highlight.ts. */
+   (examples/elm/index.apn) has them; the editor's script sets data-theme,
+   and the build adds the token colors (rust/src/highlight.rs). */
 :root { --mono: "SF Mono", SFMono-Regular, ui-monospace, Menlo, Consolas, monospace; }
 :root, :root[data-theme="light"] {
     --base: #eff1f5; --mantle: #e6e9ef; --crust: #dce0e8; --surface0: #ccd0da; --surface1: #bcc0cc;
@@ -81,6 +81,7 @@ iframe { flex: 1; margin: 0 8px 8px; border: 1px solid var(--crust); border-radi
 </main>
 <script id="apn-site" type="application/json">/*SITE*/</script>
 <script id="apn-runtime" type="text/plain">/*RUNTIME*/</script>
+<script id="apn-wasm" type="text/plain">/*WASM*/</script>
 <script type="module">/*EDITOR*/</script>
 </body>
 </html>

@@ -24,7 +24,7 @@ setup (p : Sketch) = {
     set body ([
         center = [(p.width / 2 : Float), (p.height / 2 : Float)], acceleration = [0.0,0.0]
         nodes = replicate nodeCount [0.0,0.0], angles = replicate nodeCount 0.0
-        frequencies = map Float frequencies, organic = 1.0
+        frequencies = map (to Float) frequencies, organic = 1.0
     ] : Body)
     p.noStroke
 }

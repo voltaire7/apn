@@ -1091,7 +1091,7 @@ handler: rewriting unchanged ones makes Firefox lay the page out again),
 installs subscriptions as passive listeners (as Elm does) and implements the
 platform;
 `src/build-html.ts` bundles the interpreter and source (`apn --html`, and
-`apn --site` with `src/editor.html` and its script `src/editor.ts`, whose
+`apn --site` with `rust/web/editor.html` and its script `src/editor.ts`, whose
 preview runs each program in a sandboxed frame of the editor's origin, as
 Elm's editor does, so Firefox keeps it in the page's process). The editor, the REPL and the
 language server color with one tokenizer and palette, `src/highlight.ts`;
@@ -1112,6 +1112,17 @@ and each run those its source names. Tests: `tests/html-test.ts`,
 `tests/p5-test.ts`, `tests/elm-examples-test.ts`,
 `tests/p5js-examples-test.ts`; also build `examples/elm` and `examples/p5js`
 with `apn --site` and run their pages in a browser.
+
+The Rust interpreter's pages run it compiled to WebAssembly; values cross as
+JSON in its memory. Its page script (`rust/web/runtime.js`) holds no table
+of the language's: `rust/src/p5.rs` decides which methods exist, which yield a
+value, and which strings name bundled files (`$asset`, an image drawn once
+loaded `$image`); the page only finds a request's target (the sketch `"p"`,
+a description's object `$object`, an object p5 gave back `$handle`), calls
+back a function (`$fn`, `apn_call`) and turns a bundled path into a URL. A
+call from the page into the module may come while one is under way (p5
+calling an APN function), so the page's state is reached through a pointer,
+not a cell.
 
 ## C interop
 

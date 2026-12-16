@@ -60,7 +60,17 @@ pub struct Page {
     pub sketches: Vec<V>,
     // Messages a sketch sent (p.send), applied once its callback returns.
     queued: Vec<V>,
-    result: Vec<u8>,
+}
+thread_local! {
+    // The last export's answer, which the page reads at apn_result_ptr.
+    static RESULT: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+// An export's answer kept for the page: its length.
+fn keep(text: String) -> usize {
+    RESULT.with(|r| {
+        *r.borrow_mut() = text.into_bytes();
+        r.borrow().len()
+    })
 }
 
 static mut PAGE: Option<*mut Page> = None;
@@ -477,13 +487,10 @@ impl Page {
 // ---- the exports
 
 fn answer(r: Result<String>) -> usize {
-    let p = page();
-    let text = match r {
+    keep(match r {
         Ok(t) => t,
         Err(e) => format!("{{\"error\":{}}}", json::quote(&describe(&e))),
-    };
-    p.result = text.into_bytes();
-    p.result.len()
+    })
 }
 // A failure as the page shows it.
 fn describe(e: &Error) -> String {
@@ -516,7 +523,7 @@ pub extern "C" fn apn_alloc(len: usize) -> *mut u8 {
 }
 #[no_mangle]
 pub extern "C" fn apn_result_ptr() -> *const u8 {
-    page().result.as_ptr()
+    RESULT.with(|r| r.borrow().as_ptr())
 }
 
 // Start a program: the JSON {source, modules} a build bundled. The answer:
@@ -527,12 +534,12 @@ pub extern "C" fn apn_start(ptr: *mut u8, len: usize) -> usize {
     let engine = match Engine::new(true) {
         Ok(e) => e,
         Err(e) => {
-            let page = Box::new(Page { engine: Engine::new(false).expect("an engine"), app: None, waiting: BTreeMap::new(), next_token: 0, sketches: vec![], queued: vec![], result: vec![] });
+            let page = Box::new(Page { engine: Engine::new(false).expect("an engine"), app: None, waiting: BTreeMap::new(), next_token: 0, sketches: vec![], queued: vec![] });
             unsafe { PAGE = Some(Box::into_raw(page)) };
             return answer(Err(e));
         }
     };
-    let page = Box::new(Page { engine, app: None, waiting: BTreeMap::new(), next_token: 0, sketches: vec![], queued: vec![], result: vec![] });
+    let page = Box::new(Page { engine, app: None, waiting: BTreeMap::new(), next_token: 0, sketches: vec![], queued: vec![] });
     unsafe { PAGE = Some(Box::into_raw(page)) };
     answer(start(&payload))
 }
@@ -610,7 +617,11 @@ pub extern "C" fn apn_answer(ptr: *mut u8, len: usize) {
     ANSWER.with(|a| *a.borrow_mut() = text);
 }
 pub fn queue_message(message: V) -> Result<()> {
-    page().queued.push(message);
+    let p = page();
+    if p.app.is_none() {
+        return Err(runtime("p5: send needs a canvas inside a browser program (p5.canvas)"));
+    }
+    p.queued.push(message);
     Ok(())
 }
 // A sketch's callback record: a program's (p5.sketch) or a view's canvas.
@@ -630,12 +641,12 @@ fn callbacks(n: usize) -> Result<Vec<(Rc<str>, V)>> {
     }
     Ok(fields.clone())
 }
-// A sketch's callbacks by name, and the objects its preload names.
+// The events a sketch's p5 reports, and the objects its preload names.
 #[no_mangle]
 pub extern "C" fn apn_sketch(n: usize) -> usize {
     answer((|| {
         let fields = callbacks(n)?;
-        let names: Vec<String> = fields.iter().filter(|(k, _)| &**k != "preload").map(|(k, _)| json::quote(k)).collect();
+        let events: Vec<String> = crate::p5::P5_EVENTS.iter().map(|k| json::quote(k)).collect();
         let mut preload = vec![];
         if let Some((_, list)) = fields.iter().find(|(k, _)| &**k == "preload") {
             let e = &mut page().engine;
@@ -643,7 +654,7 @@ pub extern "C" fn apn_sketch(n: usize) -> usize {
                 preload.push(crate::p5::encode(e, &item)?);
             }
         }
-        Ok(format!("{{\"callbacks\":[{}],\"preload\":[{}]}}", names.join(","), preload.join(",")))
+        Ok(format!("{{\"events\":[{}],\"preload\":[{}]}}", events.join(","), preload.join(",")))
     })())
 }
 // A sketch's callback run with its p; what it gives (a Bool for p5), and
@@ -692,11 +703,14 @@ pub extern "C" fn apn_call(n: usize, ptr: *mut u8, len: usize) -> usize {
 pub extern "C" fn apn_description(n: usize) -> usize {
     answer((|| {
         let (make, args) = crate::p5::CROSSING.with(|c| c.borrow().descriptions.get(n).map(|(m, a, _)| (m.clone(), a.clone()))).ok_or_else(|| runtime("p5: no such object"))?;
-        let e = &mut page().engine;
-        let mut parts = vec![];
-        for a in &args {
-            parts.push(crate::p5::encode(e, a)?);
-        }
+        let parts = crate::p5::encode_args(&mut page().engine, &make, &args)?;
         Ok(format!("{{\"make\":{},\"args\":[{}]}}", json::quote(&make), parts.join(",")))
     })())
+}
+
+// A source colored for the examples editor: HTML spans by token type.
+#[no_mangle]
+pub extern "C" fn apn_highlight(ptr: *mut u8, len: usize) -> usize {
+    let source = input(ptr, len);
+    keep(crate::highlight::html(&source))
 }

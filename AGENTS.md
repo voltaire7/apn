@@ -73,7 +73,10 @@ Deno 2.8.0 or newer (the first release that loads the interpreter's
 - Rust (`rust/`, from the repo root): `cargo test --release --manifest-path
   rust/Cargo.toml`, then `cargo run --release --manifest-path rust/Cargo.toml
   -- --corpus --update`: no session listed in `rust/corpus-passing.txt` may
-  stop passing; commit the list it writes. `tests/bench/` times both.
+  stop passing; commit the list it writes. `tests/bench/` times both. Its
+  `--html`/`--site` build the interpreter for WebAssembly
+  (`rustup target add wasm32-unknown-unknown` once); after a browser change,
+  build the examples' sites and run their pages in a browser.
 
 ## Conventions
 

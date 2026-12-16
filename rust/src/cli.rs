@@ -123,12 +123,38 @@ pub fn main(input: &[String]) -> i32 {
             0
         }
         Some("--check") => check_files(&args[1..]),
-        Some(mode @ ("--lint" | "--lsp" | "--html" | "--site")) => {
+        Some("--html") => build(args, "usage: apn --html SOURCE.apn [OUTPUT.html]", |a| {
+            let output = a.get(2).map(String::as_str).unwrap_or("app.html");
+            crate::page::build_html(std::path::Path::new(&a[1]), std::path::Path::new(output)).map(|()| format!("Built {output}"))
+        }),
+        Some("--site") => build(args, "usage: apn --site FOLDER OUTPUT", |a| {
+            let output = a.get(2).ok_or_else(|| "usage: apn --site FOLDER OUTPUT".to_string())?;
+            crate::page::build_site(std::path::Path::new(&a[1]), std::path::Path::new(output)).map(|()| format!("Built {}/index.html and editor.html", output.trim_end_matches('/')))
+        }),
+        Some(mode @ ("--lint" | "--lsp")) => {
             eprintln!("error: {mode} is not in the Rust interpreter yet");
             2
         }
         _ if args.is_empty() => crate::repl::main(),
         _ => run_file(&args[0], &args[1..]),
+    }
+}
+
+// A browser build: its usage when the arguments do not fit, else what it built.
+fn build(args: &[String], usage: &str, run: impl Fn(&[String]) -> Result<String, String>) -> i32 {
+    if args.len() < 2 || args.len() > 3 {
+        eprintln!("{usage}");
+        return 1;
+    }
+    match run(args) {
+        Ok(done) => {
+            println!("{done}");
+            0
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            1
+        }
     }
 }
 

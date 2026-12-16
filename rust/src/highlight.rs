@@ -18,6 +18,40 @@ pub fn dark(kind: &str) -> &'static str {
     }
 }
 
+// Catppuccin Latte's color for each token type, on a light page.
+pub fn light(kind: &str) -> &'static str {
+    match kind {
+        "number" => "#df8e1d",
+        "string" => "#40a02b",
+        "comment" => "#9ca0b0",
+        "keyword" => "#8839ef",
+        "function" => "#1e66f5",
+        "type" => "#04a5e5",
+        "operator" => "#fe640b",
+        _ => "#8c8fa1",
+    }
+}
+
+// A source as HTML: each token a span of class t-TYPE.
+pub fn html(source: &str) -> String {
+    let escape = |text: &[char]| text.iter().map(|c| match c {
+        '&' => "&amp;".to_string(),
+        '<' => "&lt;".to_string(),
+        '>' => "&gt;".to_string(),
+        c => c.to_string(),
+    }).collect::<String>();
+    let lines: Vec<Vec<char>> = source.split('\n').map(|l| l.chars().collect()).collect();
+    let mut html = vec![String::new(); lines.len()];
+    let mut ends = vec![0; lines.len()];
+    for t in tokens(source, &mut vec![0]) {
+        let line = &lines[t.line];
+        let (start, end) = (t.start.min(line.len()), (t.start + t.length).min(line.len()));
+        html[t.line] += &format!("{}<span class=\"t-{}\">{}</span>", escape(&line[ends[t.line].min(start)..start]), t.kind, escape(&line[start..end]));
+        ends[t.line] = end;
+    }
+    lines.iter().enumerate().map(|(n, line)| format!("{}{}", html[n], escape(&line[ends[n].min(line.len())..]))).collect::<Vec<_>>().join("\n")
+}
+
 // A hex color as a truecolor escape.
 pub fn ansi(hex: &str) -> String {
     let part = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0);

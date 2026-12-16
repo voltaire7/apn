@@ -398,6 +398,10 @@ impl Engine {
                     here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
                 }
             }
+            let written = self.checking.as_mut().map(|c| {
+                c.probing = true;
+                std::mem::take(&mut c.cells)
+            });
             let r = self.eval(&body, &here).and_then(|v| {
                 let v = self.reference(&v)?;
                 if !matches!(&*v, Value::Io(_) | Value::Pending(_)) {
@@ -405,6 +409,10 @@ impl Engine {
                 }
                 Ok(())
             });
+            if let (Some(c), Some(written)) = (self.checking.as_mut(), written) {
+                c.probing = false;
+                c.cells = written;
+            }
             if self.checking.as_ref().is_some_and(|c| c.unknown) {
                 return Ok(());
             }
@@ -659,6 +667,9 @@ impl Engine {
             if let Some(v) = c.cells.get(&(cell as *const _ as usize)) {
                 return v.clone();
             }
+            if c.probing {
+                return deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None)));
+            }
         }
         cell.borrow().clone()
     }
@@ -752,7 +763,7 @@ impl Engine {
     // folder's entries; the standard library's are std/name.
     // A module by its name: name.apn, else a name/ folder, here, then in
     // the parent folders up to the program's.
-    fn resolve(&self, spec: &str) -> Option<(String, Option<std::path::PathBuf>, Vec<(String, String)>)> {
+    pub fn resolve(&self, spec: &str) -> Option<(String, Option<std::path::PathBuf>, Vec<(String, String)>)> {
         if spec != "std" && !spec.starts_with("std/") {
             let top = self.files.canonical(&self.program_dir);
             let mut dir = self.files.canonical(&self.source_dir)?;
@@ -11084,6 +11095,9 @@ pub static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 #[derive(Default)]
 struct Checking {
     cells: HashMap<usize, V>,
+    // Probing a function the run did not call: a cell it did not write
+    // holds what it will when the function runs, not known now.
+    probing: bool,
     unknown: bool,
     // The functions the run called, by their clauses' (or body's) address.
     called: HashSet<usize>,

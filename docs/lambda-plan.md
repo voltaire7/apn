@@ -528,7 +528,7 @@ green (AGENTS.md, Run / verify):
    partly applied function shown as what is left of it, a list of text's
    Chars named String where a type variable read off text names it,
    overloads that differ only in result type, methods shown with their
-   instances, `step`. 4,815 of 4,943 corpus sessions pass (December 2026),
+   instances, `step`. 4,818 of 4,943 corpus sessions pass (December 2026),
    and
    `examples/features.apn` runs to its end; `apn --corpus --verbose` lists
    the others, checked ones marked (they wait for step 4). Until the checker
@@ -557,7 +557,8 @@ green (AGENTS.md, Run / verify):
    function the run did not call then runs with its parameters unknown (a
    `Kind::Unknown` failure where one is read), so a failure that does not
    depend on them is found too (`d y = h 2` with `h x = g -x`); a `fail`
-   written in the clause is its purpose, not an error. A walk of the code
+   written in the clause is its purpose, not an error, and a cell it reads
+   but did not write holds what it will when the function runs, unknown. A walk of the code
    the run did not reach finds names bound nowhere and constructors no
    declaration makes. Not yet: inference (a parameter's type from its uses,
    a choice used as each type it may be).
@@ -578,8 +579,14 @@ green (AGENTS.md, Run / verify):
    library with the C library's `dlopen` and calls a function by passing its
    integer and float arguments in their register classes, one call shape per
    result class (x86-64 and AArch64, up to six integer and eight float
-   arguments). Not yet: `--lint`, `--lsp`, `--html`, `--site`, `--sk`; and
-   a block whose statement is a C call giving `[]` binds it in the list
+   arguments). `--html` and `--site` write pages that run the interpreter
+   compiled to WebAssembly (`web.rs` the app, `p5.rs` the sketches, `page.rs`
+   the bundle and the pages, `rust/web/` the page's and the editor's
+   scripts), built by cargo for `wasm32-unknown-unknown` when a page is
+   made; every Elm, browser and p5.js example's page shows what the
+   TypeScript one does in Chromium, but for clocks and randomness. Not yet:
+   `--lint`, `--lsp`, `--sk`; tests that drive the WebAssembly pages; and a
+   block whose statement is a C call giving `[]` binds it in the list
    monad, where TypeScript runs it as a statement.
 
 The free-symbol sessions (`planned.jsonl`) pass only here; corpus sessions

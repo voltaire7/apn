@@ -84,7 +84,7 @@ fn property_type(name: &str) -> &'static str {
 // The Sketch type: its properties typed, its methods Dynamic.
 pub fn sketch_type() -> V {
     let mut fields: Vec<(Rc<str>, V)> = vec![];
-    for (name, _) in P5_METHODS.iter().chain(&[("prompt", 1), ("call", 2), ("send", 1)]) {
+    for (name, _) in P5_METHODS.iter().chain(BINDING_METHODS).chain(&[("call", 2)]) {
         fields.push(((*name).into(), type_named("Dynamic")));
     }
     for p in properties() {
@@ -142,23 +142,25 @@ fn method(target: &Target, name: &str, arity: usize, call: bool) -> V {
     Rc::new(Value::Native(Native { kind, arity }, vec![]))
 }
 fn object_record(target: Target) -> V {
+    // (Every method and property, each once; a property, a framebuffer's
+    // color, is read when used, an action.)
     let mut fields: Vec<(Rc<str>, V)> = vec![];
     let mut seen: Vec<&str> = vec![];
-    for (name, arity) in P5_METHODS.iter().chain(OBJECT_METHODS) {
-        if seen.contains(name) {
+    let names = P5_METHODS.iter().chain(OBJECT_METHODS).map(|(n, a)| (*n, *a)).chain(OBJECT_PROPERTIES.iter().map(|n| (*n, 0)));
+    for (name, arity) in names {
+        if seen.contains(&name) {
             continue;
         }
         seen.push(name);
-        let arity = if OBJECT_PROPERTIES.contains(name) { 0 } else { *arity };
-        fields.push(((*name).into(), method(&target, name, arity, false)));
+        let field = if OBJECT_PROPERTIES.contains(&name) {
+            let (t, m) = (target.json(), name.to_string());
+            Rc::new(Value::Io(Rc::new(move |e: &mut Engine| Ok(IoStep::Done(property(e, &t, &m)?)))))
+        } else {
+            method(&target, name, arity, false)
+        };
+        fields.push((name.into(), field));
     }
     fields.push(("call".into(), method(&target, "call", 2, true)));
-    for p in OBJECT_PROPERTIES {
-        if !seen.contains(&p) {
-            let (t, m) = (target.json(), p.to_string());
-            fields.push(((*p).into(), Rc::new(Value::Io(Rc::new(move |e: &mut Engine| Ok(IoStep::Done(property(e, &t, &m)?)))))));
-        }
-    }
     let record = Rc::new(Value::Record(fields));
     CROSSING.with(|c| c.borrow_mut().which.insert(Rc::as_ptr(&record) as usize, (Rc::downgrade(&record), target)));
     record
@@ -183,9 +185,10 @@ pub fn sketch_record() -> V {
     for (name, arity) in P5_METHODS {
         fields.push(((*name).into(), method(&t, name, *arity, false)));
     }
-    fields.push(("prompt".into(), method(&t, "prompt", 1, true)));
+    for (name, arity) in BINDING_METHODS {
+        fields.push(((*name).into(), method(&t, name, *arity, false)));
+    }
     fields.push(("call".into(), method(&t, "call", 2, true)));
-    fields.push(("send".into(), Rc::new(Value::Native(Native { kind: NativeKind::Host { target: "\"p\"".into(), method: "send".into(), call: false }, arity: 1 }, vec![]))));
     for p in properties() {
         let name = p.to_string();
         fields.push((p.into(), deferred(move |e| {
@@ -321,28 +324,77 @@ fn host(request: &str) -> Result<Json> {
         fail("p5 runs in a browser: build the program with apn --html")
     }
 }
-// A method called on a target: what it yields, or [].
-pub fn ask(e: &mut Engine, target: &str, name: &str, args: &[V], call: bool) -> Result<V> {
-    // (send gives the sketch's view's program a message.)
-    if name == "send" && target == "\"p\"" {
-        #[cfg(target_arch = "wasm32")]
-        return crate::web::queue_message(args[0].clone()).map(|()| nil());
-        #[cfg(not(target_arch = "wasm32"))]
-        return fail("send needs a canvas inside a browser program (p5.canvas)");
-    }
+// The methods that yield a value; the others yield [] (an action's result).
+const RESULTS: &[&str] = &["random", "randomGaussian", "noise", "millis", "second", "minute", "hour", "day", "month", "year",
+    "isLooping", "color", "lerpColor", "red", "green", "blue", "alpha", "hue", "saturation", "brightness", "textWidth",
+    "get", "getItem", "keyIsDown", "time", "call", "prompt"];
+// The functions whose string arguments may name a file the build bundled.
+const ASSET_FUNCTIONS: &[&str] = &["loadImage", "loadFont", "loadModel", "createVideo", "createAudio", "cursor", "image", "texture"];
+// Storage a sandboxed page may not use: nothing kept, nothing read.
+const STORAGE: &[&str] = &["getItem", "storeItem"];
+// The binding's own methods, which p5 does not have: the page asks the
+// visitor (prompt), the sketch's view's program takes a message (send).
+pub const BINDING_METHODS: &[(&str, usize)] = &[("prompt", 1), ("send", 1)];
+
+// A method's arguments as the page takes them: a string an asset function
+// is given may name a bundled file ($asset), and an image or texture given by
+// path is one the page loads once and draws once loaded ($image).
+pub fn encode_args(e: &mut Engine, name: &str, args: &[V]) -> Result<Vec<String>> {
     let mut parts = vec![];
-    // (call takes the method's name and a list of its arguments.)
-    let (name, args): (String, Vec<V>) = if name == "call" && call {
+    for (n, a) in args.iter().enumerate() {
+        parts.push(if !ASSET_FUNCTIONS.contains(&name) {
+            encode(e, a)?
+        } else if n == 0 && matches!(name, "image" | "texture") && matches!(&*e.force(a)?, Value::Str(..)) {
+            format!("{{\"$image\":{}}}", encode(e, a)?)
+        } else {
+            asset(e, a)?
+        });
+    }
+    Ok(parts)
+}
+// A value whose strings (alone or in a list) may name bundled files.
+fn asset(e: &mut Engine, v: &V) -> Result<String> {
+    let x = e.force(v)?;
+    match &*x {
+        Value::Str(..) => Ok(format!("{{\"$asset\":{}}}", encode(e, &x)?)),
+        Value::Nil | Value::Cons(..) => {
+            let mut parts = vec![];
+            for item in e.elements(&x)? {
+                parts.push(asset(e, &item)?);
+            }
+            Ok(format!("[{}]", parts.join(",")))
+        }
+        _ => encode(e, &x),
+    }
+}
+// A method called on a target: what it yields, or []. call takes the
+// method's name and a list of its arguments and always yields p5's result.
+pub fn ask(e: &mut Engine, target: &str, name: &str, args: &[V], call: bool) -> Result<V> {
+    let (name, args): (String, Vec<V>) = if call {
         let n = e.text_of(&args[0]).map_err(|_| runtime("p5: call expects a method name string"))?;
         (n, e.elements(&args[1])?)
     } else {
         (name.to_string(), args.to_vec())
     };
-    for a in &args {
-        parts.push(encode(e, a)?);
+    let binding = !call && BINDING_METHODS.iter().any(|(m, _)| *m == name);
+    if !binding && !P5_METHODS.iter().chain(OBJECT_METHODS).any(|(m, _)| *m == name) {
+        return fail(format!("unsupported method '{name}'"));
     }
-    let answer = host(&format!("{{\"target\":{target},\"method\":{},\"args\":[{}],\"call\":{call}}}", json::quote(&name), parts.join(",")))?;
-    Ok(decode(&answer))
+    if binding && name == "send" {
+        #[cfg(target_arch = "wasm32")]
+        return crate::web::queue_message(args[0].clone()).map(|()| nil());
+        #[cfg(not(target_arch = "wasm32"))]
+        return fail("send needs a canvas inside a browser program (p5.canvas)");
+    }
+    let wanted = call || RESULTS.contains(&name.as_str());
+    let parts = encode_args(e, &name, &args)?;
+    let request = format!("{{\"target\":{target},\"method\":{},\"args\":[{}],\"result\":{wanted},\"binding\":{binding}}}", json::quote(&name), parts.join(","));
+    match host(&request) {
+        Ok(answer) if wanted => Ok(decode(&answer)),
+        Ok(_) => Ok(nil()),
+        Err(_) if STORAGE.contains(&name.as_str()) => Ok(nil()),
+        Err(error) => Err(error),
+    }
 }
 pub fn property(_e: &mut Engine, target: &str, name: &str) -> Result<V> {
     let answer = host(&format!("{{\"target\":{target},\"property\":{}}}", json::quote(name)))?;

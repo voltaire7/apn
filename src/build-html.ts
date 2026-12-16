@@ -63,9 +63,10 @@ export async function buildSite(sourceDirectory: string, outputDirectory: string
     Deno.mkdirSync(outputDirectory, { recursive: true });
     const output = outputDirectory.replace(/\/?$/, "/");
     Deno.writeTextFileSync(`${output}index.html`, programPage(index, runtime));
-    const editor = Deno.readTextFileSync(new URL("./editor.html", import.meta.url))
+    const editor = Deno.readTextFileSync(new URL("../rust/web/editor.html", import.meta.url))
         .replace("/*SITE*/", () => scriptJson({ examples, modules, data, style: PAGE_STYLE }))
         .replace("/*RUNTIME*/", () => runtime)
-        .replace("/*EDITOR*/", () => editorScript);
+        .replace("/*EDITOR*/", () => editorScript)
+        .replace("/*WASM*/", "");
     Deno.writeTextFileSync(`${output}editor.html`, editor);
 }
