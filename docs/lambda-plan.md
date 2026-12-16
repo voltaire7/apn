@@ -566,12 +566,14 @@ green (AGENTS.md, Run / verify):
    Started: `cli.rs` takes the TypeScript command line's options, checks a
    file before running it (`--check` checks alone) and shows a failure as
    `formatError` does, at the place the parser recorded for the innermost
-   expression the program wrote; `repl.rs` is the REPL's line loop (piped
-   input, and a terminal until the line editor is ported), its `:help` the
-   file `src/repl-help.txt` both interpreters read, and `repl` opens it from
-   a program. `fetch` reads `data:` URLs itself, speaks `http://` over a
+   expression the program wrote; `repl.rs` is the REPL (the line loop for
+   piped input, `editor.rs` the line editor on a terminal, with the
+   highlighter `highlight.rs` and fish's word motions `word_motion.rs`,
+   each checked against the TypeScript one), its `:help` the file
+   `src/repl-help.txt` both interpreters read, and `repl` opens it from a
+   program; Ctrl+C stops an evaluation at the engine's next step. `fetch` reads `data:` URLs itself, speaks `http://` over a
    socket and hands `https://` to the host's `curl` (TLS is not in Rust's
-   standard library). Not yet: the line editor, `--lint`, `--lsp`, `--html`,
+   standard library). Not yet: `--lint`, `--lsp`, `--html`,
    `--site`, `--no-prelude`, `--sk`, FFI.
 
 The free-symbol sessions (`planned.jsonl`) pass only here; corpus sessions
