@@ -571,10 +571,11 @@ green (AGENTS.md, Run / verify):
    highlighter `highlight.rs` and fish's word motions `word_motion.rs`,
    each checked against the TypeScript one), its `:help` the file
    `src/repl-help.txt` both interpreters read, and `repl` opens it from a
-   program; Ctrl+C stops an evaluation at the engine's next step. `fetch` reads `data:` URLs itself, speaks `http://` over a
-   socket and hands `https://` to the host's `curl` (TLS is not in Rust's
-   standard library). Not yet: `--lint`, `--lsp`, `--html`,
-   `--site`, `--no-prelude`, `--sk`, FFI.
+   program; Ctrl+C stops an evaluation at the engine's next step. `fetch`
+   reads `data:` URLs itself, speaks `http://` over a socket and hands
+   `https://` to the host's `curl` (TLS is not in Rust's standard library);
+   `--no-prelude` leaves the intrinsics alone. Not yet: `--lint`, `--lsp`,
+   `--html`, `--site`, `--sk`, FFI.
 
 The free-symbol sessions (`planned.jsonl`) pass only here; corpus sessions
 that expect the TypeScript interpreter's unbound-name error where 5b makes a

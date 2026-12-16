@@ -66,7 +66,7 @@ pub fn main() -> i32 {
     } else {
         println!("Commands: :help :quit\n");
     }
-    let mut engine = match Engine::new(true) {
+    let mut engine = match crate::cli::new_engine() {
         Ok(e) => e,
         Err(e) => {
             eprintln!("{}", crate::cli::format_error(&e, None, false));

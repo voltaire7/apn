@@ -174,6 +174,10 @@ fn err<T>(message: impl Into<String>) -> Result<T> {
 
 impl Engine {
     pub fn new(checked: bool) -> Result<Engine> {
+        Engine::with_prelude(checked, true)
+    }
+    // An engine with the prelude, or (apn --no-prelude) only the intrinsics.
+    pub fn with_prelude(checked: bool, use_prelude: bool) -> Result<Engine> {
         let globals = scope(None, false);
         for t in TYPE_NAMES {
             globals.set(t, type_named(t));
@@ -197,9 +201,10 @@ impl Engine {
             };
             globals.set(name, v);
         }
+        let source = |text: &str| if use_prelude { text.to_string() } else { String::new() };
         let prelude = crate::ast::RECORDING.with(|r| {
             r.set(false);
-            let p = parser::parse(parser::PRELUDE_SOURCE);
+            let p = parser::parse(&source(parser::PRELUDE_SOURCE));
             r.set(true);
             p
         })?;
@@ -229,7 +234,7 @@ impl Engine {
         }
         let do_program = crate::ast::RECORDING.with(|r| {
             r.set(false);
-            let p = parser::parse(DO_SOURCE);
+            let p = parser::parse(&source(DO_SOURCE));
             r.set(true);
             p
         })?;
@@ -431,6 +436,7 @@ impl Engine {
             || m.ends_with(" cannot represent a negative integer")
             || m.starts_with("lossy conversion to Int; round explicitly")
             || m.starts_with("unbound variable '")
+            || m.starts_with("unbound operator '")
             || m.starts_with("unknown constructor '")
             || m.starts_with("operator '") && m.contains("' cannot combine ")
             || m.contains("] has no field '")
@@ -3209,6 +3215,10 @@ impl Engine {
                 while let Some(sc) = s {
                     names.extend(sc.vars.borrow().keys().map(|k| k.to_string()));
                     s = sc.parent.clone();
+                }
+                // (An operator is no name to misspell.)
+                if !name.chars().any(|c| c.is_alphanumeric() || c == '_') {
+                    return err(format!("unbound operator '{}'", name));
                 }
                 let e = runtime(format!("unbound variable '{}'", name));
                 Err(match crate::error::did_you_mean(name, &names) {

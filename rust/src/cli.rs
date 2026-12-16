@@ -106,10 +106,11 @@ pub fn main(input: &[String]) -> i32 {
             return 2;
         }
     };
-    if options.no_prelude || options.trees {
-        eprintln!("error: {} is not in the Rust interpreter yet", if options.no_prelude { "--no-prelude" } else { "--sk" });
+    if options.trees {
+        eprintln!("error: --sk is not in the Rust interpreter yet");
         return 2;
     }
+    PRELUDE.store(!options.no_prelude, std::sync::atomic::Ordering::Relaxed);
     let args = &options.args;
     let first = if options.literal_file { None } else { args.first().map(String::as_str) };
     match first {
@@ -142,8 +143,14 @@ fn read_failure(file: &str, e: &std::io::Error) -> String {
     format!("error: cannot read {}: {}", crate::json::quote(file), reason)
 }
 
+// Whether engines have the prelude (not with --no-prelude).
+pub static PRELUDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub fn new_engine() -> Result<Engine, Error> {
+    Engine::with_prelude(true, PRELUDE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 fn engine_for(file: &str) -> Result<Engine, Error> {
-    let mut engine = Engine::new(true)?;
+    let mut engine = new_engine()?;
     let dir = std::path::Path::new(file).parent().map(|p| p.to_path_buf()).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| ".".into());
     engine.source_dir = dir.clone();
     engine.program_dir = dir;
