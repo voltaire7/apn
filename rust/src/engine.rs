@@ -667,6 +667,17 @@ impl Engine {
         Ok(None)
     }
     // What a static run cannot know: the check ends, deciding nothing.
+    // A choice of count alternatives the static run cannot decide: the one
+    // this path takes, if the run is checking and has choices left.
+    fn decide(&mut self, count: usize) -> Option<usize> {
+        let c = self.checking.as_mut()?;
+        if c.path.len() >= CHOICES {
+            return None;
+        }
+        let chosen = c.plan.get(c.path.len()).copied().unwrap_or(0).min(count - 1);
+        c.path.push((chosen, count));
+        Some(chosen)
+    }
     fn unknown(&mut self) -> crate::error::Error {
         if let Some(c) = &mut self.checking {
             c.unknown = true;
@@ -701,7 +712,7 @@ impl Engine {
         // do-block, its last statement an action too; else it is a value.)
         let mut ran = false;
         for (n, s) in statements.iter().enumerate() {
-            let r = self.run_statement_at(s, n, count, top, &mut ran, env, &mut last);
+            let r = if top && self.checking.is_some() { self.run_each_path(s, n, count, &mut ran, env, &mut last) } else { self.run_statement_at(s, n, count, top, &mut ran, env, &mut last) };
             // (A static run goes on past what it cannot know: the statement's
             // names are unknown, and the statements after it are checked.)
             if let Err(e) = r {
@@ -726,6 +737,41 @@ impl Engine {
             self.program = env.clone();
         }
         Ok(last)
+    }
+    // A statement of a static run, once for each way the choices it meets
+    // may go: the first path's failure the checker decides is its error.
+    #[allow(clippy::too_many_arguments)]
+    fn run_each_path(&mut self, s: &TopLevel, n: usize, count: usize, ran: &mut bool, env: &mut Env, last: &mut V) -> Result<()> {
+        let mut plan: Vec<usize> = vec![];
+        let mut first: Option<Result<()>> = None;
+        let mut unknown = self.checking.as_ref().is_some_and(|c| c.unknown);
+        for _ in 0..PATHS {
+            if let Some(c) = &mut self.checking {
+                c.plan = plan.clone();
+                c.path.clear();
+                c.unknown = false;
+            }
+            let r = self.run_statement_at(s, n, count, true, ran, env, last);
+            let path = self.checking.as_mut().map(|c| std::mem::take(&mut c.path)).unwrap_or_default();
+            let here_unknown = self.checking.as_ref().is_some_and(|c| c.unknown);
+            let decided = matches!(&r, Err(e) if e.kind == Kind::Runtime && !here_unknown && self.type_error(e.clone()).is_some());
+            if first.is_none() || decided {
+                first = Some(r);
+                unknown = here_unknown;
+            }
+            if decided {
+                break;
+            }
+            // (The next path: the last choice with an alternative left takes it.)
+            let Some(j) = path.iter().rposition(|(k, count)| k + 1 < *count) else { break };
+            plan = path[..j].iter().map(|(k, _)| *k).collect();
+            plan.push(path[j].0 + 1);
+        }
+        if let Some(c) = &mut self.checking {
+            c.plan.clear();
+            c.unknown = unknown;
+        }
+        first.unwrap_or(Ok(()))
     }
     // One statement of run_in.
     #[allow(clippy::too_many_arguments)]
@@ -3559,6 +3605,11 @@ impl Engine {
                         Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && !e.message.starts_with("not known before the run") => {
                             return err(UNRESOLVED);
                         }
+                        // (One it cannot know is taken both ways.)
+                        Err(e) if e.kind == Kind::Unknown => match self.decide(2) {
+                            Some(k) => boolean(k == 0),
+                            None => return Err(e),
+                        },
                         other => other?,
                     };
                     // (Clauses a program adds to get may take a Bool given
@@ -9713,9 +9764,8 @@ impl Engine {
             "currentTime" | "zoneOffset" | "entropy" | "getArgs" | "readStdin" => {
                 let which = name.to_string();
                 return Ok(self.action(move |e| {
-                    // (A static run knows no clock, no chance, no terminal, no
-                    // arguments: they are the run's.)
-                    if e.checking.is_some() && (matches!(which.as_str(), "currentTime" | "zoneOffset" | "entropy" | "getArgs") || !e.run_follows) {
+                    // (A static run knows no clock, no chance, no terminal.)
+                    if e.checking.is_some() && (matches!(which.as_str(), "currentTime" | "zoneOffset" | "entropy") || !e.run_follows) {
                         return Err(e.unknown());
                     }
                     // (Input is read once, where it is first asked for: a static
@@ -11363,9 +11413,18 @@ struct Checking {
     called: HashSet<usize>,
     // The values that crossed a Dynamic boundary, by address.
     dynamic: HashSet<usize>,
+    // A choice the run cannot decide (a condition or a pattern on what it
+    // cannot know) is taken each way it may go, a statement run once for
+    // each path: the alternative to take at each choice, in order, and the
+    // choices this path met (the one taken, and how many it had).
+    plan: Vec<usize>,
+    path: Vec<(usize, usize)>,
 }
 // How far a static run goes before it gives up deciding.
 const CHECK_STEPS: u64 = 2_000_000;
+// How many choices a path takes, and how many paths a statement runs.
+const CHOICES: usize = 8;
+const PATHS: usize = 32;
 
 // The first name a program reads that nothing binds, or constructor a
 // pattern names that nothing declares, as the checker reports it. A
