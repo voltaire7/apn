@@ -35,6 +35,7 @@ pub type FastMap<K, T> = HashMap<K, T, std::hash::BuildHasherDefault<FxHasher>>;
 
 // A scope's names in the order first bound; a large scope is also indexed.
 #[derive(Default)]
+#[derive(Clone)]
 pub struct Vars {
     entries: Vec<(Rc<str>, V)>,
     index: Option<FastMap<Rc<str>, usize>>,

@@ -309,10 +309,16 @@ impl Engine {
         if self.checked {
             self.check(&program)?;
         }
-        // (A failed run leaves the scope as it was.)
+        // (A failed checked run leaves the scope as it was, the names it
+        // defined there too; an unchecked one keeps what it defined.)
         let before = self.program.clone();
+        let root = before.root();
+        let defined = root.vars.borrow().clone();
         let mut env = self.program.clone();
         let r = self.run_in(&program.statements, &program.fixities, &mut env);
+        if r.is_err() && self.checked {
+            *root.vars.borrow_mut() = defined;
+        }
         self.program = if r.is_ok() { env } else { before };
         r
     }
