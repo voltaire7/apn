@@ -2421,9 +2421,15 @@ impl Engine {
         loop {
             let Some((h, t)) = self.cell(&cur)? else { return err(format!("index {at} out of range")) };
             if before.len() == at {
+                // (The new item runs after the items before it, as ++ runs
+                // them: edited 1 = x * 3 reads the x an earlier item binds.)
                 let mut here = env.clone();
-                before.push(self.code_item(e, &mut here)?);
-                let left = list_of(before);
+                let item = list_of(vec![self.code_item(e, &mut here)?]);
+                let earlier = list_of(before);
+                let left = match self.append_code(&earlier, &item)? {
+                    Some(joined) => joined,
+                    None => append(self, earlier, item)?,
+                };
                 return Ok(match self.append_code(&left, &t)? {
                     Some(joined) => joined,
                     None => append(self, left, t)?,
@@ -2432,6 +2438,18 @@ impl Engine {
             before.push(h);
             cur = t;
         }
+    }
+    // Whether one of code's first items is a binding, in scope after it.
+    fn binds_before(&mut self, code: &V, at: usize) -> Result<bool> {
+        let mut cur = code.clone();
+        for _ in 0..at {
+            let Some((h, t)) = self.cell(&cur)? else { return Ok(false) };
+            if self.written(&h).is_some_and(|(e, _)| item_binds(&e)) {
+                return Ok(true);
+            }
+            cur = t;
+        }
+        Ok(false)
     }
     // xs ++ ys where xs is code: the items of ys run again after xs's
     // bindings, each binding of xs in scope for them (not where it would
@@ -4789,9 +4807,11 @@ impl Engine {
         }
         // (An item replaced by a binding, code 0 = (x = 10), runs as the
         // code's items do, and the items after it run again.)
+        // (So does any item replacing one after a binding, which it may read:
+        // edited 1 = x * 3 after x = 10.)
         if let (false, Value::Num(Numeric::Int(i), _), Some((e, env))) = (text, &*k, self.given(&value)) {
-            if item_binds(&bare_block(&e)) {
-                if let Some(at) = i.to_i64().filter(|i| *i >= 0) {
+            if let Some(at) = i.to_i64().filter(|i| *i >= 0) {
+                if item_binds(&bare_block(&e)) || self.binds_before(&c, at as usize)? {
                     return self.replace_item(&c, at as usize, &bare_block(&e), &env);
                 }
             }
