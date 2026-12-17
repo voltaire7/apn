@@ -528,7 +528,7 @@ green (AGENTS.md, Run / verify):
    partly applied function shown as what is left of it, a list of text's
    Chars named String where a type variable read off text names it,
    overloads that differ only in result type, methods shown with their
-   instances, `step`. 4,838 of 4,943 corpus sessions pass (December 2026),
+   instances, `step`. 4,842 of 4,943 corpus sessions pass (December 2026),
    and
    `examples/features.apn` runs to its end; `apn --corpus --verbose` lists
    the others, checked ones marked (they wait for step 4). Until the checker
@@ -552,9 +552,11 @@ green (AGENTS.md, Run / verify):
    nothing printed; what it cannot know (a clock, entropy, input when no
    run follows, a spent budget) leaves the names its statement binds
    unknown, and the statements after it are checked (`t <- currentTime`
-   then `5 ++ "!"` fails); a condition on what it cannot know is taken
-   each way, the statement run once for each path, so a choice is used as
-   every type it may be (`(t > 0 ? "yes" : False) ++ "!"` fails); a value
+   then `5 ++ "!"` fails); a condition on what it cannot know, or a
+   literal's pattern (`g 0 = "zero"`, not a constructor's, which may be an
+   overload for one type an unknown of no known type is not taken as), is
+   taken each way, the statement run once for each path, so a choice is
+   used as every type it may be (`(t > 0 ? "yes" : False) ++ "!"` fails); a value
    through `Dynamic` leaves its
    failures to the run, and the failures the TypeScript checker decides
    (list lengths, ranges, refinements, failing calls, operators no value

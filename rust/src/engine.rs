@@ -678,6 +678,19 @@ impl Engine {
         c.path.push((chosen, count));
         Some(chosen)
     }
+    // Whether a pattern tells values apart by what they are, whatever their
+    // type: literals, names and lists of them. (A constructor's pattern may
+    // be an overload for one type, Glsl a / b, which an unknown, of no
+    // known type, is not taken as.)
+    fn value_pattern(&self, p: &Pattern, env: &Env) -> bool {
+        match p {
+            Pattern::Var(_) | Pattern::Wildcard | Pattern::Int(_) | Pattern::Float(_) | Pattern::Str(_) | Pattern::Char(_) | Pattern::Bool(_) | Pattern::Range { .. } => true,
+            Pattern::List(v) => v.iter().all(|q| self.value_pattern(q, env)),
+            Pattern::Cons { head, tail, op: None } => self.value_pattern(head, env) && self.value_pattern(tail, env),
+            Pattern::As { left, right } => self.value_pattern(left, env) && self.value_pattern(right, env),
+            _ => false,
+        }
+    }
     fn unknown(&mut self) -> crate::error::Error {
         if let Some(c) = &mut self.checking {
             c.unknown = true;
@@ -2182,7 +2195,15 @@ impl Engine {
             Some(o) => o.clone(),
             None => {
                 let places = shape.places.clone();
-                self.clause_order(cf, args, &places)?
+                match self.clause_order(cf, args, &places) {
+                    // (Ranked by values the run cannot know: as written.)
+                    Err(e) if e.kind == Kind::Unknown && self.checking.is_some() => {
+                        let mut order: Vec<usize> = (0..cf.clauses.len()).collect();
+                        order.sort_by_key(|n| places[*n]);
+                        order
+                    }
+                    other => other?,
+                }
             }
         };
         let self_named = shape.self_named;
@@ -2196,9 +2217,27 @@ impl Engine {
             };
             let mut fits = true;
             for (p, a) in c.params.iter().zip(args) {
-                if !self.matches(p, a, &cf.env, &mut binds)? {
-                    fits = false;
-                    break;
+                match self.matches(p, a, &cf.env, &mut binds) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        fits = false;
+                        break;
+                    }
+                    // (A pattern on what the static run cannot know may fit or
+                    // not: each way is a path, its names unknown where it fits.)
+                    Err(e) if e.kind == Kind::Unknown && self.value_pattern(p, &cf.env) => match self.decide(2) {
+                        Some(0) => {
+                            for n in pattern_names(p) {
+                                binds.push((n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None)))));
+                            }
+                        }
+                        Some(_) => {
+                            fits = false;
+                            break;
+                        }
+                        None => return Err(e),
+                    },
+                    Err(e) => return Err(e),
                 }
             }
             if !fits || !self.consistent(&binds)? {
