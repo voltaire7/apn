@@ -682,6 +682,24 @@ impl Engine {
     // A pattern's match, which on what the static run cannot know may fit
     // or not: each way is a path, the pattern's names unknown where it fits.
     fn matches_or_choose(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        let before = binds.len();
+        let r = self.matches_or_choose_now(p, v, env, binds);
+        // (A static run reads each field a typed parameter converts: a record
+        // given to (p : Pt) is checked whole, its unread fields too.)
+        if matches!(r, Ok(true)) && self.checking.is_some() && matches!(p, Pattern::Schema { .. } | Pattern::Constr { typed: true, .. }) {
+            for (_, x) in binds[before..].to_vec() {
+                if let Ok(x) = self.force(&x) {
+                    if let Value::Record(fields) = &*x {
+                        for (_, f) in fields.clone() {
+                            self.force(&f)?;
+                        }
+                    }
+                }
+            }
+        }
+        r
+    }
+    fn matches_or_choose_now(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
         match self.matches(p, v, env, binds) {
             Err(e) if e.kind == Kind::Unknown && self.value_pattern(p, env) => match self.decide(2) {
                 Some(0) => {
