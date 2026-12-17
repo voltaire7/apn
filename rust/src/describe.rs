@@ -1216,6 +1216,20 @@ pub fn expr_item_type(engine: &mut Engine, e: &E, env: &Env) -> Option<Rc<str>> 
     let r = d.resolve(t);
     let element = match d.s[r].clone() {
         S::List { element, items: None, .. } => element,
+        // (Items written: of one named type, as [UserId 1]'s are.)
+        S::List { items: Some(items), .. } => {
+            let names: Vec<Option<Rc<str>>> = items.iter().map(|x| {
+                let x = d.resolve(*x);
+                match &d.s[x] {
+                    S::Name(name, _) => Some(name.clone()),
+                    _ => None,
+                }
+            }).collect();
+            return match names.first() {
+                Some(Some(first)) if names.iter().all(|n| n.as_ref() == Some(first)) => Some(first.clone()),
+                _ => None,
+            };
+        }
         S::Name(name, args) if &*name == "List" && args.len() == 1 => args[0],
         // (map's f b, f read as List.)
         S::Apply(h, args) if args.len() == 1 => {

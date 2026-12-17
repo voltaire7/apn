@@ -528,7 +528,7 @@ green (AGENTS.md, Run / verify):
    partly applied function shown as what is left of it, a list of text's
    Chars named String where a type variable read off text names it,
    overloads that differ only in result type, methods shown with their
-   instances, `step`. 4,853 of 4,943 corpus sessions pass (December 2026),
+   instances, `step`. 4,856 of 4,943 corpus sessions pass (December 2026),
    and
    `examples/features.apn` runs to its end; `apn --corpus --verbose` lists
    the others, checked ones marked (they wait for step 4). Until the checker
