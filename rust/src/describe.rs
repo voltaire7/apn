@@ -490,7 +490,7 @@ impl<'a> D<'a> {
                     }
                 }
             }
-            Pattern::Constr { tag, args, .. } => {
+            Pattern::Constr { tag, args, typed, .. } => {
                 let family = env.get(tag).and_then(|v| family_of(&v));
                 match family {
                     Some(f) => {
@@ -500,6 +500,21 @@ impl<'a> D<'a> {
                             self.pattern(a, env, locals, x);
                         }
                         r
+                    }
+                    // Headed by a free name (t1 1 t2) or by a type (Vect n a),
+                    // it takes a type apart: a Type, its parts the type's
+                    // arguments (a list family's count an Int).
+                    None if !typed && !args.is_empty() && (lower(tag) && env.get(tag).is_none() || env.get(tag).is_some_and(|v| matches!(&*v, Value::Type(_)))) => {
+                        let counts = env.get(tag).is_some_and(|v| matches!(&*v, Value::Type(t) if t.counts.is_some()));
+                        if lower(tag) {
+                            let t = self.named("Type", vec![]);
+                            locals.insert(tag.clone(), t);
+                        }
+                        for (i, a) in args.iter().enumerate() {
+                            let part = if lower(tag) { None } else if counts && i == 0 { Some(self.named("Int", vec![])) } else { Some(self.named("Type", vec![])) };
+                            self.pattern(a, env, locals, part);
+                        }
+                        self.named("Type", vec![])
                     }
                     None => {
                         // A typed pattern binds a value of its type ((x : UInt8)
