@@ -452,6 +452,7 @@ impl Engine {
             || m.starts_with("a statement in a do-block must be an action")
             || m == "this pattern can never match its value"
             || m.starts_with("no clause of '") && m.ends_with("' matches these arguments")
+            || m.starts_with("no overload accepts ")
             || m.contains(" is not in ")
             || m.starts_with("value out of range for ")
             || m.ends_with(" cannot represent a negative integer")
@@ -677,6 +678,23 @@ impl Engine {
         let chosen = c.plan.get(c.path.len()).copied().unwrap_or(0).min(count - 1);
         c.path.push((chosen, count));
         Some(chosen)
+    }
+    // A pattern's match, which on what the static run cannot know may fit
+    // or not: each way is a path, the pattern's names unknown where it fits.
+    fn matches_or_choose(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        match self.matches(p, v, env, binds) {
+            Err(e) if e.kind == Kind::Unknown && self.value_pattern(p, env) => match self.decide(2) {
+                Some(0) => {
+                    for n in pattern_names(p) {
+                        binds.push((n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None)))));
+                    }
+                    Ok(true)
+                }
+                Some(_) => Ok(false),
+                None => Err(e),
+            },
+            other => other,
+        }
     }
     // Whether a pattern tells values apart by what they are, whatever their
     // type: literals, names and lists of them. (A constructor's pattern may
@@ -2217,27 +2235,9 @@ impl Engine {
             };
             let mut fits = true;
             for (p, a) in c.params.iter().zip(args) {
-                match self.matches(p, a, &cf.env, &mut binds) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        fits = false;
-                        break;
-                    }
-                    // (A pattern on what the static run cannot know may fit or
-                    // not: each way is a path, its names unknown where it fits.)
-                    Err(e) if e.kind == Kind::Unknown && self.value_pattern(p, &cf.env) => match self.decide(2) {
-                        Some(0) => {
-                            for n in pattern_names(p) {
-                                binds.push((n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None)))));
-                            }
-                        }
-                        Some(_) => {
-                            fits = false;
-                            break;
-                        }
-                        None => return Err(e),
-                    },
-                    Err(e) => return Err(e),
+                if !self.matches_or_choose(p, a, &cf.env, &mut binds)? {
+                    fits = false;
+                    break;
                 }
             }
             if !fits || !self.consistent(&binds)? {
@@ -4387,6 +4387,16 @@ impl Engine {
                     if let Some(Some(first)) = reasons.first() {
                         if reasons.iter().all(|r| r.as_ref() == Some(first)) {
                             return err(first.clone());
+                        }
+                    }
+                    // (Overloads, each clause choosing by a parameter's type:
+                    // the argument at the first such place none accepts.)
+                    let typed = |p: &Pattern| matches!(p, Pattern::Schema { .. } | Pattern::TypeBind { .. } | Pattern::Constr { typed: true, .. });
+                    if cf.clauses.len() > 1 {
+                        if let Some(at) = (0..args.len()).find(|i| cf.clauses.iter().all(|c| c.params.get(*i).is_some_and(typed))) {
+                            let given = self.force(&args[at])?;
+                            let t = self.checker_type(&given)?;
+                            return err(format!("no overload accepts {t}"));
                         }
                     }
                     return err(format!("no clause of '{}' matches these arguments", cf.name));
@@ -10125,7 +10135,7 @@ impl Engine {
                 for (_, _, clause, f) in ranked {
                     let Some((c, env)) = clause else { return self.apply(&f, value) };
                     let mut binds = vec![];
-                    if !self.matches(&c.params[0], &value, &env, &mut binds)? || !self.consistent(&binds)? {
+                    if !self.matches_or_choose(&c.params[0], &value, &env, &mut binds)? || !self.consistent(&binds)? {
                         continue;
                     }
                     let child = parameters(&env);
