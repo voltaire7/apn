@@ -2253,7 +2253,8 @@ impl Engine {
         let mut values = vec![];
         let mut here = env.clone();
         for x in items {
-            values.push(self.code_item(x, &mut here)?);
+            let v = self.code_item(x, &mut here)?;
+            values.push(v);
         }
         Ok(list_of(values))
     }
@@ -2314,6 +2315,8 @@ impl Engine {
             }
             s = sc.parent.clone();
         }
+        // (_ binds nothing.)
+        names.retain(|(n, _)| &**n != "_");
         *here = scope_after;
         let value = match names.as_slice() {
             [(n, v)] if matches!(&**x, Expr::StmDef { .. } | Expr::PatDef { .. }) || is_use(x).is_some() => list_of(vec![string(n), v.clone()]),
@@ -10446,7 +10449,7 @@ fn select_list(values: V, indices: V) -> V {
 }
 
 // Whether an item binds names (a definition, a pattern binding, a type, an opening).
-fn item_binds(x: &E) -> bool {
+pub fn item_binds(x: &E) -> bool {
     matches!(&**x, Expr::StmDef { .. } | Expr::TypeDef(_) | Expr::PatDef { eager: false, .. }) || is_use(x).is_some()
 }
 

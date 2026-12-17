@@ -235,11 +235,21 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             let mut cur = v.clone();
             let mut count = 0;
             while let Some((h, t)) = e.cell(&cur)? {
-                // (A list shows what its code yields: an x <- m item yields nothing.)
-                if matches!(e.written(&h).as_ref().map(|(x, _)| &**x), Some(crate::ast::Expr::PatDef { eager: true, .. })) {
-                    cur = t;
-                    continue;
-                }
+                // (A list shows what its code yields: an x <- m item yields
+                // nothing, a binding a pair for each name it binds.)
+                let shown = match e.written(&h).as_ref().map(|(x, _)| x.clone()) {
+                    Some(x) if matches!(&*x, crate::ast::Expr::PatDef { eager: true, .. }) => vec![],
+                    Some(x) if crate::engine::item_binds(&x) => {
+                        let value = e.force(&h)?;
+                        match e.cell(&value)? {
+                            Some((first, _)) if !matches!(&*e.force(&first)?, Value::Str(..)) => e.elements(&value)?,
+                            None => vec![],
+                            Some(_) => vec![h.clone()],
+                        }
+                    }
+                    _ => vec![h.clone()],
+                };
+                for h in shown {
                 let text = render_in(e, &h, false, ancestors)?;
                 count += 1;
                 match separator {
@@ -261,6 +271,7 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
                             out.push_str(&items.join(sep));
                         }
                     }
+                }
                 }
                 cur = t;
             }
