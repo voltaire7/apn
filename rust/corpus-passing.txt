@@ -86,7 +86,7 @@ semantics.jsonl 1-19 21-75 79-101 103-111 115 118-121 123-134 137-172
 single-field-assignment.jsonl 1-9
 sk.jsonl 1-14
 slot-replacement.jsonl 1-14
-standard-library.jsonl 1-89 91-133
+standard-library.jsonl 1-133
 std-import.jsonl 1-12
 stdlib-length.jsonl 1-6
 strict-checking.jsonl 1
@@ -105,7 +105,7 @@ typed-pattern-forms.jsonl 1-32 39-47 51-62
 use.jsonl 1-20
 variant-arithmetic.jsonl 1-18
 variant-index.jsonl 1-15
-variant-type.jsonl 1-34
+variant-type.jsonl 1-35
 vect-pattern.jsonl 1-35
 wildcard-schema.jsonl 1-35
 zero-initialization.jsonl 1-95

@@ -140,7 +140,8 @@ pub struct Engine {
     // (tail ["a"] holds Strings, none of them).
     empty_items: HashMap<usize, (std::rc::Weak<Value>, V)>,
     // The Char types type variables read off text (see text_char).
-    text_chars: Vec<std::rc::Weak<Value>>,
+    // Text's Chars as type variables read them, each with the name its text had.
+    text_chars: Vec<(std::rc::Weak<Value>, Option<V>)>,
     // Each union of list types given its arguments, made once (Pairs Int).
     shape_cache: HashMap<String, V>,
     // The unions of list types unfolding makes, by their members.
@@ -1688,7 +1689,7 @@ impl Engine {
                     let name = n.clone();
                     let t = if self.textual(&given)? {
                         // (Text's items are Chars, read off a String.)
-                        self.text_char()
+                        self.text_char(&given)?
                     } else if held.is_empty() {
                         declared.or_else(|| self.empty_item_type(&given)).unwrap_or_else(|| type_named(&name))
                     } else {
@@ -2564,11 +2565,9 @@ impl Engine {
             loop {
                 let Some((h, t)) = self.cell(&rest)? else { return Ok(format!("[{}]", show::items_text(&heads))) };
                 heads.push(self.term_text(&h)?);
-                let pending = match &*t {
-                    Value::Thunk(cell, Some(w)) => matches!(&*cell.borrow(), Thunk::Pending(..)) && !matches!(&*w.expr, Expr::List { .. }),
-                    _ => false,
-                };
-                if pending {
+                // (A tail written as a term shows as it, computed or not.)
+                let term = matches!(&*t, Value::Thunk(_, Some(w)) if !matches!(&*w.expr, Expr::List { .. }));
+                if term {
                     let mut parts: Vec<String> = heads.into_iter().map(|h| if h.contains(char::is_whitespace) { format!("({})", h) } else { h }).collect();
                     let tail = self.term_text(&t)?;
                     parts.push(part(tail));
@@ -3797,16 +3796,48 @@ impl Engine {
         })
     }
     // The type of a String's items, as a type variable reads it off text:
-    // Char, remembered as text's (see is_text_char).
-    fn text_char(&mut self) -> V {
+    // Char, remembered as text's, and the name that text had (see text_name).
+    fn text_char(&mut self, text: &V) -> Result<V> {
+        let name = self.subtype_name(text)?;
         let t = Rc::new(Value::Type(Rc::new(TypeV { name: "Char".into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None, read: true })));
-        self.text_chars.retain(|w| w.strong_count() > 0);
-        self.text_chars.push(Rc::downgrade(&t));
-        t
+        self.text_chars.retain(|(w, _)| w.strong_count() > 0);
+        self.text_chars.push((Rc::downgrade(&t), name));
+        Ok(t)
+    }
+    // A type text's Chars were read as: the name of the text it came from
+    // (Name for Name = String), if any.
+    fn text_name(&mut self, t: &V) -> Result<Option<Option<V>>> {
+        let t = self.force(t)?;
+        Ok(self.text_chars.iter().find(|(w, _)| w.upgrade().is_some_and(|h| Rc::ptr_eq(&h, &t))).map(|(_, n)| n.clone()))
     }
     fn is_text_char(&mut self, t: &V) -> Result<bool> {
-        let t = self.force(t)?;
-        Ok(self.text_chars.iter().any(|w| w.upgrade().is_some_and(|h| Rc::ptr_eq(&h, &t))))
+        Ok(self.text_name(t)?.is_some())
+    }
+    // The name for text a value is of (Name for n : Name = "abc", with
+    // Name = String), if any.
+    fn subtype_name(&mut self, v: &V) -> Result<Option<V>> {
+        let x = self.force(v)?;
+        let t = match &*x {
+            Value::Variant { family: Some(f), .. } if f.base.is_some() => Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false }))),
+            _ => match self.declared_of(&x) {
+                Some(t) => t,
+                None => return Ok(None),
+            },
+        };
+        let Value::Type(tv) = &*t else { return Ok(None) };
+        let Some(base) = tv.family.as_ref().and_then(|f| f.base.clone()) else { return Ok(None) };
+        let base = self.force(&base)?;
+        Ok(matches!(&*base, Value::Type(b) if &*b.name == "String" && b.family.is_none()).then_some(t.clone()))
+    }
+    // A list of text's Chars: text again, with the name that text had.
+    fn named_text(&mut self, made: V, name: Option<V>) -> Result<V> {
+        match name {
+            Some(t) => {
+                let m = self.force(&made)?;
+                self.ascribe(&t, m)
+            }
+            None => Ok(self.named_string(made)),
+        }
     }
     // What a function makes of a list, named String where that list is
     // text: decided when it is read (a non-empty result has read its
@@ -3816,12 +3847,10 @@ impl Engine {
     fn text_like(&mut self, source: V, made: V) -> V {
         deferred(move |e| {
             let m = e.force(&made)?;
-            if matches!(&*m, Value::Cons(..) | Value::Nil) && (ready(&source, 0) || matches!(&*m, Value::Cons(..))) {
-                if let Value::Variant { family: Some(f), .. } = &*e.force(&source)? {
-                    if f.base.is_some() {
-                        let t = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })));
-                        return e.ascribe(&t, m);
-                    }
+            if matches!(&*m, Value::Cons(..) | Value::Nil | Value::Str(..)) && (ready(&source, 0) || !matches!(&*m, Value::Nil)) {
+                // (Text a named subtype made keeps its name: take 2 n is a Name.)
+                if let Some(t) = e.subtype_name(&source)? {
+                    return e.ascribe(&t, m);
                 }
             }
             let text = match &*m {
@@ -3879,6 +3908,12 @@ impl Engine {
     // Whether a value is text: a String, or a list named one.
     fn textual(&mut self, v: &V) -> Result<bool> {
         let x = self.force(v)?;
+        if let Value::Variant { family: Some(f), fields, .. } = &*x {
+            // (A named subtype's text is text: n : Name = "abc".)
+            if f.base.is_some() && fields.len() == 1 {
+                return self.textual(&fields[0].clone());
+            }
+        }
         Ok(matches!(&*x, Value::Str(..)) || self.is_named_string(&x))
     }
     // The type a value was made as, if ascription made it.
@@ -6276,7 +6311,7 @@ impl Engine {
                     let list = v.clone();
                     binds.push((n.clone(), deferred(move |e| {
                         if e.textual(&list)? {
-                            return Ok(e.text_char());
+                            return e.text_char(&list);
                         }
                         let items = e.elements(&list)?;
                         e.union_of_types(&items)
@@ -6758,8 +6793,8 @@ impl Engine {
             let made = if items.is_empty() && !open { self.empty_of(element.clone()) } else { list_of(items) };
             self.remember_type(&made, t.clone());
             // (A Vect of text's Chars is a String.)
-            if self.is_text_char(&element)? {
-                return Ok(Some(self.named_string(made)));
+            if let Some(name) = self.text_name(&element)? {
+                return Ok(Some(self.named_text(made, name)?));
             }
             return Ok(Some(made));
         }
@@ -6900,7 +6935,10 @@ impl Engine {
                         // (A list of the Chars of text, a type variable read
                         // off a String, is a String: g "ab" with g (xs : List
                         // a) : List a.)
-                        Some(element) if self.is_text_char(element)? => Some(self.named_string(x.clone())),
+                        Some(element) if self.is_text_char(element)? => {
+                            let name = self.text_name(element)?.flatten();
+                            Some(self.named_text(x.clone(), name)?)
+                        }
                         Some(element) if !matches!(&*self.force(element)?, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any")) => {
                             Some(self.converted_list(element.clone(), x.clone(), t.clone()))
                         }
@@ -7097,6 +7135,14 @@ impl Engine {
                 *cell.borrow_mut() = Thunk::Done(out.clone());
             }
             return Ok(out);
+        }
+        // (A constructor given types is also the value it made: typeOf
+        // (Box Int) widens each part, Box Type.)
+        if let Value::Type(t) = &*v {
+            if let Some(f) = t.family.as_ref().filter(|f| f.def.variants.iter().any(|w| w.tag == t.name)) {
+                let made = Rc::new(Value::Variant { tag: t.name.clone(), fields: t.arguments.clone(), family: Some(f.clone()) });
+                return self.type_of(&made);
+            }
         }
         Ok(type_named(match &*v {
             Value::Num(n, t) => return Ok(type_named(numbers::numeric_type(n, t.as_deref()))),
@@ -9929,17 +9975,14 @@ impl Engine {
             // (Text's tail is text.)
             "tail" => match self.cell(&a)? {
                 Some((h, t)) => {
-                    let whole = self.force(&a)?;
-                    let named = self.is_named_string(&whole);
-                    if named {
-                        self.named_string(t)
-                    } else if ready(&t, 0) && matches!(&*self.force(&t)?, Value::Nil) {
-                        // (The rest of a one-item list holds its item's type.)
+                    // (The rest of a one-item list holds its item's type.)
+                    let rest = if ready(&t, 0) && matches!(&*self.force(&t)?, Value::Nil) {
                         let ty = self.type_of(&h)?;
                         self.empty_of(ty)
                     } else {
                         t
-                    }
+                    };
+                    return Ok(Step::Val(self.text_like(a.clone(), rest)));
                 }
                 None => return err("tail of empty list"),
             },
@@ -9982,7 +10025,7 @@ impl Engine {
                         None => break,
                     }
                 }
-                cur
+                return Ok(Step::Val(self.text_like(args[1].clone(), cur)));
             }
             "filter" => {
                 let (f, xs) = (args[0].clone(), args[1].clone());
