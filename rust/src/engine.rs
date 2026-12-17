@@ -465,6 +465,7 @@ impl Engine {
             || m.starts_with("no clause of '") && m.ends_with("' matches these arguments")
             || m.starts_with("no overload accepts ")
             || m.starts_with("missing field '")
+            || m.starts_with("record pattern needs ")
             || m.starts_with("the last statement of a do-block, or what '>>=' is given, must be ")
             || m.starts_with("the record has no entry ")
             || m.contains(" is not in ")
@@ -502,8 +503,40 @@ impl Engine {
                     None => self.mismatch_reason(&args[0], v, env)?,
                 }
             }
+            // (A function type, written as a lambda, given a plain value.)
+            Pattern::Schema { type_, .. } if matches!(&**type_, Expr::Lambda { .. } | Expr::PatternLambda { .. }) => {
+                let x = self.force(v)?;
+                if matches!(&*x, Value::Num(..) | Value::Str(..) | Value::Bool(_) | Value::Char(_)) {
+                    let given = self.checker_type(&x)?;
+                    Some(format!("cannot use {given} where {} is required", crate::printer::source(type_)))
+                } else {
+                    None
+                }
+            }
+            // ((List _) xs: the type the head makes of its arguments.)
+            Pattern::Constr { tag, args, typed: true, .. } if args.len() > 1 => {
+                let Some(mut t) = env.get(tag) else { return Ok(None) };
+                for a in &args[..args.len() - 1] {
+                    let part = match a {
+                        Pattern::Wildcard => type_named("_"),
+                        Pattern::Constr { tag, args, .. } if args.is_empty() => match env.get(tag) {
+                            Some(x) => x,
+                            None => return Ok(None),
+                        },
+                        _ => return Ok(None),
+                    };
+                    t = match self.apply_value(&t, part) {
+                        Ok(x) => x,
+                        Err(_) => return Ok(None),
+                    };
+                }
+                self.type_reason(&t, v)?
+            }
             Pattern::Schema { type_, value, .. } => {
-                let t = match self.eval(type_, env) {
+                // (A _ in the type is any type, as the match reads it.)
+                let here = scope(Some(env), false);
+                here.set(" any", type_named("_"));
+                let t = match self.eval(&any_items(type_), &here) {
                     Ok(t) => t,
                     Err(_) => return Ok(None),
                 };
@@ -621,6 +654,18 @@ impl Engine {
         }
         let x = self.force(v)?;
         Ok(match (&*t, &*x) {
+            // (A plain value where a list or a function is wanted.)
+            (Value::Type(u), Value::Num(..) | Value::Str(..) | Value::Bool(_) | Value::Char(_)) if u.family.is_none() && (&*u.name == "->" || &*u.name == "List" && u.arguments.len() == 1) => {
+                let given = self.checker_type(&x)?;
+                let wanted = if &*u.name == "List" {
+                    let item = self.force(&u.arguments[0])?;
+                    let open = matches!(&*item, Value::Type(i) if matches!(&*i.name, "_" | "$any"));
+                    if open { "List a".to_string() } else { show::render(self, &t, false)? }
+                } else {
+                    show::render(self, &t, false)?
+                };
+                Some(format!("cannot use {given} where {wanted} is required"))
+            }
             (Value::Type(u), Value::Str(..) | Value::Bool(_) | Value::Char(_)) if u.family.is_none() && u.arguments.is_empty() && numbers::numeric_type_name(&u.name) => match self.ascribe(&t, x.clone()) {
                 Err(e) if e.kind == Kind::Runtime => Some(e.message),
                 Err(e) => return Err(e),
@@ -631,6 +676,11 @@ impl Engine {
                 Err(e) => return Err(e),
                 Ok(_) => None,
             },
+            // (A list for a record type gives its fields in order.)
+            (Value::Record(slots), Value::Nil | Value::Cons(..)) => {
+                let n = self.elements(&x)?.len();
+                (n != slots.len()).then(|| format!("record pattern needs {} positional values, got {n}", slots.len()))
+            }
             (Value::Record(slots), Value::Record(fields)) => {
                 let fields = fields.clone();
                 for (k, st) in slots.clone() {
