@@ -451,6 +451,7 @@ impl Engine {
             || m.ends_with(" cannot represent a negative integer")
             || m.starts_with("lossy conversion to Int; round explicitly")
             || m.starts_with("unbound variable '")
+            || m.starts_with("unknown module '")
             || m.starts_with("unbound operator '")
             || m.starts_with("unknown constructor '")
             || m.starts_with("operator '") && m.contains("' cannot combine ")
@@ -690,6 +691,9 @@ impl Engine {
         // (The program's scope is what its statements have bound so far: a
         // value applied reads the get it defines.)
         let top = Rc::ptr_eq(env, &self.program);
+        // (Whether a statement before has run something: then the file is a
+        // do-block, its last statement an action too; else it is a value.)
+        let mut ran = false;
         for (n, s) in statements.iter().enumerate() {
             if top {
                 self.program = env.clone();
@@ -712,17 +716,19 @@ impl Engine {
                         }
                     }
                 }
-                TopLevel::PatDef { pattern, value, eager, update } => last = self.pattern_binding(pattern, value, *eager, env, update.as_ref())?,
+                TopLevel::PatDef { pattern, value, eager, update } => {
+                    ran |= *eager;
+                    last = self.pattern_binding(pattern, value, *eager, env, update.as_ref())?
+                }
                 TopLevel::Expr(e) => {
                     if let Some(opened) = is_use(e) {
+                        ran = true;
                         self.open(opened, env)?;
                         continue;
                     }
                     let here = env.clone();
                     let v = self.eval(e, &here)?;
-                    // (A file is a block run once: its last statement's value
-                    // is dropped too, as the REPL would show it.)
-                    if n + 1 < count || self.file && top {
+                    if n + 1 < count || self.file && top && ran {
                         self.dropped(&v).map_err(|mut error| {
                             if let (None, Some((start, end, src))) = (error.pos, crate::ast::location(e)) {
                                 error.pos = Some(start);
@@ -733,6 +739,7 @@ impl Engine {
                         })?;
                     }
                     self.ran_action = matches!(&*self.force(&v)?, Value::Io(_) | Value::Pending(_));
+                    ran = true;
                     last = self.run_stmt(v)?;
                 }
             }
