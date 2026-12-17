@@ -445,6 +445,10 @@ impl Engine {
         if m == "head of empty list" || m == "tail of empty list" {
             e.message = format!("this call fails whenever it runs: {m}");
         }
+        // (A field a record does not have, as the checker words it.)
+        if let Some(rest) = m.strip_prefix("record has no field ") {
+            e.message = format!("missing field {rest}");
+        }
         let m = e.message.clone();
         let decided = m.starts_with("length mismatch:")
             || m.starts_with("this call fails whenever it runs: ")
@@ -453,6 +457,8 @@ impl Engine {
             || m == "this pattern can never match its value"
             || m.starts_with("no clause of '") && m.ends_with("' matches these arguments")
             || m.starts_with("no overload accepts ")
+            || m.starts_with("missing field '")
+            || m.starts_with("the record has no entry ")
             || m.contains(" is not in ")
             || m.starts_with("value out of range for ")
             || m.ends_with(" cannot represent a negative integer")
@@ -4762,6 +4768,11 @@ impl Engine {
             };
         }
         match (&**v, &*k) {
+            // (A static run words it as the checker does: a number is no function.)
+            (Value::Num(_, _), _) if self.checking.is_some() => {
+                let t = self.checker_type(v)?;
+                return err(format!("cannot use {t} where a -> b is required"));
+            }
             (Value::Num(_, _), _) => return Err(runtime("cannot apply a number").hint("use a type constructor such as `Int`, or replace a default inside a template")),
             (Value::Char(_), _) => return Err(runtime("cannot apply a char").hint("use a type constructor or replace a default inside a template")),
             _ => {}
@@ -9324,7 +9335,18 @@ impl Engine {
                 // (A tail that is no list is an error where it is read: head
                 // (1 :: missing) is productive.)
                 let tail = args[1].clone();
-                let checked = if ready(&tail, 0) { self.listy_tail(&tail)? } else { Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tail(tail)), None)) };
+                let checked = if ready(&tail, 0) {
+                    match self.listy_tail(&tail) {
+                        // (A static run words it as the checker does: a list of the head's type.)
+                        Err(e) if self.checking.is_some() && e.message.starts_with("cons tail expected a list") => {
+                            let (t, h) = (self.checker_type(&tail)?, self.checker_type(&args[0])?);
+                            return err(format!("cannot use {t} where List {h} is required"));
+                        }
+                        other => other?,
+                    }
+                } else {
+                    Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tail(tail)), None))
+                };
                 let made = cons(args[0].clone(), checked.clone());
                 // (A Char onto text is text: 'x' :: "yz" is "xyz", and
                 // (120 : Char) :: "yz", a Char as written.)
@@ -10412,6 +10434,13 @@ impl Engine {
                         Value::Num(n, _) => Some(n.clone()),
                         _ => None,
                     });
+                }
+                // (A static run words a non-number as the checker does.)
+                if self.checking.is_some() {
+                    if let Some(at) = numbers.iter().position(|n| n.is_none()) {
+                        let t = self.checker_type(&args[at])?;
+                        return err(format!("cannot use {t} where Number is required"));
+                    }
                 }
                 match numbers::numeric_native(name, &numbers)? {
                     numbers::NumOrBool::Num(n) => num(n),
