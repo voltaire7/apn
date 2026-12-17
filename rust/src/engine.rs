@@ -11362,10 +11362,27 @@ fn unbound_clause(c: &Clause, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engin
     let at = bound.len();
     for p in &c.params {
         bound.extend(pattern_names(p));
+        bound.extend(free_heads(p));
     }
     let found = c.guard.as_ref().and_then(|g| unbound_expr(g, bound, env, e)).or_else(|| unbound_expr(&c.body, bound, env, e));
     bound.truncate(at);
     found
+}
+// The names a pattern headed by a free name binds to a type's head (t1 in
+// t1 1 t2, which takes Vect 1 Int apart).
+fn free_heads(p: &Pattern) -> Vec<Rc<str>> {
+    match p {
+        Pattern::Constr { tag, args, head, .. } => {
+            let mut out: Vec<Rc<str>> = if *head && lower(tag) { vec![tag.clone()] } else { vec![] };
+            out.extend(args.iter().flat_map(free_heads));
+            out
+        }
+        Pattern::List(v) => v.iter().flat_map(free_heads).collect(),
+        Pattern::Cons { head, tail, .. } => [free_heads(head), free_heads(tail)].concat(),
+        Pattern::As { left, right } => [free_heads(left), free_heads(right)].concat(),
+        Pattern::Schema { value, .. } | Pattern::TypeBind { value, .. } | Pattern::Guarded { value, .. } => free_heads(value),
+        _ => vec![],
+    }
 }
 fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine) -> Option<String> {
     match p {
