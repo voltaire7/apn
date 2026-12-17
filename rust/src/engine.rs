@@ -144,6 +144,8 @@ pub struct Engine {
     text_chars: Vec<(std::rc::Weak<Value>, Option<V>)>,
     // The names code's x <- m items bind before it runs (see code_item).
     running: Vec<std::rc::Weak<Value>>,
+    // The literals a list or record was written as (see literal).
+    literals: HashMap<usize, (std::rc::Weak<Value>, E)>,
     // Each union of list types given its arguments, made once (Pairs Int).
     shape_cache: HashMap<String, V>,
     // The unions of list types unfolding makes, by their members.
@@ -197,7 +199,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -2659,9 +2661,68 @@ impl Engine {
         }
         self.layer_text(v)
     }
+    // A list or record a literal made remembers it: debug shows it as
+    // written, its layout and comments kept.
+    fn literal(&mut self, e: &E, made: V) -> V {
+        if matches!(&*made, Value::Cons(..) | Value::Record(_)) {
+            if self.literals.len() >= 64 && self.literals.len().is_power_of_two() {
+                self.literals.retain(|_, (w, _)| w.strong_count() > 0);
+            }
+            self.literals.insert(Rc::as_ptr(&made) as *const u8 as usize, (Rc::downgrade(&made), e.clone()));
+        }
+        made
+    }
+    // The source of the literal a value was written as, from its first line's indentation.
+    fn literal_text(&self, v: &V) -> Option<String> {
+        let (held, e) = self.literals.get(&(Rc::as_ptr(v) as *const u8 as usize))?;
+        held.upgrade().filter(|h| Rc::ptr_eq(h, v))?;
+        let (start, _, src) = crate::ast::location(e)?;
+        let chars: Vec<char> = src.chars().collect();
+        // (To its closing bracket: strings, characters and comments aside.)
+        let (mut depth, mut i) = (0i32, start);
+        while i < chars.len() {
+            match chars[i] {
+                '"' | '\'' => {
+                    let q = chars[i];
+                    i += 1;
+                    while i < chars.len() && chars[i] != q {
+                        i += if chars[i] == '\\' { 2 } else { 1 };
+                    }
+                }
+                '#' => {
+                    while i < chars.len() && chars[i] != '\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                '[' | '(' | '{' => depth += 1,
+                ']' | ')' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let line_start = chars[..start].iter().rposition(|c| *c == '\n').map_or(0, |n| n + 1);
+        let indent = chars[line_start..start].iter().take_while(|c| **c == ' ').count();
+        let text: String = chars[start..(i + 1).min(chars.len())].iter().collect();
+        let mut lines = text.split('\n');
+        let mut out = vec![lines.next().unwrap_or("").to_string()];
+        for line in lines {
+            let spaces = line.chars().take_while(|c| *c == ' ').count().min(indent);
+            out.push(line[spaces..].to_string());
+        }
+        Some(out.join("\n"))
+    }
     // debug: the outer layer of a value, its parts as the terms that make them.
     pub fn layer_text(&mut self, v: &V) -> Result<String> {
         let value = self.force(v)?;
+        if let Some(text) = self.literal_text(&value) {
+            return Ok(text);
+        }
         let part = |text: String| if text.contains(char::is_whitespace) && !text.starts_with(['[', '(', '{', '"', '\'']) { format!("({})", text) } else { text };
         if matches!(&*value, Value::Nil | Value::Cons(..)) {
             let mut heads: Vec<String> = vec![];
@@ -3518,7 +3579,8 @@ impl Engine {
                 }
                 Expr::List { v, .. } => {
                     if v.iter().any(|x| item_binds(x) || matches!(&**x, Expr::PatDef { eager: true, .. })) {
-                        return self.code_list(v, &env);
+                        let made = self.code_list(v, &env)?;
+                        return Ok(self.literal(&e, made));
                     }
                     // (A written list is its expansion, a :: b :: [], read
                     // through the :: bound here: a program's own makes its own.)
@@ -3530,7 +3592,7 @@ impl Engine {
                     for x in v.iter().rev() {
                         l = cons(item(x, &env), l);
                     }
-                    return Ok(l);
+                    return Ok(self.literal(&e, l));
                 }
                 Expr::Range { lo, second, hi } => {
                     let name = match (second.is_some(), hi.is_some()) {
@@ -3548,7 +3610,8 @@ impl Engine {
                 }
                 Expr::Record { v, items, declared } => {
                     if items.is_some() || declared.is_some() || v.iter().any(|(k, _)| &**k == "_") {
-                        return self.record_block(v, items.as_deref(), declared.as_deref(), &env);
+                        let made = self.record_block(v, items.as_deref(), declared.as_deref(), &env)?;
+                        return Ok(self.literal(&e, made));
                     }
                     let mut fields = vec![];
                     for (k, x) in v {
@@ -3557,7 +3620,7 @@ impl Engine {
                     let keys = fields.iter().map(|(k, _)| k.clone()).collect();
                     let r = Rc::new(Value::Record(fields));
                     self.mark_bound(&r, keys);
-                    return Ok(r);
+                    return Ok(self.literal(&e, r));
                 }
                 Expr::RecordAccess { rec, field, argument, scoped } => {
                     if *scoped {
