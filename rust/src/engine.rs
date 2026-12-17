@@ -458,6 +458,7 @@ impl Engine {
             || m.starts_with("no clause of '") && m.ends_with("' matches these arguments")
             || m.starts_with("no overload accepts ")
             || m.starts_with("missing field '")
+            || m.starts_with("the last statement of a do-block, or what '>>=' is given, must be ")
             || m.starts_with("the record has no entry ")
             || m.contains(" is not in ")
             || m.starts_with("value out of range for ")
