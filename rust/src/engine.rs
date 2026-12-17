@@ -982,8 +982,7 @@ impl Engine {
         // counting n are one type, Vect.)
         if upper(name) {
             if let Some(step) = self.counting_of(name, clauses, env)? {
-                let shown: Rc<str> = if step == 1 { "Vect".into() } else { name.clone() };
-                let t = Rc::new(Value::Type(Rc::new(TypeV { name: shown, arguments: vec![], family: None, choices: vec![], refine: None, counts: Some(step), description: None, read: false })));
+                let t = list_family(name, step);
                 self.bind_names(env, vec![(name.clone(), t.clone())]);
                 return Ok(t);
             }
@@ -1653,12 +1652,20 @@ impl Engine {
         // settled by these items.)
         let element_type = match element {
             Pattern::Var(n) => {
-                let open = binds.iter().rposition(|(m, x)| m == n && matches!(&**x, Value::Type(t) if t.name == *n && t.family.is_none()));
+                let is_open = |x: &V| matches!(&**x, Value::Type(t) if t.name == *n && t.family.is_none());
+                let open = binds.iter().rposition(|(m, x)| m == n && is_open(x));
+                // (An enclosing pattern's too, binding it here: (xs : Vect n a) ->
+                // (ys : Vect m a) given [] [3] has a Int.)
+                let outer = !binds.iter().any(|(m, _)| m == n) && match env.get(n) {
+                    Some(x) => is_open(&self.force(&x)?),
+                    None => false,
+                };
                 match open {
                     Some(i) if !items.is_empty() => {
                         binds.remove(i);
                         None
                     }
+                    _ if outer && !items.is_empty() => None,
                     _ => known(self, element, binds, false)?,
                 }
             }
@@ -3054,8 +3061,7 @@ impl Engine {
                 }
                 count
             }).max().unwrap_or(1).max(1);
-            let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: None, choices: vec![], refine: None, counts: Some(step), description: None, read: false })));
-            env.root().set(&def.name, t);
+            env.root().set(&def.name, list_family(&def.name, step));
             return Ok(None);
         }
         if list_tags.iter().any(|x| *x) && list_tags.iter().all(|x| *x) {
@@ -10577,6 +10583,12 @@ fn canonical_type_text(text: &str) -> String {
 // for one that is.
 // Whether a value is known without running anything: evaluated, or
 // written as a literal.
+// A family of lists, known by the length its index makes: those counting n
+// are one type, Vect.
+fn list_family(name: &Rc<str>, step: usize) -> V {
+    let shown: Rc<str> = if step == 1 { "Vect".into() } else { name.clone() };
+    Rc::new(Value::Type(Rc::new(TypeV { name: shown, arguments: vec![], family: None, choices: vec![], refine: None, counts: Some(step), description: None, read: false })))
+}
 fn known_now(x: &V) -> bool {
     ready(x, 0) || matches!(&**x, Value::Thunk(c, _) if matches!(&*c.borrow(), Thunk::Pending(e, _) if literal(e)))
 }
