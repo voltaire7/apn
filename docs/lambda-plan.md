@@ -563,10 +563,9 @@ green (AGENTS.md, Run / verify):
    failures to the run, and the failures the TypeScript checker decides
    (list lengths, ranges, refinements, failing calls, operators no value
    fits, a condition it cannot decide) are type errors in its words. Each
-   function the run did not call then runs with its parameters unknown (a
-   `Kind::Unknown` failure where one is read; a function the run called
-   too, its choices taken each way), so a failure that does not
-   depend on them is found too (`d y = h 2` with `h x = g -x`); a `fail`
+   function then runs with its parameters unknown (a `Kind::Unknown`
+   failure where one is read, its choices taken each way), so a failure
+   that does not depend on them is found too (`d y = h 2` with `h x = g -x`); a `fail`
    written in the clause is its purpose, not an error, and a cell it reads
    but did not write holds what it will when the function runs, unknown. A walk of the code
    the run did not reach finds names bound nowhere and constructors no
