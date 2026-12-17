@@ -2743,6 +2743,36 @@ impl Engine {
         free_names(e, &mut names);
         names.iter().any(|n| here.get(n).is_some_and(|v| self.running.iter().any(|w| w.upgrade().is_some_and(|r| Rc::ptr_eq(&r, &v)))))
     }
+    // isType t v: whether v is of type t.
+    fn is_type(&mut self, t: &V, v: &V) -> Result<bool> {
+        let t = self.force(t)?;
+        if let Value::Type(ty) = &*t {
+            // (A named type's values are its own: 5 is no Count.)
+            if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
+                let x = self.force(v)?;
+                return Ok(matches!(&*x, Value::Variant { family: Some(g), .. } if Rc::ptr_eq(g, f)));
+            }
+            // (A union's are each choice's: 4 is no (Positive | String).)
+            // (A type of lists, whose choices are list forms, unfolds
+            // whole below.)
+            let mut types = true;
+            for c in ty.choices.clone() {
+                types &= matches!(&*self.force(&c)?, Value::Type(_));
+            }
+            if types && ty.family.is_none() && !ty.choices.is_empty() && ty.refine.is_none() {
+                for c in ty.choices.clone() {
+                    if self.is_type(&c, v)? {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+        }
+        // (Belonging is decided whole: what the member converts as it is
+        // read, a field or an item, is read here; a type of lists unfolds
+        // along the value, an endless one too.)
+        self.item_of(&t, v)
+    }
     // Whether one of code's first items is a binding, in scope after it.
     fn binds_before(&mut self, code: &V, at: usize) -> Result<bool> {
         let mut cur = code.clone();
@@ -10397,20 +10427,7 @@ impl Engine {
                 return err(text);
             }
             "typeOf" => self.type_of(&a)?,
-            "isType" => {
-                let t = self.force(&args[0])?;
-                // (A named type's values are its own: 5 is no Count.)
-                if let Value::Type(ty) = &*t {
-                    if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
-                        let x = self.force(&args[1])?;
-                        return Ok(Step::Val(boolean(matches!(&*x, Value::Variant { family: Some(g), .. } if Rc::ptr_eq(g, f)))));
-                    }
-                }
-                // (Belonging is decided whole: what the member converts as
-                // it is read, a field or an item, is read here; a type of
-                // lists unfolds along the value, an endless one too.)
-                boolean(self.item_of(&t, &args[1])?)
-            }
+            "isType" => boolean(self.is_type(&args[0], &args[1])?),
             "head" => match self.cell(&a)? {
                 Some((h, _)) => return Ok(Step::Val(self.force(&h)?)),
                 None => return err("head of empty list"),
