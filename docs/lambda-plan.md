@@ -528,7 +528,7 @@ green (AGENTS.md, Run / verify):
    partly applied function shown as what is left of it, a list of text's
    Chars named String where a type variable read off text names it,
    overloads that differ only in result type, methods shown with their
-   instances, `step`. 4,830 of 4,943 corpus sessions pass (December 2026),
+   instances, `step`. 4,835 of 4,943 corpus sessions pass (December 2026),
    and
    `examples/features.apn` runs to its end; `apn --corpus --verbose` lists
    the others, checked ones marked (they wait for step 4). Until the checker
@@ -549,8 +549,10 @@ green (AGENTS.md, Run / verify):
 4. The checker (956 sessions run checked), as one engine with unknowns as
    free symbols. Started: a checked program first runs statically in the
    same engine (`Engine::check`), cells written beside themselves and
-   nothing printed; what it cannot know (a clock, entropy, a spent budget)
-   ends the check deciding nothing, a value through `Dynamic` leaves its
+   nothing printed; what it cannot know (a clock, entropy, the program's
+   arguments, input when no run follows, a spent budget) leaves the names
+   its statement binds unknown, and the statements after it are checked
+   (`t <- currentTime` then `5 ++ "!"` fails), a value through `Dynamic` leaves its
    failures to the run, and the failures the TypeScript checker decides
    (list lengths, ranges, refinements, failing calls, operators no value
    fits, a condition it cannot decide) are type errors in its words. Each

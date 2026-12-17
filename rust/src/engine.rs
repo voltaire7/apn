@@ -164,6 +164,9 @@ pub struct Engine {
     pub stdin: Option<String>,
     // What getArgs gives: the command line's arguments after the program.
     pub args: Vec<String>,
+    // Whether a run follows the check: only then is its input (arguments,
+    // stdin) the program's, read through the snapshot that run uses.
+    run_follows: bool,
     // Where files are read: the disk, or a browser's bundle.
     pub files: crate::files::Files,
     // Whether the program is a file run once, not a REPL's entries.
@@ -199,7 +202,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -295,7 +298,10 @@ impl Engine {
     // A program checked without running it (apn --check).
     pub fn check_only(&mut self, source: &str) -> Result<()> {
         let program = parser::parse(source)?;
-        self.check(&program)
+        self.run_follows = false;
+        let r = self.check(&program);
+        self.run_follows = true;
+        r
     }
     // A program run in this engine's scope: its value, its last statement's.
     pub fn run(&mut self, source: &str) -> Result<V> {
@@ -352,7 +358,7 @@ impl Engine {
                 Some(t) => Err(t),
                 None => Ok(()),
             },
-            Err(e) if e.kind != Kind::Runtime => Err(e),
+            Err(e) if !matches!(e.kind, Kind::Runtime | Kind::Unknown) => Err(e),
             _ => Ok(()),
         }
     }
@@ -695,6 +701,35 @@ impl Engine {
         // do-block, its last statement an action too; else it is a value.)
         let mut ran = false;
         for (n, s) in statements.iter().enumerate() {
+            let r = self.run_statement_at(s, n, count, top, &mut ran, env, &mut last);
+            // (A static run goes on past what it cannot know: the statement's
+            // names are unknown, and the statements after it are checked.)
+            if let Err(e) = r {
+                let unknown = self.checking.as_ref().is_some_and(|c| c.unknown) && e.message == "not known before the run" || e.kind == Kind::Unknown;
+                if !(top && self.checking.is_some() && unknown) {
+                    return Err(e);
+                }
+                if let Some(c) = &mut self.checking {
+                    c.unknown = false;
+                }
+                let names: Vec<Rc<str>> = match s {
+                    TopLevel::PatDef { pattern, .. } => pattern_names(pattern),
+                    TopLevel::Def { name, .. } => vec![name.clone()],
+                    _ => vec![],
+                };
+                for n in names {
+                    env.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
+                }
+            }
+        }
+        if top {
+            self.program = env.clone();
+        }
+        Ok(last)
+    }
+    // One statement of run_in.
+    #[allow(clippy::too_many_arguments)]
+    fn run_statement_at(&mut self, s: &TopLevel, n: usize, count: usize, top: bool, ran: &mut bool, env: &mut Env, last: &mut V) -> Result<()> {
             if top {
                 self.program = env.clone();
             }
@@ -702,11 +737,11 @@ impl Engine {
                 TopLevel::Type(def) => {
                     let here = env.clone();
                     if let Some(v) = self.declare(def, &here)? {
-                        last = v;
+                        *last = v;
                     }
                 }
                 TopLevel::Def { name, clauses } => {
-                    last = self.eval_def(name, clauses, env)?;
+                    *last = self.eval_def(name, clauses, env)?;
                     // (A static run reads a typed value where it is defined:
                     // x : Int8 = 300 fails there.)
                     if self.checking.is_some() && clauses.len() == 1 && clauses[0].params.is_empty() && matches!(&*clauses[0].body, Expr::App { ascribed: true, .. }) {
@@ -717,18 +752,18 @@ impl Engine {
                     }
                 }
                 TopLevel::PatDef { pattern, value, eager, update } => {
-                    ran |= *eager;
-                    last = self.pattern_binding(pattern, value, *eager, env, update.as_ref())?
+                    *ran |= *eager;
+                    *last = self.pattern_binding(pattern, value, *eager, env, update.as_ref())?
                 }
                 TopLevel::Expr(e) => {
                     if let Some(opened) = is_use(e) {
-                        ran = true;
+                        *ran = true;
                         self.open(opened, env)?;
-                        continue;
+                        return Ok(());
                     }
                     let here = env.clone();
                     let v = self.eval(e, &here)?;
-                    if n + 1 < count || self.file && top && ran {
+                    if n + 1 < count || self.file && top && *ran {
                         self.dropped(&v).map_err(|mut error| {
                             if let (None, Some((start, end, src))) = (error.pos, crate::ast::location(e)) {
                                 error.pos = Some(start);
@@ -739,15 +774,11 @@ impl Engine {
                         })?;
                     }
                     self.ran_action = matches!(&*self.force(&v)?, Value::Io(_) | Value::Pending(_));
-                    ran = true;
-                    last = self.run_stmt(v)?;
+                    *ran = true;
+                    *last = self.run_stmt(v)?;
                 }
             }
-        }
-        if top {
-            self.program = env.clone();
-        }
-        Ok(last)
+        Ok(())
     }
     // A file's statement that binds nothing, but the last, is an action (the
     // top level is a block run as it goes): [] is the unit, and a value of a
@@ -9682,8 +9713,9 @@ impl Engine {
             "currentTime" | "zoneOffset" | "entropy" | "getArgs" | "readStdin" => {
                 let which = name.to_string();
                 return Ok(self.action(move |e| {
-                    // (A static run knows no clock, no chance, no terminal.)
-                    if e.checking.is_some() && matches!(which.as_str(), "currentTime" | "zoneOffset" | "entropy") {
+                    // (A static run knows no clock, no chance, no terminal, no
+                    // arguments: they are the run's.)
+                    if e.checking.is_some() && (matches!(which.as_str(), "currentTime" | "zoneOffset" | "entropy" | "getArgs") || !e.run_follows) {
                         return Err(e.unknown());
                     }
                     // (Input is read once, where it is first asked for: a static
