@@ -142,6 +142,8 @@ pub struct Engine {
     // The Char types type variables read off text (see text_char).
     // Text's Chars as type variables read them, each with the name its text had.
     text_chars: Vec<(std::rc::Weak<Value>, Option<V>)>,
+    // The names code's x <- m items bind before it runs (see code_item).
+    running: Vec<std::rc::Weak<Value>>,
     // Each union of list types given its arguments, made once (Pairs Int).
     shape_cache: HashMap<String, V>,
     // The unions of list types unfolding makes, by their members.
@@ -195,7 +197,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -2259,10 +2261,24 @@ impl Engine {
         Ok(list_of(values))
     }
     fn code_item(&mut self, x: &E, here: &mut Env) -> Result<V> {
-        if let Expr::PatDef { value, eager: true, .. } = &**x {
-            return Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(value.clone(), here.clone())), Some(Written { expr: x.clone(), env: here.clone(), item: std::cell::Cell::new(true), call: false }))));
+        if let Expr::PatDef { pattern, value, eager: true, .. } = &**x {
+            let item = Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(value.clone(), here.clone())), Some(Written { expr: x.clone(), env: here.clone(), item: std::cell::Cell::new(true), call: false })));
+            // (Its names are bound when the code runs: do joins them.)
+            let after = scope(Some(here), false);
+            for n in pattern_names(pattern) {
+                let shown = n.clone();
+                let unbound = deferred(move |_| Err(runtime(format!("'{shown}' is bound when the code runs")).hint("run the list with do, which runs each x <- m in turn")));
+                self.running.retain(|w| w.strong_count() > 0);
+                self.running.push(Rc::downgrade(&unbound));
+                after.set(&n, unbound);
+            }
+            *here = after;
+            return Ok(item);
         }
-        if !item_binds(x) {
+        // ([..] = r opening a record an x <- m item binds opens it only when
+        // the code runs: here it is an item as written.)
+        let opens_running = is_use(x).is_some_and(|r| self.mentions_running(r, here));
+        if !item_binds(x) || opens_running {
             return Ok(item(x, here));
         }
         let before = here.clone();
@@ -2438,6 +2454,66 @@ impl Engine {
             before.push(h);
             cur = t;
         }
+    }
+    // What code yields, item by item (print, reduce): a binding the field of
+    // each name it binds, [name, value] (one name's is the item itself), an
+    // x <- m item nothing, and an item after one the block of the bindings
+    // before it ending in it ([x <- m, f x] yields { x <- m; f x }; run if
+    // undecided). An item's own value stays its statement's.
+    pub fn code_yields(&mut self, list: V, bindings: Vec<V>) -> V {
+        deferred(move |e| {
+            let (mut rest, mut bindings) = (list.clone(), bindings.clone());
+            loop {
+                let Some((h, t)) = e.cell(&rest)? else { return Ok(nil()) };
+                rest = t;
+                if let Some((x, _)) = e.written(&h) {
+                    let runs = matches!(&*x, Expr::PatDef { eager: true, .. });
+                    if runs || item_binds(&x) {
+                        bindings.push(h.clone());
+                        let fields = if runs {
+                            vec![]
+                        } else {
+                            let value = e.force(&h)?;
+                            match e.cell(&value)? {
+                                None => vec![],
+                                Some((first, _)) if !matches!(&*e.force(&first)?, Value::Str(..)) => e.elements(&value)?,
+                                Some(_) => vec![h.clone()],
+                            }
+                        };
+                        if fields.is_empty() {
+                            continue;
+                        }
+                        let after = e.code_yields(rest, bindings);
+                        return Ok(fields.into_iter().rev().fold(after, |tail, f| cons(f, tail)));
+                    }
+                }
+                let item = e.yielded(h, &bindings);
+                return Ok(cons(item, e.code_yields(rest, bindings)));
+            }
+        })
+    }
+    fn yielded(&mut self, item: V, bindings: &[V]) -> V {
+        let Some((x, env)) = self.written(&item) else { return item };
+        let mut stmts: Vec<E> = bindings.iter().filter_map(|b| self.written(b).map(|(e, _)| e)).collect();
+        if !stmts.iter().any(|s| matches!(&**s, Expr::PatDef { eager: true, .. })) {
+            return item;
+        }
+        stmts.push(x);
+        let block = rc(Expr::Block { stmts, style: '{' });
+        // (An undecided block, of returns, is run as the REPL runs it:
+        // [x <- return 1, return x] yields 1.)
+        deferred(move |e| {
+            let v = e.eval(&block, &env)?;
+            let v = e.reference(&v)?;
+            if matches!(&*v, Value::Pending(_)) { e.run_io(v) } else { Ok(v) }
+        })
+    }
+    // Whether code reads a name an x <- m item binds, which is bound only
+    // when the code runs.
+    fn mentions_running(&self, e: &E, here: &Env) -> bool {
+        let mut names = vec![];
+        free_names(e, &mut names);
+        names.iter().any(|n| here.get(n).is_some_and(|v| self.running.iter().any(|w| w.upgrade().is_some_and(|r| Rc::ptr_eq(&r, &v)))))
     }
     // Whether one of code's first items is a binding, in scope after it.
     fn binds_before(&mut self, code: &V, at: usize) -> Result<bool> {
@@ -9484,7 +9560,7 @@ impl Engine {
             }
             "intrinsics.written" => string(&self.written_text(&a)?),
             "step" => return Ok(Step::Val(self.step_into(&args[0], &args[1])?)),
-            "intrinsics.yields" => a.clone(),
+            "intrinsics.yields" => self.code_yields(a.clone(), vec![]),
             "intrinsics.runs" => boolean(matches!(self.written(&a).as_ref().map(|(e, _)| &**e), Some(Expr::PatDef { eager: true, .. }))),
             "intrinsics.binding" => boolean(self.written(&a).is_some_and(|(e, _)| item_binds(&e))),
             "intrinsics.bound" => {
