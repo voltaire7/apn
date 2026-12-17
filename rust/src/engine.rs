@@ -11561,13 +11561,24 @@ fn unbound_in(statements: &[TopLevel], env: &Env, e: &mut Engine) -> Option<Stri
                 Some(opened) => unbound_expr(opened, &mut bound, env, e),
                 None => unbound_expr(x, &mut bound, env, e),
             },
-            TopLevel::Type(_) => None,
+            TopLevel::Type(def) => unbound_fields(def, &mut bound, env, e),
         };
         if found.is_some() {
             return found;
         }
     }
     None
+}
+// A declaration's fields name types: its parameters, or names bound.
+// (A variant with a result, VCons a (Vec k a) -> Vec (Succ k) a, binds the
+// indices it names.)
+fn unbound_fields(def: &DataDef, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
+    let at = bound.len();
+    bound.extend(def.parameters.iter().cloned());
+    bound.push(def.name.clone());
+    let found = def.variants.iter().filter(|v| v.result.is_none() && v.logic.is_none()).find_map(|v| v.fields.iter().find_map(|f| unbound_expr(f, bound, env, e)));
+    bound.truncate(at);
+    found
 }
 fn known_name(n: &str, bound: &[Rc<str>], env: &Env) -> bool {
     n == "_" || bound.iter().any(|b| &**b == n) || env.get(n).is_some()
