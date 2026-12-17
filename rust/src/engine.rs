@@ -398,7 +398,7 @@ impl Engine {
                 _ => continue,
             };
             let mine = at.parent.as_ref().is_some_and(|p| scopes.contains(&(Rc::as_ptr(p) as usize)));
-            if !mine || !seen.insert(key) || self.checking.as_ref().is_some_and(|c| c.called.contains(&key)) {
+            if !mine || !seen.insert(key) {
                 continue;
             }
             for (params, body) in clauses {
@@ -419,10 +419,11 @@ impl Engine {
                 c.probing = true;
                 std::mem::take(&mut c.cells)
             });
-            let r = self.eval(&body, &here).and_then(|v| {
-                let v = self.reference(&v)?;
+            let r = self.explore(&mut |e: &mut Engine| {
+                let v = e.eval(&body, &here)?;
+                let v = e.reference(&v)?;
                 if !matches!(&*v, Value::Io(_) | Value::Pending(_)) {
-                    show::render(self, &v, false)?;
+                    show::render(e, &v, false)?;
                 }
                 Ok(())
             });
@@ -804,36 +805,57 @@ impl Engine {
     // may go: the first path's failure the checker decides is its error.
     #[allow(clippy::too_many_arguments)]
     fn run_each_path(&mut self, s: &TopLevel, n: usize, count: usize, ran: &mut bool, env: &mut Env, last: &mut V) -> Result<()> {
+        self.explore(&mut |e: &mut Engine| e.run_statement_at(s, n, count, true, ran, env, last))
+    }
+    // Code a static run runs once for each way the choices it meets may go.
+    // A choice is used as every type it may be: a type's failure on any path
+    // is the code's; a value's (a length, a range, a call that fails) only
+    // when every path reaches one, as the choice may never go that way.
+    fn explore(&mut self, run: &mut dyn FnMut(&mut Engine) -> Result<()>) -> Result<()> {
         let mut plan: Vec<usize> = vec![];
-        let mut first: Option<Result<()>> = None;
-        let mut unknown = self.checking.as_ref().is_some_and(|c| c.unknown);
+        // (Each path's result, whether it met an unknown, and whether the
+        // checker decides its failure.)
+        let mut paths: Vec<(Result<()>, bool, bool)> = vec![];
+        let mut complete = false;
         for _ in 0..PATHS {
             if let Some(c) = &mut self.checking {
                 c.plan = plan.clone();
                 c.path.clear();
                 c.unknown = false;
             }
-            let r = self.run_statement_at(s, n, count, true, ran, env, last);
+            let r = run(self);
             let path = self.checking.as_mut().map(|c| std::mem::take(&mut c.path)).unwrap_or_default();
-            let here_unknown = self.checking.as_ref().is_some_and(|c| c.unknown);
-            let decided = matches!(&r, Err(e) if e.kind == Kind::Runtime && !here_unknown && self.type_error(e.clone()).is_some());
-            if first.is_none() || decided {
-                first = Some(r);
-                unknown = here_unknown;
-            }
-            if decided {
+            let unknown = self.checking.as_ref().is_some_and(|c| c.unknown);
+            let decided = matches!(&r, Err(e) if e.kind == Kind::Runtime && !unknown && self.type_error(e.clone()).is_some());
+            let typed = decided && matches!(&r, Err(e) if !value_failure(&e.message));
+            paths.push((r, unknown, decided));
+            if typed {
+                complete = false;
                 break;
             }
             // (The next path: the last choice with an alternative left takes it.)
-            let Some(j) = path.iter().rposition(|(k, count)| k + 1 < *count) else { break };
+            let Some(j) = path.iter().rposition(|(k, count)| k + 1 < *count) else {
+                complete = true;
+                break;
+            };
             plan = path[..j].iter().map(|(k, _)| *k).collect();
             plan.push(path[j].0 + 1);
         }
+        let failing = paths.iter().any(|(r, _, d)| *d && matches!(r, Err(e) if !value_failure(&e.message)));
+        let everywhere = complete && paths.iter().all(|(_, _, d)| *d);
+        let at = if failing {
+            paths.iter().position(|(r, _, d)| *d && matches!(r, Err(e) if !value_failure(&e.message))).unwrap()
+        } else if everywhere {
+            0
+        } else {
+            paths.iter().position(|(_, _, d)| !*d).unwrap_or(0)
+        };
+        let (r, unknown, _) = paths.swap_remove(at);
         if let Some(c) = &mut self.checking {
             c.plan.clear();
             c.unknown = unknown;
         }
-        first.unwrap_or(Ok(()))
+        r
     }
     // One statement of run_in.
     #[allow(clippy::too_many_arguments)]
@@ -11543,6 +11565,14 @@ struct Checking {
 }
 // How far a static run goes before it gives up deciding.
 const CHECK_STEPS: u64 = 2_000_000;
+// A failure of a value (its length, its range, a call that fails on it),
+// which one path's choices may cause, as opposed to a type's.
+fn value_failure(m: &str) -> bool {
+    m.starts_with("length mismatch:") || m.contains(" is not in ") || m.starts_with("value out of range for ")
+        || m.ends_with(" cannot represent a negative integer") || m.starts_with("lossy conversion to Int")
+        || m.ends_with(" of empty list") || m.starts_with("this call fails whenever it runs") || m == "this call reaches fail whenever it runs"
+        || m.starts_with("no clause of '")
+}
 // How many choices a path takes, and how many paths a statement runs.
 const CHOICES: usize = 8;
 const PATHS: usize = 32;
