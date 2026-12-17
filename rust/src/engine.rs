@@ -8148,6 +8148,24 @@ impl Engine {
         let t = self.force(t)?;
         let Value::Type(ty) = &*t else { return Ok(true) };
         if &*ty.name == "List" && ty.family.is_none() && ty.arguments.len() == 1 {
+            // (A list a call makes: the type of the items its expression
+            // makes, map (x -> "s") [1] no List Int.)
+            if let Value::Thunk(_, Some(w)) = &**v {
+                if w.call {
+                    let wanted = self.force(&ty.arguments[0])?;
+                    if let Value::Type(u) = &*wanted {
+                        let concrete = !u.read && !lower(&u.name) && !matches!(&*u.name, "_" | "$any" | "Dynamic") && u.arguments.is_empty();
+                        if concrete {
+                            if let Some(item) = crate::describe::expr_item_type(self, &w.expr, &w.env) {
+                                let numeric = numbers::numeric_type_name(&item) && numbers::numeric_type_name(&u.name);
+                                if item != u.name && !numeric {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let mut cur = if known_now(v) { self.as_pairs(v)? } else { v.clone() };
             while known_now(&cur) {
                 let Value::Cons(h, rest) = &*self.force(&cur)? else { break };

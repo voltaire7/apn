@@ -1208,6 +1208,34 @@ pub fn expr_head(engine: &mut Engine, e: &E, env: &Env) -> Option<Rc<str>> {
     }
 }
 
+// The type of the items of the list an expression makes, when it is one
+// named type (String for map (x -> "s") [1]), else None.
+pub fn expr_item_type(engine: &mut Engine, e: &E, env: &Env) -> Option<Rc<str>> {
+    let mut d = D { engine, s: vec![], budget: 1024, active: HashMap::new() };
+    let t = d.expr(e, env, &HashMap::new());
+    let r = d.resolve(t);
+    let element = match d.s[r].clone() {
+        S::List { element, items: None, .. } => element,
+        S::Name(name, args) if &*name == "List" && args.len() == 1 => args[0],
+        // (map's f b, f read as List.)
+        S::Apply(h, args) if args.len() == 1 => {
+            let h = d.resolve(h);
+            match &d.s[h] {
+                S::Name(name, _) if &**name == "List" => args[0],
+                S::List { .. } => args[0],
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let element = d.resolve(element);
+    match &d.s[element] {
+        S::Name(name, _) => Some(name.clone()),
+        S::List { .. } => Some("List".into()),
+        _ => None,
+    }
+}
+
 // A value as it stands, through thunks already evaluated.
 pub fn settled_value(v: &V) -> V {
     settled(v)
