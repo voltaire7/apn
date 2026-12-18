@@ -662,6 +662,13 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    constructor's each constructor with fields of their declared types.
    Functions given types are evaluated with them, so each call is checked at
    its own argument types (`f g = [g 1, g "a"]; f (x -> 0)` checks).
+   Started (`engine/typed.rs`): effects give values of their types, natives
+   with a signature (about 35 so far) give values of their result types, a
+   typed pattern or an ascription decides by the type. Left: the other
+   natives, a call given a `Dynamic`, merged conditionals (today a condition
+   on such a value is still taken each way), and `truthy`'s signature, which
+   for now makes one session's walk give a `Bool` where a list belongs
+   (`default-checking.jsonl:484` regresses with it).
 2. Inference: a function nothing calls runs with its parameters as type
    variables, each use a constraint (`upper x` makes `x` a `String`, so `upper
    x + 1` is an error), a conflict an error; reading a field adds a field

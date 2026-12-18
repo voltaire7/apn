@@ -52,7 +52,9 @@ Key files (`rust/src/`):
   crate when it changed and runs it, no logic
 - `lexer.rs`, `parser.rs`, `ast.rs`, `printer.rs` — syntax
 - `engine.rs` — the evaluator (eval/apply/force), every native, and the
-  static check (a run of the pure code that performs no effect)
+  static check (a run of the pure code that performs no effect);
+  `engine/typed.rs` — what that run holds where it cannot compute a value
+  (the value's type) and the natives' signatures
 - `value.rs` — runtime `Value` enum, `Env`; `show.rs` — rendering
 - `numbers.rs`, `bigint.rs` — numeric tower and exact integers
 - `describe.rs` — `typeOf`'s descriptions of functions

@@ -12,6 +12,8 @@ use crate::value::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+mod typed;
+
 const DO_SOURCE: &str = include_str!("../../lib/std/do.apn");
 const STACK_LIMIT: usize = 20_000;
 
@@ -764,6 +766,9 @@ impl Engine {
         let mut t = self.force(t)?;
         if let Some((_, _, made)) = self.written_type(&t) {
             t = self.force(&made)?;
+        }
+        if let Some(reason) = self.typed_refusal(&t, v)? {
+            return Ok(Some(reason));
         }
         let x = self.force(v)?;
         Ok(match (&*t, &*x) {
@@ -3529,7 +3534,12 @@ impl Engine {
                 return Err(runtime(format!("<- runs an action, not a {}", show::kind_name(&action))).hint("bind a value with `=`"));
             }
             v = self.run_stmt(v)?;
-            v = self.reference(&v)?;
+            // (A value only the run knows, of a type the static run does,
+            // stays that: line <- readStdin binds a String.)
+            v = match self.reference(&v) {
+                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => v,
+                r => r?,
+            };
         }
         if let Pattern::Var(name) = pattern {
             self.bind_names(env, vec![(name.clone(), v.clone())]);
@@ -4769,6 +4779,17 @@ impl Engine {
                     return Ok(step);
                 }
                 match &n.kind {
+                    // (In a static run, a native given a value only the run
+                    // knows gives one of its signature's type.)
+                    NativeKind::Named(name) if self.checking.is_some() => {
+                        if let Some(e) = self.typed_argument(name, &args)? {
+                            return self.typed_call(name, &args, e);
+                        }
+                        match self.call_native(name, args.clone()) {
+                            Err(e) if e.kind == Kind::Unknown => self.typed_call(name, &args, e),
+                            r => r,
+                        }
+                    }
                     NativeKind::Named(name) => self.call_native(name, args),
                     // (A p5 method: an action asking the page.)
                     NativeKind::Host { target, method, call } => {
@@ -5799,6 +5820,29 @@ impl Engine {
     // ---- patterns
 
     pub fn matches(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        // (A static run decides a typed pattern on a value only the run knows
+        // by the value's type.)
+        if self.checking.is_some() {
+            let typed = match p {
+                Pattern::Constr { tag, args, typed: true, .. } if args.len() == 1 => env.get(tag).map(|t| (t, &args[0])),
+                Pattern::Schema { type_, value, .. } if matches!(&**type_, Expr::Var(_)) => match &**type_ {
+                    Expr::Var(n) => env.get(n).map(|t| (t, &**value)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((t, inner)) = typed {
+                let t = self.force(&t)?;
+                if matches!(&*t, Value::Type(_)) {
+                    if let Some(r) = self.typed_member(&t, v)? {
+                        return match r {
+                            Some(x) => self.matches(inner, &x, env, binds),
+                            None => Ok(false),
+                        };
+                    }
+                }
+            }
+        }
         match p {
             Pattern::Wildcard => Ok(true),
             Pattern::Var(n) => {
@@ -8569,6 +8613,9 @@ impl Engine {
     }
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
         let tf = self.force(t)?;
+        if let Some(x) = self.typed_ascription(&tf, &v)? {
+            return Ok(x);
+        }
         if let Some(x) = self.decided_call(&tf, &v)? {
             return self.ascribe(&tf, x);
         }
@@ -8732,6 +8779,9 @@ impl Engine {
     // A typed pattern's value: v as a member of t, or, for a type the
     // program declares, what its to instance makes of v ((b : Box Int) takes 3).
     fn pattern_member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
+        if let Some(r) = self.typed_member(t, v)? {
+            return Ok(r);
+        }
         let was = std::mem::replace(&mut self.implicit, true);
         let r = self.pattern_member_of(t, v);
         self.implicit = was;
@@ -10509,14 +10559,14 @@ impl Engine {
                 return Ok(self.action(move |e| {
                     // (A static run knows no clock, no chance, no terminal.)
                     if e.checking.is_some() && (matches!(which.as_str(), "currentTime" | "zoneOffset" | "entropy") || !e.run_follows) {
-                        return Err(e.unknown());
+                        return e.typed_effect(&which);
                     }
                     // (Input is read once, where it is first asked for: a static
                     // run reads what the run will, unless it is a terminal.)
                     if which == "readStdin" && e.stdin.is_none() {
                         use std::io::IsTerminal;
                         if e.checking.is_some() && std::io::stdin().is_terminal() {
-                            return Err(e.unknown());
+                            return e.typed_effect(&which);
                         }
                         let mut text = String::new();
                         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);

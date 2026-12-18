@@ -737,7 +737,11 @@ program right before running it (the CLI and the REPL), `readFile`, `getArgs`
 (and so `readInput`) and `readStdin` see the program's actual input, and the run
 reads the same text the checker saw. Stdin is read ahead only when it is not a
 terminal (a pipe or a redirected file), so interactive programs are unaffected;
-at a terminal it stays unknown. Lint and editor checks never read input. A function
+at a terminal it stays unknown. Lint and editor checks never read input. What
+the check cannot read (input it does not see, the clock, entropy) is a value of
+its type all the same, whose uses are checked: `t <- currentTime` makes `t` an
+`Int`, so `t ++ "ms"` and `f t` for `f (s : String)` are static errors, and
+`length line` for `line <- readStdin` is an `Int`. A function
 argument may be a lambda, an operator section, a named function, or a partial
 application, also when passed through a parameter: `filter (> 1) [1,2]` and
 `hh (> 1)` with `hh p = filter p [1,2]` both have one element. A recursive call

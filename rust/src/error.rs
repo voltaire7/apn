@@ -12,7 +12,7 @@ pub enum Kind {
     Unknown,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Error {
     pub kind: Kind,
     pub message: String,
@@ -22,13 +22,22 @@ pub struct Error {
     // failure took the place of an expression (see parser::location).
     pub len: Option<usize>,
     pub src: Option<std::rc::Rc<str>>,
+    // An Unknown's type, where the static run knows it: line <- readStdin
+    // makes line a String whose text only the run reads.
+    pub typed: Option<crate::value::V>,
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}", self)
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub fn new(kind: Kind, message: impl Into<String>, pos: Option<usize>) -> Error {
-        Error { kind, message: message.into(), pos, hint: None, len: None, src: None }
+        Error { kind, message: message.into(), pos, hint: None, len: None, src: None, typed: None }
     }
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(hint.into());
