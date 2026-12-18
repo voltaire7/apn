@@ -6559,11 +6559,13 @@ impl Engine {
                 return self.shape_member(t, v, &mut HashSet::new());
             }
         }
-        // (A template the value does not fit, by its length, holds it not.)
+        // (A value that fails to convert, a template it does not fit by its
+        // length or a list that is no association list for a HashMap, is
+        // no member.)
         let made = match self.member(t, v) {
             Ok(Some(x)) => x,
             Ok(None) => return Ok(false),
-            Err(e) if e.kind == Kind::Runtime && e.message == "list template and input must have the same length" => return Ok(false),
+            Err(e) if e.kind == Kind::Runtime => return Ok(false),
             Err(e) => return Err(e),
         };
         match self.settle(t, &made, 0, &mut HashSet::new()) {
