@@ -12373,11 +12373,7 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
                 }
                 head = g;
             }
-            // (A list written as an argument, binding nothing, is code the
-            // callee may never evaluate, toAST [f x + 1]; where it is
-            // evaluated the run reads its names.)
-            let code = matches!(&**a, Expr::List { v, types: false } if !v.iter().any(|x| item_binds(x) || matches!(&**x, Expr::PatDef { .. })));
-            let found = if code { None } else { unbound_expr(a, bound, env, e) };
+            let found = unbound_expr(a, bound, env, e);
             bound.truncate(at);
             found
         }
@@ -12407,9 +12403,9 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
             bound.truncate(at);
             found
         }
-        Expr::List { v, types: false } => unbound_block(v, bound, env, e),
-        // (Code joined after code may read the names the code before binds.)
-        Expr::Binop { op, l, r, .. } if &**op == "++" && matches!(&**r, Expr::List { .. }) => unbound_expr(l, bound, env, e),
+        // (A list's items are open code: they may read a name bound nowhere
+        // where they are written, which code joined before them completes;
+        // where the run needs such an item's value it reads its names.)
         Expr::List { .. } => None,
         // (A dot's keys are no names the program must bind: r.x reads x where
         // it is bound and is the key "x" else; r.{...} reads r's fields.)
