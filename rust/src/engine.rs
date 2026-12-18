@@ -714,7 +714,10 @@ impl Engine {
     fn through_dynamic(&mut self, v: &V) -> Result<bool> {
         let r = self.reference(v)?;
         let x = self.force(&r)?;
-        Ok(self.checking.as_ref().is_some_and(|c| c.dynamic.contains(&(Rc::as_ptr(&r) as *const u8 as usize)) || c.dynamic.contains(&(Rc::as_ptr(&x) as *const u8 as usize))))
+        // (A mark names the value it was made for, not its address, which a
+        // later value may reuse once it is freed.)
+        let marked = |c: &Checking, v: &V| c.dynamic.get(&(Rc::as_ptr(v) as *const u8 as usize)).is_some_and(|w| w.upgrade().is_some_and(|m| Rc::ptr_eq(&m, v)));
+        Ok(self.checking.as_ref().is_some_and(|c| marked(c, &r) || marked(c, &x)))
     }
     // A value's type as the checker names it: a list of one item type by
     // its length (Vect 3 Int), any other as typeOf shows it.
@@ -7829,8 +7832,8 @@ impl Engine {
                 let r = self.reference(v)?;
                 let x = self.force(&r)?;
                 if let Some(c) = &mut self.checking {
-                    c.dynamic.insert(Rc::as_ptr(&r) as *const u8 as usize);
-                    c.dynamic.insert(Rc::as_ptr(&x) as *const u8 as usize);
+                    c.dynamic.insert(Rc::as_ptr(&r) as *const u8 as usize, Rc::downgrade(&r));
+                    c.dynamic.insert(Rc::as_ptr(&x) as *const u8 as usize, Rc::downgrade(&x));
                 }
                 Some(r)
             }
@@ -12232,7 +12235,7 @@ struct Checking {
     // The functions the run called, by their clauses' (or body's) address.
     called: HashSet<usize>,
     // The values that crossed a Dynamic boundary, by address.
-    dynamic: HashSet<usize>,
+    dynamic: HashMap<usize, std::rc::Weak<Value>>,
     // A choice the run cannot decide (a condition or a pattern on what it
     // cannot know) is taken each way it may go, a statement run once for
     // each path: the alternative to take at each choice, in order, and the

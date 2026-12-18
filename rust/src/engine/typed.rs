@@ -35,13 +35,13 @@ const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("intrinsics.truthy", &["a -> Bool"], USE),
     ("intrinsics.eq", &["a -> b -> Bool"], USE),
     ("intrinsics.ne", &["a -> b -> Bool"], USE),
-    ("intrinsics.negate", &["Int -> Int", "Number -> Number"], USE),
-    ("intrinsics.add", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number"], "operator '+' cannot combine {0} and {1}"),
-    ("intrinsics.sub", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number"], "operator '-' cannot combine {0} and {1}"),
-    ("intrinsics.mul", &["Int -> Int -> Int", "Number -> Number -> Number"], "operator '*' cannot combine {0} and {1}"),
-    ("intrinsics.div", &["Number -> Number -> Number"], "operator '/' cannot combine {0} and {1}"),
-    ("intrinsics.mod", &["Int -> Int -> Int", "Number -> Number -> Number"], "operator '%' cannot combine {0} and {1}"),
-    ("intrinsics.pow", &["Int -> Int -> Int", "Number -> Number -> Number"], "operator '^' cannot combine {0} and {1}"),
+    ("intrinsics.negate", &["Int -> Int", "Number -> Number", "List Int -> List Int", "List Number -> List Number"], USE),
+    ("intrinsics.add", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '+' cannot combine {0} and {1}"),
+    ("intrinsics.sub", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '-' cannot combine {0} and {1}"),
+    ("intrinsics.mul", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '*' cannot combine {0} and {1}"),
+    ("intrinsics.div", &["Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '/' cannot combine {0} and {1}"),
+    ("intrinsics.mod", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '%' cannot combine {0} and {1}"),
+    ("intrinsics.pow", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '^' cannot combine {0} and {1}"),
     ("intrinsics.lt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
     ("intrinsics.gt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
     ("intrinsics.le", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
@@ -153,66 +153,104 @@ impl Engine {
     }
 
     // A native's call that met a value the static run does not know: the
-    // value its signature gives, or the type error no case fitting is.
+    // value its signature gives, or the type error no case fitting is. An
+    // argument of a union type is used as every type it may be: each member
+    // gives a result, the call's is their union, and one no case takes is
+    // the error.
     pub(super) fn typed_call(&mut self, name: &str, args: &[V], met: Error) -> Result<Step> {
         let Some(cases) = Engine::signature(name) else { return Err(untyped(met)) };
-        let mut types: Vec<Option<Option<V>>> = vec![None; args.len()];
-        for case in &cases {
-            let (params, result) = split(case);
-            if params.len() != args.len() {
-                continue;
+        let cases: Vec<(Vec<Sig>, Sig)> = cases.iter().map(split).filter(|(p, _)| p.len() == args.len()).collect();
+        // (The arguments some case reads: a function's parameter, or a
+        // variable nothing else reads, takes any argument, unread.)
+        let mut types: Vec<Option<V>> = vec![None; args.len()];
+        for i in 0..args.len() {
+            let read = cases.iter().any(|(params, result)| match &params[i] {
+                Sig::Arrow(..) => false,
+                Sig::Var(v) => params.iter().enumerate().any(|(j, q)| j != i && mentions(q, v)) || mentions(result, v),
+                _ => true,
+            });
+            if read {
+                let Some(t) = self.argument_type(&args[i])? else { return Err(untyped(met)) };
+                types[i] = Some(t);
             }
-            let mut binds: Vec<(Rc<str>, V)> = vec![];
-            let mut fits = true;
-            for (i, p) in params.iter().enumerate() {
-                // (A function's parameter, or a variable nothing else reads,
-                // takes any argument, unread.)
-                let needed = match p {
-                    Sig::Arrow(..) => false,
-                    Sig::Var(v) => params.iter().enumerate().any(|(j, q)| j != i && mentions(q, v)) || mentions(&result, v),
-                    _ => true,
-                };
-                if !needed {
+        }
+        let mut combinations: Vec<Vec<Option<V>>> = vec![vec![]];
+        for t in &types {
+            let members = match t {
+                Some(t) => match &**t {
+                    Value::Type(u) if !u.choices.is_empty() && u.refine.is_none() => u.choices.iter().map(|c| Some(c.clone())).collect(),
+                    _ => vec![Some(t.clone())],
+                },
+                None => vec![None],
+            };
+            combinations = combinations.into_iter().flat_map(|c| members.iter().map(move |m| {
+                let mut c = c.clone();
+                c.push(m.clone());
+                c
+            })).collect();
+            if combinations.len() > 64 {
+                return Err(untyped(met));
+            }
+        }
+        let mut results: Vec<(bool, V)> = vec![];
+        for combination in combinations {
+            let found = results.len();
+            for (params, result) in &cases {
+                let mut binds: Vec<(Rc<str>, V)> = vec![];
+                let mut fits = true;
+                for (p, t) in params.iter().zip(&combination) {
+                    let Some(t) = t else { continue };
+                    if matches!(p, Sig::Arrow(..)) {
+                        continue;
+                    }
+                    // (A type that fails to be worked out, as an item nothing
+                    // reads may, is no type the call is known by.)
+                    let Ok(fit) = self.fits(t, p, &mut binds) else { return Err(untyped(met)) };
+                    if !fit {
+                        fits = false;
+                        break;
+                    }
+                }
+                if !fits {
                     continue;
                 }
-                if types[i].is_none() {
-                    types[i] = Some(self.argument_type(&args[i])?);
-                }
-                let Some(Some(t)) = types[i].clone() else { return Err(untyped(met)) };
-                if !self.fits(&t, p, &mut binds)? {
-                    fits = false;
+                let io = matches!(result, Sig::Name(n, r) if &**n == "IO" && r.len() == 1);
+                let made = match result {
+                    Sig::Name(_, r) if io => self.instantiate(&r[0], &binds),
+                    r => self.instantiate(r, &binds),
+                };
+                let Some(made) = made else { return Err(untyped(met)) };
+                results.push((io, made));
+                // (Given a Dynamic, every case it may fit gives the result: it
+                // is checked against the one it takes when the call runs.)
+                if !combination.iter().any(|t| t.as_ref().is_some_and(is_dynamic)) {
                     break;
                 }
             }
-            if !fits {
-                continue;
-            }
-            return match result {
-                Sig::Name(io, r) if &*io == "IO" && r.len() == 1 => match self.instantiate(&r[0], &binds) {
-                    Some(t) => Ok(self.action(move |_| Ok(IoStep::Done(of_type(t.clone()))))),
-                    None => Err(untyped(met)),
-                },
-                r => match self.instantiate(&r, &binds) {
-                    Some(t) => Ok(Step::Val(of_type(t))),
-                    None => Err(untyped(met)),
-                },
-            };
-        }
-        // (No case fits: the arguments' types, as the run's failure names them.)
-        let mut shown = vec![];
-        for (i, a) in args.iter().enumerate() {
-            if types[i].is_none() {
-                types[i] = Some(self.argument_type(a)?);
-            }
-            match types[i].clone().flatten() {
-                Some(t) => shown.push(show::render(self, &t, false)?),
-                None => return Err(untyped(met)),
+            if results.len() == found {
+                // (No case takes these types: as the run's failure names them.)
+                let mut shown = vec![];
+                for (i, t) in combination.iter().enumerate() {
+                    let t = match t {
+                        Some(t) => t.clone(),
+                        None => match self.argument_type(&args[i])? {
+                            Some(t) => t,
+                            None => return Err(untyped(met)),
+                        },
+                    };
+                    shown.push(show::render(self, &t, false)?);
+                }
+                let wanted = cases.first().and_then(|(p, _)| p.first()).map(sig_text).unwrap_or_default();
+                let wording = SIGNATURES.iter().find(|(n, ..)| *n == name).map_or(USE, |(_, _, w)| *w);
+                return err(wording.replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted));
             }
         }
-        let (params, _) = split(&cases[0]);
-        let wording = SIGNATURES.iter().find(|(n, ..)| *n == name).map_or(USE, |(_, _, w)| *w);
-        let wanted = params.first().map(sig_text).unwrap_or_default();
-        err(wording.replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted))
+        if results.is_empty() {
+            return Err(untyped(met));
+        }
+        let io = results[0].0;
+        let made = self.union_of(results.into_iter().map(|(_, t)| t).collect())?;
+        Ok(if io { self.action(move |_| Ok(IoStep::Done(of_type(made.clone())))) } else { Step::Val(of_type(made)) })
     }
 
     // A value only the run knows that a native's signature reads, before the
@@ -227,6 +265,11 @@ impl Engine {
                         return Ok(Some(e));
                     }
                     return Err(e);
+                }
+                // (A Dynamic is checked where it is first used: the call
+                // has its native's result type.)
+                if self.through_dynamic(a)? {
+                    return Ok(Some(Error::new(Kind::Unknown, "not known before the run", None)));
                 }
             }
         }
@@ -285,6 +328,7 @@ impl Engine {
     // has none to find), or the type of a value only the run knows.
     fn argument_type(&mut self, a: &V) -> Result<Option<V>> {
         match self.force(a) {
+            Ok(_) if self.through_dynamic(a)? => Ok(Some(type_named("Dynamic"))),
             Ok(_) => {
                 let was = self.checking.as_ref().is_some_and(|c| c.unknown);
                 let t = self.with_steps(300, |e| e.type_of(a));
@@ -304,6 +348,9 @@ impl Engine {
 
     // Whether a type fits a signature's, binding its variables.
     fn fits(&mut self, t: &V, s: &Sig, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        if is_dynamic(t) && !matches!(s, Sig::Var(_)) {
+            return Ok(true);
+        }
         match s {
             Sig::Var(v) => {
                 if let Some((_, bound)) = binds.iter().find(|(n, _)| n == v).cloned() {
@@ -318,7 +365,10 @@ impl Engine {
                 Some(item) => matches!(&*self.force(&item)?, Value::Type(u) if &*u.name == "Char" && u.family.is_none()),
                 None => false,
             }),
+            // (A String is a list of Chars to what takes any list, not to what
+            // takes a list of numbers: "ab" + 1 fails.)
             Sig::Name(n, args) if &**n == "List" && args.len() == 1 => match self.item_type(t)? {
+                Some(_) if is_named(t, "String") && !matches!(&args[0], Sig::Var(_)) && !matches!(&args[0], Sig::Name(c, _) if &**c == "Char") => Ok(false),
                 Some(item) => self.fits(&item, &args[0], binds),
                 None => Ok(false),
             },
@@ -365,6 +415,40 @@ impl Engine {
         }
     }
 
+    // One type for several: each that another holds is left out, and more
+    // than one left is their union (Int and Number make Number).
+    fn union_of(&mut self, types: Vec<V>) -> Result<V> {
+        let mut kept: Vec<V> = vec![];
+        for t in types {
+            let mut held = false;
+            for k in &kept {
+                if self.within(&t, k)? {
+                    held = true;
+                    break;
+                }
+            }
+            if held {
+                continue;
+            }
+            let mut rest = vec![];
+            for k in kept {
+                if !self.within(&k, &t)? {
+                    rest.push(k);
+                }
+            }
+            rest.push(t);
+            kept = rest;
+        }
+        if kept.len() == 1 {
+            return Ok(kept.pop().unwrap());
+        }
+        let mut names = vec![];
+        for k in &kept {
+            names.push(show::render(self, k, false)?);
+        }
+        Ok(Rc::new(Value::Type(Rc::new(TypeV { name: names.join(" | ").into(), arguments: vec![], family: None, choices: kept, refine: None, counts: None, description: None, read: false }))))
+    }
+
     // A signature's type with its variables bound; None where one is not.
     fn instantiate(&mut self, s: &Sig, binds: &[(Rc<str>, V)]) -> Option<V> {
         match s {
@@ -378,6 +462,13 @@ impl Engine {
             Sig::Arrow(..) => None,
         }
     }
+}
+
+fn is_named(t: &V, name: &str) -> bool {
+    matches!(&**t, Value::Type(u) if &*u.name == name && u.family.is_none() && u.arguments.is_empty())
+}
+fn is_dynamic(t: &V) -> bool {
+    is_named(t, "Dynamic")
 }
 
 fn sig_text(s: &Sig) -> String {

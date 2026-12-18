@@ -19,3 +19,8 @@
 {"test":"Dynamic construction and patterns preserve Mutable identity","checked":false,"steps":[{"source":"x <- return (Mutable 1)\nf (v : Dynamic) = v\nd <- return (x : Dynamic)\nalias <- return (f d)\nset alias 2\nx","stdout":"","value":"2"}]}
 {"test":"a checked import replaces a builtin function","checked":false,"steps":[{"source":"std <- import \"std\"; [..] = std.random\nstep (Generator (s -> [1,s])) 0","stdout":"","value":"[1,0]"}]}
 {"test":"set on an explicit Dynamic target is checked at runtime","checked":false,"steps":[{"source":"cell = Mutable 1 : Dynamic; set cell 2; ((cell : Dynamic) : Int) + 1","stdout":"","value":"3"}]}
+{"test":"a Dynamic is checked at its first use: an operator's result has its type","checked":true,"steps":[{"source":"func = (123 : Dynamic) + 321\nprint (func ++ \"!\")","stdout":"","error":"type: cannot append Number and String"}]}
+{"test":"a Dynamic is checked at its first use: the result is used as its type","checked":true,"steps":[{"source":"func = (123 : Dynamic) + 321\nprint (func + 1)","stdout":"445\n"}]}
+{"test":"a Dynamic is checked at its first use: an inferred parameter takes one","checked":true,"steps":[{"source":"square x = x == 0 ? 0 : x * x\nprint (square (2 : Dynamic))","stdout":"4\n"}]}
+{"test":"a Dynamic is checked at its first use: a native's result has its type","checked":true,"steps":[{"source":"d = (\"abc\" : Dynamic)\nprint (length d ++ \"!\")","stdout":"","error":"type: cannot append Int and String"}]}
+{"test":"a Dynamic passes on through what takes any value","checked":true,"steps":[{"source":"d = (\"abc\" : Dynamic)\nprint (head [d] ++ \"!\")","stdout":"abc!\n"}]}

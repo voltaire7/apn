@@ -633,7 +633,8 @@ The user's decisions: typing is static, and outside `Dynamic` nothing is
 checked at run time ([static typing](gradual-and-dependent-types.md)).
 `Dynamic` stays the explicit escape hatch, checked at its first use: a function
 given one checks it against its parameter's type at that call, and the call
-has the function's result type, so `(123 : Dynamic) + 321` is a `Number`.
+has the function's result type, so `(123 : Dynamic) + 321` is a `Number |
+List Number` (what `+` gives, lists element by element).
 What the checker cannot decide is a static error that says to mark the code
 `Dynamic`. No dependencies: the solver below is built in.
 
@@ -664,8 +665,10 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    its own argument types (`f g = [g 1, g "a"]; f (x -> 0)` checks).
    Started (`engine/typed.rs`): effects give values of their types, natives
    with a signature (about 35 so far) give values of their result types, a
-   typed pattern or an ascription decides by the type. Left: the other
-   natives, a call given a `Dynamic`, and merged conditionals (today a
+   typed pattern or an ascription decides by the type, a call given a
+   `Dynamic` has its native's result type (each case the `Dynamic` may take
+   giving a choice), and an argument of a union type is used as each of its
+   members. Left: the other natives, and merged conditionals (today a
    condition on such a value is still taken each way). A failure carries a
    type only as the value forced: where a value is inspected (a condition
    or a pattern that cannot decide, a native without a signature), the

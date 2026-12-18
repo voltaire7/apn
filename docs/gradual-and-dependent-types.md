@@ -144,9 +144,12 @@ accept "hello"
 
 A `Dynamic` value is checked at its first use: a function given one checks it
 against its parameter's type at that call, and the call has the function's
-result type, as with any other argument. An operator is such a function, so
-`(123 : Dynamic) + 321` is a `Number` (the `Dynamic` checked to be a number at
-the `+`), and giving it where a `String` is needed is a static error. Only what
+result type, as with any other argument; of a function with several cases
+(an operator's overloads) each the `Dynamic` may take gives a choice. `+`
+takes numbers and, element by element, lists of them, so `(123 : Dynamic) +
+321` is a `Number | List Number`, used as every type it may be: giving it
+where a `String` is needed is a static error, and so is appending to it
+unless the program narrows the `Dynamic` first (`(d : Int) + 321`). Only what
 takes any value passes a `Dynamic` on as it is: a type variable's parameter
 (`id`, `Some`, a list's item), `(x : Dynamic)`, a constructor's `Dynamic`
 field. An ascription (`(value : Int)`), a constructor or a function contract
@@ -156,8 +159,9 @@ inferred payload type merely by matching its tag.
 ```apn
 square x = x == 0 ? 0 : x * x
 square (2 : Dynamic)                  # 4: checked to be a number at the call
-func = (123 : Dynamic) + 321          # a Number
-# func ++ "!"                         # static error: a Number is no String
+func = (123 : Dynamic) + 321          # a Number | List Number
+# func ++ "!"                         # static error: a Number is no list
+total = ((123 : Dynamic) : Int) + 321 # an Int
 ```
 
 A `(x : Dynamic)` parameter changes how `x` is checked, but does not hide unrelated
