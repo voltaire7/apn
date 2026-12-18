@@ -459,6 +459,11 @@ impl Engine {
         if let Some(rest) = m.strip_prefix("record has no field ") {
             e.message = format!("missing field {rest}");
         }
+        // (A list read by a key that holds no pairs.)
+        if m.starts_with("a list has no field ") && m.ends_with(": association lookup expects [string,value] pairs") {
+            e.message = "association lookup requires a list of pairs".into();
+            e.hint = None;
+        }
         let m = e.message.clone();
         let decided = m.starts_with("length mismatch:")
             || m.starts_with("this call fails whenever it runs: ")
@@ -482,6 +487,7 @@ impl Engine {
             || m.starts_with("operator '") && m.contains("' cannot combine ")
             || m.contains("] has no field '")
             || m.starts_with("cannot append ")
+            || m == "association lookup requires a list of pairs"
             || m.starts_with("cannot compare ")
             || m.starts_with("elementwise '")
             || m == UNRESOLVED
