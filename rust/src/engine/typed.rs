@@ -10,6 +10,9 @@ use super::*;
 // the run words arguments no case fits, {0} and {1} their types, {p} the
 // first case's first parameter.
 const USE: &str = "cannot use {0} where {p} is required";
+// The kind of value each built-in type holds that is no number nor list:
+// types of different kinds share no value (a String is a list of Chars).
+const KINDS: &[(&str, &str)] = &[("Bool", "bool"), ("Char", "char"), ("HashMap", "map"), ("Record", "record"), ("Type", "type"), ("Mutable", "cell"), ("IO", "action")];
 // How far a value nothing reads is computed to type it.
 const UNFORCED_STEPS: u64 = 20_000;
 const SIGNATURES: &[(&str, &[&str], &str)] = &[
@@ -621,32 +624,72 @@ impl Engine {
         if self.within(&held, t)? {
             return Ok(Some(Some(v.clone())));
         }
-        // (Numbers convert by value, (n : UInt) taking an Int that is not
-        // negative: whether this one does is the call's to show.)
-        let number = type_named("Number");
-        let (base, wanted) = (self.base_type(&held)?, self.base_type(t)?);
-        if self.within(&base, &number)? && self.within(&wanted, &number)? {
+        // (A type refuses by type alone what shares no value with it and no
+        // conversion reaches: numbers convert among themselves by value, a
+        // program's to instance converts to its type.)
+        if self.overlaps(&held, t)? || self.declares_conversion(t)? {
             return Ok(None);
         }
-        if self.within(t, &held)? {
-            return Ok(None);
+        Ok(Some(None))
+    }
+
+    // Whether two types may share a value, or one's convert to the other's
+    // (numbers): within one kind of value, as far as their parts go; across
+    // kinds, where the language makes one the other's (a list of Chars is a
+    // String, a list of pairs a HashMap, a positional list a record).
+    fn overlaps(&mut self, a: &V, b: &V) -> Result<bool> {
+        let (a, b) = (self.decided_type(a), self.decided_type(b));
+        if [&a, &b].iter().any(|t| var_id(t).is_some() || is_dynamic(t) || is_named(t, "_")) {
+            return Ok(true);
         }
-        // (A type may convert what it is given, by a to instance a program
-        // adds: only one that converts from nothing else refuses by type
-        // alone. A String takes a list of Chars.)
-        let scalar = ["Bool", "Char", "String"].iter().any(|n| is_named(&wanted, n)) || self.within(&wanted, &number)?;
-        if !scalar || self.declares_conversion(t)? {
-            return Ok(None);
-        }
-        if is_named(&wanted, "String") {
-            if let Some(item) = self.item_type(&held)? {
-                let item = self.decided_type(&item);
-                if var_id(&item).is_some() || is_named(&item, "Char") || is_named(&item, "_") {
-                    return Ok(None);
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            if let Value::Type(u) = &**x {
+                if !u.choices.is_empty() && u.refine.is_none() {
+                    for c in u.choices.clone() {
+                        if self.overlaps(&c, y)? {
+                            return Ok(true);
+                        }
+                    }
+                    return Ok(false);
                 }
             }
         }
-        Ok(Some(None))
+        let (a, b) = (self.base_type(&a)?, self.base_type(&b)?);
+        if self.within(&a, &b)? || self.within(&b, &a)? {
+            return Ok(true);
+        }
+        let (ka, kb) = (self.kind_of(&a)?, self.kind_of(&b)?);
+        let (Some(ka), Some(kb)) = (ka, kb) else { return Ok(true) };
+        Ok(match (ka.as_str(), kb.as_str()) {
+            ("list", "list") => match (self.item_type(&a)?, self.item_type(&b)?) {
+                (Some(x), Some(y)) => self.overlaps(&x, &y)?,
+                _ => true,
+            },
+            ("list", "map") | ("map", "list") | ("list", "record") | ("record", "list") => true,
+            (x, y) => x == y,
+        })
+    }
+
+    // The kind of value a type holds (see KINDS), a declared type's its own
+    // name; None for one whose kind the checker does not know.
+    fn kind_of(&mut self, t: &V) -> Result<Option<String>> {
+        let t = self.force(t)?;
+        if self.within(&t, &type_named("Number"))? {
+            return Ok(Some("number".into()));
+        }
+        if self.item_type(&t)?.is_some() {
+            return Ok(Some("list".into()));
+        }
+        Ok(match &*t {
+            Value::Record(_) => Some("record".into()),
+            Value::Type(u) if &*u.name == "->" || u.description.is_some() => Some("function".into()),
+            Value::Type(u) => match (KINDS.iter().find(|(n, _)| **n == *u.name), &u.family) {
+                (Some((_, k)), _) => Some(k.to_string()),
+                (None, Some(f)) => Some(f.name.to_string()),
+                (None, None) => None,
+            },
+            _ => None,
+        })
     }
 
     // An ascription of a value only the run knows: the value, of a type

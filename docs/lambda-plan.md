@@ -686,11 +686,11 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    none fits being the error; a single clause's typed parameter decides one,
    overloads' do not; applying an unknown (a field, a parameter called) gives
    a fresh variable; values nothing reads are computed apart at the end of
-   their scope (`check_unforced`). Approximations to replace: a typed pattern
-   refuses by type alone only for `Bool`, `Char`, `String` and numbers, the
-   types no conversion reaches that the checker can name (`to` instances a
-   program adds are not consulted); field reads give no record constraint;
-   recursion does not settle a result variable yet. Proposed, not yet confirmed: a
+   their scope (`check_unforced`); a typed pattern refuses by type what
+   shares no value with its type (`overlaps`, by the kinds of value built-in
+   types hold, `KINDS`) and no conversion reaches (numbers, a program's `to`
+   instance). Approximations to replace: field reads give no record
+   constraint; recursion does not settle a result variable yet. Proposed, not yet confirmed: a
    parameter used at two types is their union (`m g = [g 1, g "a"]` takes `g :
    (Int | String) -> b`, so `m (x -> 0)` checks and `m (x -> x + 1)` fails at
    its call); clauses that cannot cover their argument's type are an error
