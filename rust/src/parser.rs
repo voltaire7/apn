@@ -228,6 +228,16 @@ pub fn bare_type(t: &E) -> E {
 fn is_function_type(t: &E) -> bool {
     is_lambda(&bare_type(t))
 }
+// A declared type's check on a value (x : Int = "a" is x = ("a" : Int)),
+// written where the value is.
+fn declared(e: E, t: E, fresh: String) -> E {
+    let place = crate::ast::location(&e);
+    let made = ascribed(e, t, fresh);
+    if let Some((start, end, text)) = place {
+        crate::ast::record_location(&made, start, end, &text);
+    }
+    made
+}
 // e : T, marked ascribed; a function type's value is checked as a typed parameter's.
 fn ascribed(e: E, t: E, fresh: String) -> E {
     if !is_function_type(&t) {
@@ -2577,7 +2587,7 @@ impl Parser {
         match result {
             Some(r) => clauses.into_iter().map(|c| {
                 let fresh = self.fresh_name();
-                Clause { params: c.params, body: ascribed(c.body, r.clone(), fresh), guard: c.guard }
+                Clause { params: c.params, body: declared(c.body, r.clone(), fresh), guard: c.guard }
             }).collect(),
             None => clauses,
         }
@@ -2918,7 +2928,7 @@ impl Parser {
         let value = if self.eat_sym("=") {
             let v = self.parse_delimited_expr()?;
             let fresh = self.fresh_name();
-            ascribed(v, t, fresh)
+            declared(v, t, fresh)
         } else {
             t
         };
@@ -3054,7 +3064,7 @@ impl Parser {
         let free: Vec<Rc<str>> = free_lowercase(&result).into_iter().filter(|x| !bound.contains(x)).collect();
         let body = if k < arity || is_function_type(&result) {
             let fresh = self.fresh_name();
-            ascribed(clause.body, result, fresh)
+            declared(clause.body, result, fresh)
         } else if !free.is_empty() || matches!(&*result, Expr::Placeholder) {
             clause.body
         } else {

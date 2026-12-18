@@ -224,6 +224,14 @@ mod tests {
         assert_eq!(lint(source, false, &here()).iter().filter(|d| d.code == "type").count(), 0);
         assert_eq!(lint(source, true, &here()).iter().filter(|d| d.code == "type").count(), 1);
     }
+    // A value a declared type refuses is a type error where the value is
+    // written, in a definition and a record's field alike.
+    #[test]
+    fn declared_types_place_their_errors() {
+        let place = |s: &str| lint(s, true, &here()).into_iter().find(|d| d.code == "type").map(|d| (d.start, d.end));
+        assert_eq!(place("print 1\nx : Int = \"a\""), Some(((1, 10), (1, 13))));
+        assert_eq!(place("r = [x : Int = \"a\"]\nprint r.x"), Some(((0, 15), (0, 18))));
+    }
     // An alternative that never runs.
     #[test]
     fn unreachable_alternatives() {

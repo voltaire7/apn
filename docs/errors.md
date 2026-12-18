@@ -16,8 +16,10 @@ rendered by `formatError(err, color)`:
   (`fail "x"`, `head []`, `assert False x`) points at the innermost
   expression of the program that was running, or the one its evaluation
   began at when a call went on into the prelude's definition, so it is where
-  the program called it (`evaluate`). No function reads how its arguments
-  were written to say what failed.
+  the program called it (`evaluate`). A value a pattern or a declared type
+  refuses points at the value (`x : Int = "a"` at `"a"`, `[a, b] = [1]` at
+  `[1]`). No function reads how its arguments were written to say what
+  failed.
 - **Type errors** name an unknown name, where it is written, before any
   other error its unknown value leads to: `unbound variable 'x'`, or
   `unknown constructor 'Some' in a pattern`. A name the standard library

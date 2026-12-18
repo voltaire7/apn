@@ -3545,13 +3545,19 @@ impl Engine {
             self.bind_names(env, vec![(name.clone(), v.clone())]);
             return Ok(v);
         }
+        // (A value the pattern refuses fails where the value is written.)
         let mut binds = vec![];
-        if !self.matches(pattern, &v, &here, &mut binds)? {
-            if self.checking.is_some() {
-                let reason = self.mismatch_reason(pattern, &v, &here)?;
-                return err(reason.unwrap_or_else(|| "this pattern can never match its value".into()));
-            }
-            return err("binding pattern did not match its value");
+        let refused = match self.matches(pattern, &v, &here, &mut binds) {
+            Ok(true) => None,
+            Ok(false) if self.checking.is_some() => match self.mismatch_reason(pattern, &v, &here) {
+                Ok(reason) => Some(reason.unwrap_or_else(|| "this pattern can never match its value".into())),
+                Err(e) => return Err(placed(e, value)),
+            },
+            Ok(false) => Some("binding pattern did not match its value".into()),
+            Err(e) => return Err(placed(e, value)),
+        };
+        if let Some(message) = refused {
+            return Err(placed(runtime(message), value));
         }
         self.bind_names(env, binds);
         Ok(v)
@@ -3895,19 +3901,8 @@ impl Engine {
         }
         let r = self.eval_loop(e.clone(), env.clone());
         self.depth -= 1;
-        // (A failure with no place of its own, fail "x" or head [], is where
-        // the innermost expression the program wrote that ran it is.)
-        let r = match r {
-            Err(mut error) if error.pos.is_none() && matches!(error.kind, Kind::Runtime | Kind::Type) => {
-                if let Some((start, end, src)) = crate::ast::location(e) {
-                    error.pos = Some(start);
-                    error.len = Some(end - start);
-                    error.src = Some(src);
-                }
-                Err(error)
-            }
-            r => r,
-        };
+        // (The innermost expression the program wrote places a failure.)
+        let r = r.map_err(|error| placed(error, e));
         // (An undecided value from code inferred to be in a monad is in that
         // monad: c ? return x : Err e is a Result.)
         match r {
@@ -12466,6 +12461,18 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
     }
 }
 // What a static run reports where a condition it needed could not be decided.
+// A failure with no place of its own (fail "x", head [], a value a pattern
+// refuses) is where the expression the program wrote that ran it is.
+fn placed(mut error: Error, e: &E) -> Error {
+    if error.pos.is_none() && matches!(error.kind, Kind::Runtime | Kind::Type) {
+        if let Some((start, end, src)) = crate::ast::location(e) {
+            error.pos = Some(start);
+            error.len = Some(end - start);
+            error.src = Some(src);
+        }
+    }
+    error
+}
 const UNRESOLVED: &str = "cannot establish static types: 1 unresolved dynamic boundaries; mark runtime code with Dynamic";
 
 // What a value is, said in a message: a number of any kind is a number.
