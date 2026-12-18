@@ -5801,7 +5801,11 @@ impl Engine {
                 // with its arguments all known, any value of the type it
                 // computes. An argument still unknown matches nothing else.)
                 if let Some(head) = env.get(tag) {
-                    if matches!(&*self.force(&head)?, Value::Clauses(cf, a) if a.is_empty() && cf.arity == types.len() && cf.arity > 0 && cf.name == *tag) {
+                    let function = match &*self.force(&head)? {
+                        Value::Clauses(cf, a) if a.is_empty() && cf.arity == types.len() && cf.arity > 0 && cf.name == *tag => Some(cf.clone()),
+                        _ => None,
+                    };
+                    if let Some(cf) = function {
                         let x = self.force(v)?;
                         let written = self.declared_of(&x).and_then(|t| self.written_type(&t)).filter(|(name, w, _)| name == tag && w.len() == types.len());
                         if let Some((_, written, _)) = written {
@@ -5822,8 +5826,29 @@ impl Engine {
                             Pattern::Var(n) => !binds.iter().any(|(m, _)| m == n) && env.get(n).is_none(),
                             _ => false,
                         });
+                        // (Else a function of lists is run backwards: the
+                        // clause whose result describes the value gives its
+                        // arguments.)
                         if unknown {
-                            return Ok(false);
+                            let Some(found) = self.run_backwards(&cf, v, 0)? else { return Ok(false) };
+                            for (p, x) in types.iter().zip(found) {
+                                match p {
+                                    Pattern::Wildcard => {}
+                                    Pattern::Var(n) if !binds.iter().any(|(m, _)| m == n) && env.get(n).is_none() => binds.push((n.clone(), x)),
+                                    _ => {
+                                        let Ok(e) = assignment_key(p) else { return Ok(false) };
+                                        let here = scope(Some(env), false);
+                                        for (n, y) in binds.iter() {
+                                            here.set(n, y.clone());
+                                        }
+                                        let wanted = self.eval(&e, &here)?;
+                                        if !self.same_index(&wanted, &x)? {
+                                            return Ok(false);
+                                        }
+                                    }
+                                }
+                            }
+                            return self.matches(&last[0], v, env, binds);
                         }
                     }
                 }
@@ -6686,6 +6711,122 @@ impl Engine {
         }
     }
 
+    // The arguments of the clause of a function of lists whose result
+    // describes v: each item a type variable binds or a type it is of, the
+    // function's own call the rest, its parameters (Zero, Succ k) built back.
+    fn run_backwards(&mut self, cf: &Rc<ClauseFn>, v: &V, depth: usize) -> Result<Option<Vec<V>>> {
+        if depth > 100_000 {
+            return Ok(None);
+        }
+        'clauses: for c in cf.clauses.clone() {
+            let names: Vec<Rc<str>> = c.params.iter().flat_map(pattern_names).collect();
+            let mut vars: Vec<(Rc<str>, V)> = vec![];
+            if !self.described(cf, &c.body, v, &names, &mut vars, depth)? {
+                continue;
+            }
+            let mut found = vec![];
+            for p in &c.params {
+                match self.built_back(p, &vars, &cf.env)? {
+                    Some(x) => found.push(x),
+                    None => continue 'clauses,
+                }
+            }
+            return Ok(Some(found));
+        }
+        Ok(None)
+    }
+    // Whether a clause's result, written as a list, describes v, binding the
+    // clause's names (an unbound one is any type).
+    fn described(&mut self, cf: &Rc<ClauseFn>, body: &E, v: &V, names: &[Rc<str>], vars: &mut Vec<(Rc<str>, V)>, depth: usize) -> Result<bool> {
+        let body = bare_block(body);
+        match &*body {
+            Expr::List { v: items, .. } if !items.iter().any(item_binds) => {
+                let mut rest = v.clone();
+                for e in items {
+                    let Some((h, t)) = self.cell(&rest)? else { return Ok(false) };
+                    if !self.item_described(cf, e, &h, names, vars)? {
+                        return Ok(false);
+                    }
+                    rest = t;
+                }
+                Ok(self.cell(&rest)?.is_none())
+            }
+            Expr::Binop { op, l, r, .. } if &**op == "::" => {
+                let Some((h, t)) = self.cell(v)? else { return Ok(false) };
+                Ok(self.item_described(cf, l, &h, names, vars)? && self.described(cf, r, &t, names, vars, depth)?)
+            }
+            _ => {
+                // (The function's own call: run backwards on what is left.)
+                let mut head = body.clone();
+                let mut args = vec![];
+                while let Expr::App { f, a, .. } = &*head.clone() {
+                    args.insert(0, a.clone());
+                    head = f.clone();
+                }
+                if !matches!(&*head, Expr::Var(n) if *n == cf.name) || args.len() != cf.arity {
+                    return Ok(false);
+                }
+                let Some(found) = self.run_backwards(cf, v, depth + 1)? else { return Ok(false) };
+                for (a, x) in args.iter().zip(found) {
+                    if !self.unified(a, x, names, vars, &cf.env)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
+    fn item_described(&mut self, cf: &Rc<ClauseFn>, e: &E, x: &V, names: &[Rc<str>], vars: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        if let Expr::Var(n) = &**e {
+            if names.contains(n) {
+                let t = self.type_of(x)?;
+                return self.unified(e, t, names, vars, &cf.env);
+            }
+        }
+        let here = scope(Some(&cf.env), false);
+        for (n, y) in vars.iter() {
+            here.set(n, y.clone());
+        }
+        let t = self.eval(e, &here)?;
+        self.is_type(&t, x)
+    }
+    // A clause's name meeting a value: bound to it, or compared.
+    fn unified(&mut self, e: &E, x: V, names: &[Rc<str>], vars: &mut Vec<(Rc<str>, V)>, env: &Env) -> Result<bool> {
+        if let Expr::Var(n) = &**e {
+            if names.contains(n) {
+                return match vars.iter().find(|(m, _)| m == n).map(|(_, y)| y.clone()) {
+                    Some(y) => self.same_index(&y, &x),
+                    None => {
+                        vars.push((n.clone(), x));
+                        Ok(true)
+                    }
+                };
+            }
+        }
+        let here = scope(Some(env), false);
+        for (n, y) in vars.iter() {
+            here.set(n, y.clone());
+        }
+        let wanted = self.eval(e, &here)?;
+        self.same_index(&wanted, &x)
+    }
+    // A parameter pattern built back from what its names were bound to.
+    fn built_back(&mut self, p: &Pattern, vars: &[(Rc<str>, V)], env: &Env) -> Result<Option<V>> {
+        Ok(Some(match p {
+            Pattern::Var(n) => vars.iter().find(|(m, _)| m == n).map(|(_, y)| y.clone()).unwrap_or_else(|| type_named("_")),
+            Pattern::Wildcard => type_named("_"),
+            Pattern::Int(k) => num(Numeric::Int(k.clone())),
+            Pattern::Constr { tag, args, typed: false, .. } => {
+                let Some(mut f) = env.get(tag) else { return Ok(None) };
+                for a in args {
+                    let Some(x) = self.built_back(a, vars, env)? else { return Ok(None) };
+                    f = self.apply_value(&f, x)?;
+                }
+                self.force(&f)?
+            }
+            _ => return Ok(None),
+        }))
+    }
     // (t a b) x where t's arguments hold free names: they bind what the value
     // gives (a family's arguments, a map's keys' and values' types, a list's
     // items' type), the rest compared; None for any other typed pattern.
