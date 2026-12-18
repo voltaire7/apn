@@ -1,4 +1,4 @@
-// A function's type as typeOf describes it (src/type-description.ts): a
+// A function's type as typeOf describes it: a
 // bounded inference over how it is written, for display, which evaluates
 // nothing. A type variable keeps its identity, so links between parameters
 // and results show (x, y -> x is a -> b -> a).
@@ -9,7 +9,7 @@ use crate::value::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-// The natives' signatures, as the checker gives them (src/type-checker.ts).
+// The natives' signatures, as the checker gives them.
 const SIGNATURES: &[(&str, &str)] = &[
     ("isNumber", "a -> Bool"),
     ("isComplex", "a -> Bool"),

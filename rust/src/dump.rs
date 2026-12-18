@@ -1,6 +1,6 @@
 // A parsed program as canonical JSON (keys sorted, false and absent fields
-// left out, numbers as text): `apn --ast FILE` prints it, to compare the
-// parser with the TypeScript one's (`tests/corpus/ast.ts` prints that one's).
+// left out, numbers as text): `apn --ast FILE` prints it, and the linter's
+// analyses read it.
 use crate::ast::*;
 use crate::json::quote;
 use crate::numbers::{js_number, number_text};

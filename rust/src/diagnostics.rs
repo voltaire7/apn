@@ -1,8 +1,6 @@
-// The linter's analyses of a program's tree (src/unused-diagnostics.ts,
-// src/division-diagnostics.ts, src/termination-diagnostics.ts): unused
-// parameters, literal zero divisors, and calls to oneself with no smaller
-// argument. They read the canonical tree (dump.rs, with each expression's
-// place), walking it as the TypeScript analyses walk theirs. Like the other
+// The linter's analyses of a program's tree: unused parameters, literal zero
+// divisors, and calls to oneself with no smaller argument. They read the
+// canonical tree (dump.rs, with each expression's place). Like the other
 // lint analyses, they never evaluate APN. Places are character indices.
 
 use crate::json::Json;
@@ -81,7 +79,7 @@ fn statements_of(program: &Json) -> Vec<Json> {
     program.arr().iter().map(|node| if t(node) == "expr" { field(node, "value").clone() } else { node.clone() }).collect()
 }
 
-// ---- shared with the TypeScript analyses' helpers
+// ---- shared helpers
 
 // A block's (or program's) statements in order, each given to each: with its
 // clauses when it defines a function. A name bound to a value earlier makes
@@ -792,7 +790,7 @@ fn binds(q: &Json, nm: &str) -> bool {
 // ---- matches
 
 // Alternatives that never run, and matches on a family's value that leave
-// constructors uncovered (src/match-diagnostics.ts). The families it knows
+// constructors uncovered. The families it knows
 // are the program's and those the modules it imports and the files it loads
 // declare (resolved from directory, and read only). Unknown families or
 // dynamic handler lists are left to the run; guards cannot establish total

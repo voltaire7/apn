@@ -15,8 +15,8 @@ use std::rc::Rc;
 const DO_SOURCE: &str = include_str!("../../lib/std/do.apn");
 const STACK_LIMIT: usize = 20_000;
 
-// The natives: name and arity. Those the prelude also defines (MODELED in
-// src/natives.ts) run as themselves; their definitions are what they mean.
+// The natives: name and arity. Those the prelude also defines (MODELED)
+// run as themselves; their definitions are what they mean.
 pub const NATIVES: &[(&str, usize)] = &[
     ("exit", 1), ("repl", 0),
     ("intrinsics.match", 2), ("$intersection", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("compile", 2), ("typeOf", 1), ("isType", 2), ("head", 1),
@@ -42,7 +42,7 @@ const MODELED: &[(&str, &str)] = &[
     ("keys", "keys"), ("values", "values"), ("has", "has"), ("lookup", "lookup"), ("remove", "remove"), ("insert", "insert"),
     ("$", "intrinsics.apply"), ("\\", "intrinsics.compose"), ("&&", "intrinsics.and"), ("||", "intrinsics.or"),
 ];
-// The natives a module sees beside the prelude (src/natives.ts STANDARD_NATIVES).
+// The natives a module sees beside the prelude.
 pub const STANDARD_NATIVES: &[(&str, usize)] = &[
     ("readFile", 1), ("bracket", 3), ("withFile", 2), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
     ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0), ("toJson", 1), ("prettyJson", 1), ("fromJson", 1),
@@ -54,7 +54,7 @@ pub const STANDARD_NATIVES: &[(&str, usize)] = &[
 // expects for return and throw). (to and from join as other functions do.)
 pub const METHODS: &[(&str, &str)] = &[("map", "map"), ("intrinsics.return", "return"), ("intrinsics.throw", "throw"), ("intrinsics.bind", ">>="), ("intrinsics.ap", "<*>")];
 
-// The built-in types (src/type-system.ts TYPE_NAMES, less the prelude's).
+// The built-in types, less the prelude's.
 pub const TYPE_NAMES: &[&str] = &[
     "Int", "UInt", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Int128", "UInt128", "Char", "Float",
     "Float32", "Float64", "Fraction", "Complex", "ComplexExact", "Number", "Real", "Integer", "Exact", "Inexact", "Dynamic",
@@ -1449,7 +1449,7 @@ impl Engine {
     }
 
     // How many items each step of a type function of lists adds, read off
-    // its two clauses by induction (src/ast.ts countingOf): a base of no
+    // its two clauses by induction: a base of no
     // items at zero, and a step of so many items before the function at k.
     fn counting_of(&mut self, name: &Rc<str>, clauses: &[Clause], env: &Env) -> Result<Option<usize>> {
         if clauses.len() != 2 || clauses.iter().any(|c| c.params.len() != 2) {
@@ -1574,7 +1574,7 @@ impl Engine {
         let Some(b) = self.prelude.get(name) else { return Ok(false) };
         Ok(matches!(&*self.force(&b)?, Value::Type(u) if u.family.as_ref().is_some_and(|g| Rc::ptr_eq(f, g))))
     }
-    // JSON text for a value (src/json.ts): a non-empty list of [String,value]
+    // JSON text for a value: a non-empty list of [String,value]
     // pairs, a record and a HashMap with string keys become objects, other
     // lists arrays; integers stay exact; indent > 0 lays it out.
     fn to_json(&mut self, v: &V, indent: usize, name: &str) -> Result<String> {
@@ -1830,7 +1830,7 @@ impl Engine {
     // How an argument fits a pattern, what clauses are ordered by first: 1
     // when it is a value of the type or literal the pattern names, as it is;
     // 0 when the pattern names none or converts it losslessly; -1000 when it
-    // cannot match (src/interp.ts patternScore).
+    // cannot match.
     pub fn pattern_score(&mut self, p: &Pattern, arg: &V, env: &Env) -> Result<i32> {
         let (tag, typed, args) = match p {
             Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_) => return Ok(1),
@@ -2181,7 +2181,7 @@ impl Engine {
     // Clauses are tried most specific first: one whose patterns match only
     // values another's match goes before it, wherever either was written;
     // patterns neither of which contains the other keep their order
-    // (src/ast.ts clausePlaces). Each clause's place.
+    //. Each clause's place.
     pub fn clause_places(&mut self, clauses: &[Clause], env: &Env) -> Result<Vec<usize>> {
         let mut places = vec![0; clauses.len()];
         let mut left: Vec<usize> = (0..clauses.len()).collect();
@@ -10628,8 +10628,8 @@ impl Engine {
                     ]))))
                 }));
             }
-            // (C interop's natives, values as in TypeScript; a static run
-            // touches no memory and opens no library.)
+            // (C interop's natives; a static run touches no memory and
+            // opens no library.)
             "withLibrary" | "allocate" | "peek" | "poke" | "offset" | "nullPointer" => {
                 // (withLibrary and poke are actions, as set is: running one
                 // opens the library or writes memory.)
@@ -11696,7 +11696,7 @@ fn range_item(lo: &Numeric, step: &Numeric, n: u64) -> Result<Numeric> {
     numbers::arithmetic("+", lo, &numbers::arithmetic("*", &Numeric::Int(BigInt::from_u64(n)), step)?)
 }
 
-// An APN value for JSON text (src/json.ts): objects their [key,value]
+// An APN value for JSON text: objects their [key,value]
 // pairs (a repeated key keeps its last value), arrays lists, integers exact,
 // other numbers Floats, null [].
 pub fn from_json(text: &str, name: &str) -> Result<V> {
@@ -11914,7 +11914,7 @@ fn merge_records(l: &V, r: &V) -> V {
     Rc::new(Value::Record(out))
 }
 
-// A bounded float range from its nth item on (src/interp.ts floatRange).
+// A bounded float range from its nth item on.
 fn float_range(lo: f64, step: f64, hi: f64, n: u64) -> V {
     deferred(move |_| {
         let current = lo + n as f64 * step;
@@ -12109,7 +12109,7 @@ fn ambiguous(p: &Pending) -> crate::error::Error {
     }
 }
 
-// What a dot on a list is told (src/errors.ts LIST_FIELDS).
+// What a dot on a list is told.
 const LIST_FIELDS: &str = "a list's items are its positions (xs 0); apply each function to its value with zipWith ($) fs xs";
 
 // The lowercase name heading a type expression applied to arguments (t x,
@@ -12136,8 +12136,8 @@ fn expr_pattern(e: &E) -> Option<Pattern> {
     })
 }
 
-// A path made absolute and normal, its . and .. read (as the TypeScript
-// interpreter names a file it looked for).
+// A path made absolute and normal, its . and .. read (as an error names a
+// file it looked for).
 fn absolute_path(path: &std::path::Path) -> std::path::PathBuf {
     use std::path::Component;
     let whole = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };

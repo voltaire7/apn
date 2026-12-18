@@ -1,4 +1,4 @@
-// apn --lsp (src/lsp.ts): a language server over standard input and output.
+// apn --lsp: a language server over standard input and output.
 // It publishes each open document's diagnostics (lint.rs), colors it
 // (highlight.rs), outlines its top-level definitions, completes names (the
 // built-ins, the document's words, the standard library's exports with the
@@ -114,7 +114,7 @@ fn native_module(name: &str) -> Option<&'static str> {
     NATIVE_EXPORTS.iter().find(|(_, names)| names.contains(&name)).map(|(m, _)| *m)
 }
 
-// The type names a clause's patterns name, and its result's (src/ast.ts clauseTypeNames).
+// The type names a clause's patterns name, and its result's.
 fn clause_type_names(clause: &Clause) -> (Vec<String>, Option<String>) {
     fn head(e: &Expr) -> Option<String> {
         let mut e = e;
@@ -593,5 +593,133 @@ pub fn main() -> i32 {
                 return code;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn message(text: &str) -> Json {
+        crate::json::parse(text).unwrap()
+    }
+    // What the server answers, each answer read back.
+    fn send(server: &mut Server, text: &str) -> Vec<Json> {
+        server.handle(&message(text)).iter().map(|a| crate::json::parse(a).unwrap()).collect()
+    }
+    fn initialized() -> Server {
+        let mut server = Server::default();
+        send(&mut server, r#"{"id":1,"method":"initialize","params":{}}"#);
+        server
+    }
+    fn open(server: &mut Server, uri: &str, text: &str) -> Vec<Json> {
+        send(server, &format!(r#"{{"method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","version":1,"text":{}}}}}}}"#, quote(text)))
+    }
+    fn diagnostics(answer: &Json) -> usize {
+        answer.get("params").and_then(|p| p.get("diagnostics")).map(|d| d.arr().len()).unwrap_or(0)
+    }
+
+    // Diagnostics follow open, change and close, and stale versions are ignored.
+    #[test]
+    fn diagnostics_follow_the_document() {
+        let mut server = initialized();
+        let uri = "file:///tmp/a.apn";
+        assert_eq!(diagnostics(&open(&mut server, uri, "x =")[0]), 1);
+        let change = send(&mut server, r#"{"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/a.apn","version":2},"contentChanges":[{"text":"x = 1"}]}}"#);
+        assert_eq!(diagnostics(&change[0]), 0);
+        assert_eq!(change[0].get("params").and_then(|p| p.get("version")).and_then(Json::num), Some(2.0));
+        assert!(send(&mut server, r#"{"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///tmp/a.apn","version":1},"contentChanges":[{"text":"x ="}]}}"#).is_empty());
+        let close = send(&mut server, r#"{"method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///tmp/a.apn"}}}"#);
+        assert_eq!(diagnostics(&close[0]), 0);
+        assert!(server.documents.is_empty());
+    }
+    // Completion, hover, the outline and the lifecycle.
+    #[test]
+    fn completion_hover_outline_lifecycle() {
+        let mut server = initialized();
+        let uri = "file:///tmp/a.apn";
+        open(&mut server, uri, "double x = x * 2");
+        let request = |server: &mut Server, method: &str| send(server, &format!(r#"{{"id":2,"method":"{method}","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":0,"character":2}}}}}}"#)).remove(0);
+        let completion = request(&mut server, "textDocument/completion");
+        let labels: Vec<String> = completion.get("result").and_then(|r| r.get("items")).map(|i| i.arr().iter().filter_map(|x| x.get("label").and_then(Json::str).map(str::to_string)).collect()).unwrap_or_default();
+        for name in ["double", "x", "print", "Int"] {
+            assert!(labels.iter().any(|l| l == name), "missing {name}");
+        }
+        let hover = request(&mut server, "textDocument/hover");
+        assert_eq!(hover.get("result").and_then(|r| r.get("contents")).and_then(|c| c.get("value")).and_then(Json::str), Some("Top-level declarations in this document:\ndouble x = x * 2"));
+        let outline = request(&mut server, "textDocument/documentSymbol");
+        assert_eq!(outline.get("result").map(|r| r.arr()[0].get("name").and_then(Json::str)), Some(Some("double")));
+        let unknown = request(&mut server, "unknown");
+        assert_eq!(unknown.get("error").and_then(|e| e.get("code")).and_then(Json::num), Some(-32601.0));
+        assert_eq!(server.handle(&message(r#"{"id":3,"method":"shutdown"}"#)), vec![r#"{"jsonrpc":"2.0","id":3,"result":null}"#.to_string()]);
+        send(&mut server, r#"{"method":"exit"}"#);
+        assert_eq!(server.exit_code, Some(0));
+        let mut early = Server::default();
+        send(&mut early, r#"{"method":"exit"}"#);
+        assert_eq!(early.exit_code, Some(1));
+    }
+    // Framing handles fragmented and batched Unicode messages.
+    #[test]
+    fn framing() {
+        let bodies = [r#"{"id":1,"method":"initialize","params":{"label":"😀é"}}"#, r#"{"method":"exit"}"#];
+        let mut bytes = vec![];
+        for b in bodies {
+            bytes.extend(format!("Content-Length: {}\r\n\r\n{b}", b.len()).into_bytes());
+        }
+        for size in [1, 3, 20, bytes.len()] {
+            let mut reader = Reader::default();
+            let mut got = vec![];
+            for chunk in bytes.chunks(size) {
+                got.extend(reader.push(chunk).unwrap());
+            }
+            let texts: Vec<String> = got.iter().map(Json::text).collect();
+            let wanted: Vec<String> = bodies.iter().map(|b| message(b).text()).collect();
+            assert_eq!(texts, wanted, "chunks of {size}");
+        }
+    }
+    // The outline: top-level names only, apostrophes included, comparisons not.
+    #[test]
+    fn outline() {
+        let names = |s: &str| symbols(s).into_iter().map(|s| s.name).collect::<Vec<_>>();
+        assert_eq!(names("f x = {\n    local = 1\n    local + x\n}\n"), vec!["f"]);
+        assert_eq!(names("double' x = x * 2\ndouble' 1 == 2\ndouble' \"=\"\n"), vec!["double'"]);
+    }
+    // Type diagnostics, when asked for, share the checker.
+    #[test]
+    fn type_diagnostics_on_request() {
+        let mut server = Server::default();
+        send(&mut server, r#"{"id":1,"method":"initialize","params":{"initializationOptions":{"typeChecking":true}}}"#);
+        let answer = open(&mut server, "file:///types.apn", "f (x : Int) = x\nf \"bad\"");
+        let types = answer[0].get("params").and_then(|p| p.get("diagnostics")).map(|d| d.arr().iter().filter(|x| x.get("code").and_then(Json::str) == Some("type")).count());
+        assert_eq!(types, Some(1));
+    }
+    // Completing a standard name adds its import, as a list beside another.
+    #[test]
+    fn completion_adds_imports() {
+        let complete = |text: &str, name: &str| -> Option<(String, Option<Vec<(usize, usize, usize, String)>>)> {
+            let mut server = initialized();
+            open(&mut server, "file:///tmp/imports.apn", text);
+            let answer = send(&mut server, r#"{"id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///tmp/imports.apn"},"position":{"line":0,"character":0}}}"#).remove(0);
+            let items = answer.get("result")?.get("items")?.arr().to_vec();
+            let item = items.into_iter().find(|x| x.get("label").and_then(Json::str) == Some(name))?;
+            let detail = item.get("detail").and_then(Json::str).unwrap_or("").to_string();
+            let edits = item.get("additionalTextEdits").map(|e| e.arr().iter().map(|e| {
+                let at = |k: &str, f: &str| e.get("range").and_then(|r| r.get(k)).and_then(|p| p.get(f)).and_then(Json::num).unwrap_or(-1.0) as usize;
+                (at("start", "line"), at("start", "character"), at("end", "character"), e.get("newText").and_then(Json::str).unwrap_or("").to_string())
+            }).collect());
+            Some((detail, edits))
+        };
+        let edit = |l, s, e, t: &str| Some(vec![(l, s, e, t.to_string())]);
+        assert_eq!(complete("x = 1", "sum"), Some(("From std.sequence".into(), edit(0, 0, 0, "std <- import \"std\"\n[..] = std.sequence\n\n"))));
+        assert_eq!(complete("\nx = 1", "sum").and_then(|c| c.1), edit(0, 0, 0, "std <- import \"std\"\n[..] = std.sequence\n"));
+        assert_eq!(complete("std <- import \"std\"\n[..] = std.io # files\nx = 1", "upper"), Some(("From std.text".into(), edit(1, 11, 13, "[io,text]"))));
+        assert_eq!(complete("std <- import \"std\"\n[..] = std.[io,text]", "sum"), Some(("From std.sequence".into(), edit(1, 11, 20, "[io,text,sequence]"))));
+        assert_eq!(complete("std <- import \"std\"\nx = 1", "sum").and_then(|c| c.1), edit(1, 0, 0, "[..] = std.sequence\n"));
+        // (Already imported, defined here, or in the prelude: nothing to add.)
+        assert_eq!(complete("std <- import \"std\"\n[..] = std.[io,text]", "readFile"), Some(("From std.io".into(), None)));
+        assert_eq!(complete("sum xs = 0", "sum").and_then(|c| c.1), None);
+        assert_eq!(complete("x = 1", "print").and_then(|c| c.1), None);
+        // (Retired natives are not offered; a native needing an import names it.)
+        assert_eq!(complete("x = 1", "toString"), None);
+        assert_eq!(complete("x = 1", "withFile").and_then(|c| c.1).map(|e| e[0].3.clone()), Some("std <- import \"std\"\n[..] = std.io\n\n".to_string()));
     }
 }

@@ -1,6 +1,5 @@
-// The parser, ported from `src/parser.ts` (house style aside: that is the
-// linter's). Speculative parses return Err and restore the position, as the
-// TypeScript one's try/catch does.
+// The parser (house style aside: that is the linter's). Speculative parses
+// return Err and restore the position.
 use crate::ast::*;
 use crate::bigint::BigInt;
 use crate::error::{self, Error, Kind, Result};
@@ -439,8 +438,8 @@ fn record_of(written: &[E]) -> Option<E> {
     Some(rc(Expr::Record { v: fields, items: Some(items), declared: if declared.is_empty() { None } else { Some(declared) } }))
 }
 
-// Name params = _ declares a constructor (see the TypeScript parser's
-// constructorDeclaration for the whole rule).
+// Name params = _ declares a constructor (docs/templates-and-types.md,
+// constructor functions).
 fn constructor_declaration(name: &str, params: &[Pattern], pos: usize, body: Option<E>, owner: Option<E>, rules: Vec<Clause>) -> Result<DataDef> {
     if let Some(o) = &owner {
         if matches!(&**o, Expr::Var(n) if &**n == "Type") && name != "Type" {
@@ -1183,14 +1182,19 @@ impl Parser {
             if let Some((op, f)) = &outer {
                 self.mixable((op, *f), &t)?;
             }
+            // (Where the left operand ends: its last token's end.)
+            let mut last = self.next_token();
+            while last > 0 && (last == self.next_token() || is_layout(&self.toks[last])) {
+                last -= 1;
+            }
+            let left_end = self.toks[last].pos + crate::style::token_length(&self.toks[last]);
             self.next();
             self.skip_continuation();
             let right_start = self.peek().pos;
             let right = self.parse_operators(if fixity.assoc == Assoc::Right { fixity.prec } else { fixity.prec + 1 }, Some((v.clone(), fixity)))?;
-            // (The operands' places, for diagnostics such as x / 0.)
-            if v == "$" {
-                self.place(&left, start, t.pos);
-            }
+            // (The operands' places, for diagnostics such as x / 0 and a
+            // failure naming the operand it is in.)
+            self.place(&left, start, left_end);
             self.place(&right, right_start, self.tok(self.i).pos);
             left = if v == "$" { rc(Expr::Pipe { f: left, x: right }) } else { binop(&v, left, right) };
             let following = self.peek();
@@ -2228,7 +2232,10 @@ impl Parser {
                 }
                 let r = self.attempt(|p| {
                     p.next();
+                    let start = p.peek().pos;
                     let operand = p.parse_unary()?;
+                    let end = p.peek().pos;
+                    p.place(&operand, start, end);
                     p.expect_sym(close)?;
                     Ok(rc(Expr::Lambda { params: vec!["$S".into()], body: Parser::operator_body(&op, var("$S"), operand) }))
                 });
@@ -2239,8 +2246,10 @@ impl Parser {
             }
         }
         let r = self.attempt(|p| {
+            let start = p.peek().pos;
             let operand = p.parse_unary()?;
             let op = p.peek();
+            p.place(&operand, start, op.pos);
             if let Some(o) = sym(&op).filter(|o| is_operator_name(o)) {
                 if p.is_sym_at(1, close) {
                     let o = o.to_string();

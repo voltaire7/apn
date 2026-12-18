@@ -1,6 +1,5 @@
 use std::collections::HashMap;
-// How values are shown: print, the REPL and the corpus render a value as
-// `Interpreter.render` in src/interp.ts does.
+// How values are shown: print, the REPL and the corpus render a value.
 use crate::engine::Engine;
 use crate::error::{runtime, Result};
 use crate::numbers::number_text;

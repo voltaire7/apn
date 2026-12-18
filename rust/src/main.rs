@@ -1,6 +1,7 @@
-// The Rust interpreter (docs/lambda-plan.md, step 6): the command line of
-// cli.rs, as the TypeScript apn's; `apn --ast FILE...` prints each parsed (see dump.rs); `apn --corpus [--update] [--verbose] [NAME.jsonl ...]` replays the
-// corpus (see corpus.rs).
+// The interpreter's command line (cli.rs); `apn --ast FILE...` prints each
+// file parsed (dump.rs), `apn --tokens FILE...` the highlighter's tokens, and
+// `apn --corpus [--update] [--verbose] [NAME.jsonl ...]` replays the corpus
+// (corpus.rs).
 use apn::{cli, corpus, dump, highlight, parser};
 
 fn main() {
@@ -21,8 +22,7 @@ fn run() -> i32 {
         }
         return 0;
     }
-    // (--tokens FILE...: the highlighter's tokens, to compare with
-    // src/highlight.ts.)
+    // (--tokens FILE...: the highlighter's tokens.)
     if args.first().map(String::as_str) == Some("--tokens") {
         for file in &args[1..] {
             let text = std::fs::read_to_string(file).unwrap_or_default();

@@ -1,5 +1,5 @@
-// Word motions as fish's line editor makes them (src/word-motion.ts, from
-// fish src/reader/word_motion.rs), for the REPL: Option+Left/Right move by
+// Word motions as fish's line editor makes them (from fish's
+// src/reader/word_motion.rs), for the REPL: Option+Left/Right move by
 // word, Ctrl+W kills back to the start of a path component, Option+Backspace
 // and Option+D kill a word. Text is characters.
 

@@ -38,7 +38,7 @@ fn object(entries: &BTreeMap<String, String>) -> String {
     format!("{{{}}}", entries.iter().map(|(k, v)| format!("{}:{}", quote(k), quote(v))).collect::<Vec<_>>().join(","))
 }
 
-// ---- bundling (src/modules.ts bundleProgram)
+// ---- bundling
 
 const MIME: &[(&str, &str)] = &[
     ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("svg", "image/svg+xml"),

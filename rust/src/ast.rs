@@ -1,4 +1,4 @@
-// The syntax tree, as `src/ast.ts`: expressions, patterns and the top level.
+// The syntax tree: expressions, patterns and the top level.
 use crate::bigint::BigInt;
 use crate::numbers::Numeric;
 use std::rc::Rc;

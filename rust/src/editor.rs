@@ -1,5 +1,4 @@
-// The REPL's line editor on a terminal (src/repl.ts ReplEditor, replTTY;
-// docs/repl.md): raw mode, highlighting as typed, history kept in
+// The REPL's line editor on a terminal (docs/repl.md): raw mode, highlighting as typed, history kept in
 // ~/.apn_history, completion, fish's keys and word motions, bracketed
 // paste, and Ctrl+C stopping an evaluation.
 

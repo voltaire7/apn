@@ -1,4 +1,4 @@
-// Tokens with 4-space layout, as `src/lexer.ts`. Positions are character
+// Tokens with 4-space layout. Positions are character
 // indices into the source.
 use crate::bigint::BigInt;
 use crate::error::{lex, Result};

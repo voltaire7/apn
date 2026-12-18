@@ -1,4 +1,4 @@
-// Tolerant lexical colors (src/highlight.ts): highlighting goes on while a
+// Tolerant lexical colors: highlighting goes on while a
 // document is incomplete. The REPL and the language server color with these
 // tokens; their names form the LSP legend. Positions are characters.
 

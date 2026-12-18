@@ -1,4 +1,4 @@
-// The numeric tower, as `src/numbers.ts`: exact integers and rationals,
+// The numeric tower: exact integers and rationals,
 // floats, and complex numbers of them. Exact values are never rounded.
 use crate::bigint::BigInt;
 use crate::error::{runtime, Result};
@@ -514,7 +514,7 @@ pub fn parse_number_text(text: &str) -> Option<Numeric> {
     None
 }
 
-// ---- the numeric types (src/type-system.ts)
+// ---- the numeric types
 
 pub const NUMERIC_CLASSES: [&str; 5] = ["Number", "Real", "Integer", "Exact", "Inexact"];
 pub fn numeric_type_name(name: &str) -> bool {
@@ -727,7 +727,7 @@ mod tests {
     }
 }
 
-// The numeric natives (src/numbers.ts numericNative): each name with its
+// The numeric natives: each name with its
 // arity, and what it gives, a number or a Bool. An argument that is no
 // number is None.
 pub const NUMBER_NATIVES: &[(&str, usize)] = &[

@@ -1,5 +1,5 @@
 // Every user-facing failure: its kind, message, and where it is (a character
-// index into the source) with an optional hint, as `src/errors.ts`.
+// index into the source) with an optional hint.
 use std::fmt;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

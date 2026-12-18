@@ -1,4 +1,4 @@
-// The REPL (docs/repl.md, src/repl.ts): each input a statement, run as a
+// The REPL (docs/repl.md): each input a statement, run as a
 // file's are, its value echoed unless it binds, prints, is a module or is an
 // action's empty result. Piped input gets this line loop; a terminal, the
 // line editor (editor.rs).

@@ -1,6 +1,5 @@
 // Source text for an expression, with parentheses only where the parser
-// needs them, as `exprToSource` in src/parser.ts writes it (debug, written,
-// a function shown as code).
+// needs them (debug, written, a function shown as code).
 use crate::ast::*;
 use crate::numbers::{number_text, Numeric};
 use crate::parser::{is_operator_name, prelude_fixities, Assoc, Fixity, DEFAULT_FIXITY};

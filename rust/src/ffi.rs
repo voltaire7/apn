@@ -1,4 +1,4 @@
-// C interop (docs/c-interop.md, src/ffi.ts): withLibrary opens a shared
+// C interop (docs/c-interop.md): withLibrary opens a shared
 // library, binds the functions a record of signatures names and closes it
 // when its callback returns; allocate, peek, poke, offset and nullPointer
 // work native memory. Dependency-free: dlopen and dlsym come from the C

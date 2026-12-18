@@ -1,4 +1,4 @@
-// The house style (src/parser.ts's style checks): spellings the parser reads
+// The house style: spellings the parser reads
 // but the house style writes otherwise (spacing, layout, line length,
 // parentheses). Style is no part of the language: only the linter asks.
 // Positions are character indices.

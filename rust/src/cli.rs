@@ -1,6 +1,5 @@
-// The command line, as src/cli-options.ts and main.ts give it: its options,
-// running a file (checked first, as the TypeScript apn does), checking files
-// alone, and a failure shown with its place.
+// The command line: its options, running a file (checked first), checking
+// files alone, and a failure shown with its place.
 
 use crate::engine::Engine;
 use crate::error::{Error, Kind};
@@ -153,7 +152,7 @@ fn build(args: &[String], usage: &str, run: impl Fn(&[String]) -> Result<String,
     }
 }
 
-// What a failed read of a file says (src/errors.ts formatFileReadError).
+// What a failed read of a file says.
 fn read_failure(file: &str, e: &std::io::Error) -> String {
     let reason = match e.kind() {
         std::io::ErrorKind::NotFound => "file not found".to_string(),
@@ -244,8 +243,7 @@ fn check_files(files: &[String]) -> i32 {
     }
 }
 
-// A failure as the TypeScript apn shows it (src/repl.ts formatError): its
-// kind and message, its hint, and the lines around its place, a caret under
+// A failure as apn shows it: its kind and message, its hint, and the lines around its place, a caret under
 // it; colored for a terminal.
 pub fn format_error(e: &Error, source: Option<&str>, color: bool) -> String {
     let paint = |code: &str, s: &str| if color { format!("{code}{s}\x1b[0m") } else { s.to_string() };

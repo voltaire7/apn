@@ -1,5 +1,5 @@
 // The files a program reads (its modules, loads and readFile): the disk, or
-// in a browser the bundle a build made (src/modules.ts: the standard
+// in a browser the bundle a build made (page.rs: the standard
 // library under /lib/, the program's folder under /app/), each file its
 // text, a binary one a data: URL.
 

@@ -1,4 +1,4 @@
-// HTTP requests, as lib/std/http.apn's fetch makes them (src/http.ts): a
+// HTTP requests, as lib/std/http.apn's fetch makes them: a
 // data: URL is read here, http:// spoken over a socket (HTTP/1.1, following
 // redirects), and https:// handed to the host's curl, since TLS is not in
 // Rust's standard library.

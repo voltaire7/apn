@@ -1,6 +1,6 @@
 // The browser's side of a program compiled to WebAssembly (the page's
 // script, web/runtime.js, drives it): a program started from a bundle, and
-// an app (src/html.ts BrowserApp): its view as JSON for the page to patch
+// an app: its view as JSON for the page to patch
 // in, its events and subscriptions as messages, its commands as requests the
 // page answers later. Strings cross as UTF-8 in the module's memory: the
 // page writes one where apn_alloc says, and reads a result where
