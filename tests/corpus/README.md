@@ -27,6 +27,14 @@ stops depends on the host, not the language).
 TypeScript interpreter does not have (inert free symbols), marked
 `"planned": true`, the Rust engine's to pass.
 
+Sessions marked `"typescriptOnly"` record what only the TypeScript
+interpreter gave, when the Rust one replaced it: its checker's inference
+(`inference`: a type error found by inferring types the static run does not
+find), its count of unresolved dynamic boundaries where the static run decides
+(`boundaries`), its wording of the same failure (`wording`), a value shown
+through its inferred types or unread thunks (`display`), and its stack limit
+(`limit`). They are kept as a record and not run.
+
 - `deno run --allow-read --allow-write tests/corpus/extract.ts [NAME-test.ts ...]`
   extracts again (all test files, or those named), after a change in meaning.
   Run it with stdin at end of file (`< /dev/null`); what the tests print

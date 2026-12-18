@@ -102,12 +102,20 @@ pub fn run(args: &[String]) -> bool {
     let listed = read_passing(&list);
     let mut passing = if named.is_empty() { BTreeMap::new() } else { listed.clone() };
     let (mut total, mut passed, mut planned, mut regressed) = (0, 0, 0, 0);
+    // (Sessions only the TypeScript interpreter gave, by kind: its checker's
+    // inference, its count of unresolved boundaries, its wording, its display
+    // and its limits. Kept as a record, not run.)
+    let mut typescript: BTreeMap<String, usize> = BTreeMap::new();
     for file in &files {
         let set = passing.entry(file.clone()).or_insert_with(BTreeSet::new);
         set.clear();
         let text = std::fs::read_to_string(corpus.join(file)).unwrap();
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
             let session = json::parse(line).unwrap_or_else(|e| panic!("{}:{}: {}", file, n + 1, e));
+            if let Some(kind) = session.get("typescriptOnly").and_then(|k| k.str()) {
+                *typescript.entry(kind.to_string()).or_default() += 1;
+                continue;
+            }
             total += 1;
             if std::env::var("APN_TRACE").is_ok() { eprintln!("{}:{}", file, n + 1); }
             let wrong = replay(&session);
@@ -135,7 +143,8 @@ pub fn run(args: &[String]) -> bool {
             }
         }
     }
-    println!("{} of {} sessions pass ({} of them planned), {} regressed", passed, total, planned, regressed);
+    let kinds: Vec<String> = typescript.iter().map(|(k, n)| format!("{n} {k}")).collect();
+    println!("{} of {} sessions pass ({} of them planned), {} regressed; {} TypeScript-only ({})", passed, total, planned, regressed, typescript.values().sum::<usize>(), kinds.join(", "));
     if update {
         write_passing(&list, &passing);
     }
