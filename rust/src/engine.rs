@@ -418,7 +418,7 @@ impl Engine {
             }
             let here = parameters(&at);
             for p in &params {
-                for n in pattern_names(p) {
+                for n in pattern_names(p).into_iter().chain(free_heads(p)) {
                     here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
                 }
                 // (A parameter of a record type is a record of its fields,
@@ -2039,8 +2039,11 @@ impl Engine {
         for (at, a) in args.into_iter().enumerate() {
             // (An index no field gives is any type, a variable named as the
             // family's parameter there: VNil's a.)
+            // (One bound outside to no type is the variant's own, as in a
+            // pattern: a = 100 leaves VNil's a any.)
             if let Expr::Var(n) = &*parser::bare_type(&a) {
-                if lower(n) && here.get(n).is_none() {
+                let local = here.vars.borrow().get(n).is_some();
+                if lower(n) && !local && self.type_variable_name(n, &f.env)? {
                     out.push(type_named(f.def.parameters.get(at).unwrap_or(n)));
                     continue;
                 }
@@ -5984,10 +5987,12 @@ impl Engine {
                                 return self.matches(&last[0], v, env, binds);
                             }
                         }
-                        let unknown = types.iter().any(|p| match p {
-                            Pattern::Var(n) => !binds.iter().any(|(m, _)| m == n) && env.get(n).is_none(),
-                            _ => false,
-                        });
+                        let mut unknown = false;
+                        for p in types {
+                            if let Pattern::Var(n) = p {
+                                unknown |= !binds.iter().any(|(m, _)| m == n) && self.type_variable_name(n, env)?;
+                            }
+                        }
                         // (Else a function of lists is run backwards: the
                         // clause whose result describes the value gives its
                         // arguments.)
@@ -5996,7 +6001,7 @@ impl Engine {
                             for (p, x) in types.iter().zip(found) {
                                 match p {
                                     Pattern::Wildcard => {}
-                                    Pattern::Var(n) if !binds.iter().any(|(m, _)| m == n) && env.get(n).is_none() => binds.push((n.clone(), x)),
+                                    Pattern::Var(n) if !binds.iter().any(|(m, _)| m == n) && self.type_variable_name(n, env)? => binds.push((n.clone(), x)),
                                     _ => {
                                         let Ok(e) = assignment_key(p) else { return Ok(false) };
                                         let here = scope(Some(env), false);
@@ -6028,7 +6033,7 @@ impl Engine {
                         let mut free = vec![];
                         type_variables(w, false, &mut free);
                         for n in free {
-                            if !binds.iter().any(|(m, _)| *m == n) && env.get(&n).is_none() {
+                            if !binds.iter().any(|(m, _)| *m == n) && self.type_variable_name(&n, env)? {
                                 binds.push((n.clone(), type_named(&n)));
                             }
                         }
@@ -6991,17 +6996,50 @@ impl Engine {
             _ => return Ok(None),
         }))
     }
+    // Whether a name written in a type is a type variable: bound to nothing,
+    // or to a value that is no type nor function (after a = 100, the a in
+    // List a is free).
+    fn type_variable_name(&mut self, n: &str, env: &Env) -> Result<bool> {
+        let Some(v) = env.get(n) else { return Ok(true) };
+        let x = self.force(&v)?;
+        if Engine::callable(&x) || matches!(&*x, Value::Type(_)) {
+            return Ok(false);
+        }
+        Ok(!(matches!(&*x, Value::Cons(..) | Value::Record(_)) && self.is_type_value(&x)?))
+    }
     // (t a b) x where t's arguments hold free names: they bind what the value
     // gives (a family's arguments, a map's keys' and values' types, a list's
     // items' type), the rest compared; None for any other typed pattern.
     fn type_binding(&mut self, name: &Rc<str>, args: &[E], value: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<Option<bool>> {
-        let known = |n: &str, binds: &Vec<(Rc<str>, V)>| binds.iter().rev().find(|(m, _)| &**m == n).map(|(_, x)| x.clone()).or_else(|| env.get(n));
+        let Some(bound) = env.get(name) else { return Ok(None) };
+        let bound = self.force(&bound)?;
+        // (A length is a value: a name bound to a number is it. A type
+        // position keeps a name bound to a type or function; any other name
+        // the clause has not bound is free there.)
+        let counted = matches!(&*bound, Value::Type(t) if t.counts.is_some());
+        let mut open: Vec<Rc<str>> = vec![];
+        for (i, a) in args.iter().enumerate() {
+            let Expr::Var(n) = &**a else { continue };
+            if !lower(n) || binds.iter().any(|(m, _)| m == n) {
+                continue;
+            }
+            let variable = if counted && i == 0 {
+                match env.get(n) {
+                    Some(x) => !matches!(&*self.force(&x)?, Value::Num(..)),
+                    None => true,
+                }
+            } else {
+                self.type_variable_name(n, env)?
+            };
+            if variable {
+                open.push(n.clone());
+            }
+        }
+        let known = |n: &str, binds: &Vec<(Rc<str>, V)>| binds.iter().rev().find(|(m, _)| &**m == n).map(|(_, x)| x.clone()).or_else(|| if open.iter().any(|m| &**m == n) { None } else { env.get(n) });
         let free = |e: &E, binds: &Vec<(Rc<str>, V)>| matches!(&**e, Expr::Placeholder) || matches!(&**e, Expr::Var(n) if lower(n) && known(n, binds).is_none());
         if args.is_empty() || !args.iter().any(|a| free(a, binds)) {
             return Ok(None);
         }
-        let Some(bound) = env.get(name) else { return Ok(None) };
-        let bound = self.force(&bound)?;
         // (A type named as its constructor is bound to the constructor.)
         let ty = match &*bound {
             Value::Type(ty) => ty.clone(),
@@ -8122,16 +8160,24 @@ impl Engine {
             _ => return Ok(None),
         };
         // (A name bound nowhere in the result is a type variable: f b.)
+        // (One bound to a value that is no type is a variable too: a = 100
+        // leaves the a in a -> a free.)
         let mut free = vec![];
         free_names(&body, &mut free);
-        let env = if free.iter().any(|n| lower(n) && env.get(n).is_none()) {
+        let mut variables = vec![];
+        for n in free {
+            if lower(&n) && self.type_variable_name(&n, &env)? {
+                variables.push(n);
+            }
+        }
+        let env = if variables.is_empty() {
+            env
+        } else {
             let here = scope(Some(&env), false);
-            for n in free.iter().filter(|n| lower(n) && env.get(n).is_none()) {
+            for n in &variables {
                 here.set(n, type_named(n));
             }
             here
-        } else {
-            env
         };
         // (_ as the result is any type: Int -> _.)
         let to = match &*parser::bare_type(&body) {
@@ -12089,8 +12135,10 @@ fn unbound_clause(c: &Clause, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engin
     bound.truncate(at);
     found
 }
-// The names a pattern headed by a free name binds to a type's head (t1 in
-// t1 1 t2, which takes Vect 1 Int apart).
+// The names a pattern binds besides its values': a free name heading it binds
+// a type's head (t1 in t1 1 t2, which takes Vect 1 Int apart), and one in a
+// typed pattern's type captures the value's (elementType in ([item] :
+// [elementType])).
 fn free_heads(p: &Pattern) -> Vec<Rc<str>> {
     match p {
         Pattern::Constr { tag, args, head, .. } => {
@@ -12101,7 +12149,14 @@ fn free_heads(p: &Pattern) -> Vec<Rc<str>> {
         Pattern::List(v) => v.iter().flat_map(free_heads).collect(),
         Pattern::Cons { head, tail, .. } => [free_heads(head), free_heads(tail)].concat(),
         Pattern::As { left, right } => [free_heads(left), free_heads(right)].concat(),
-        Pattern::Schema { value, .. } | Pattern::TypeBind { value, .. } | Pattern::Guarded { value, .. } => free_heads(value),
+        Pattern::Schema { type_, value, .. } => {
+            let mut out = vec![];
+            free_names(type_, &mut out);
+            out.retain(|n| lower(n));
+            out.extend(free_heads(value));
+            out
+        }
+        Pattern::TypeBind { value, .. } | Pattern::Guarded { value, .. } => free_heads(value),
         _ => vec![],
     }
 }
@@ -12166,8 +12221,16 @@ fn unbound_block(stmts: &[E], bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engin
 fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
     match &**x {
         Expr::Var(n) => (!known_name(n, bound, env)).then(|| format!("unbound variable '{n}'")),
-        // (A type's names may be its variables: only the value is read.)
-        Expr::App { a, ascribed: true, .. } => unbound_expr(a, bound, env, e),
+        // (A type's names may be its variables: only the value is read, and
+        // not one ascribed Dynamic, whose names the run meets if it reads
+        // them.)
+        Expr::App { f, a, ascribed: true, .. } => {
+            let dynamic = match &**f {
+                Expr::Var(n) => env.get(n).and_then(|t| e.force(&t).ok()).is_some_and(|t| matches!(&*t, Value::Type(u) if &*u.name == "Dynamic" && u.family.is_none())),
+                _ => false,
+            };
+            if dynamic { None } else { unbound_expr(a, bound, env, e) }
+        }
         Expr::App { types: true, .. } => None,
         // (v.x's key is no name.)
         Expr::App { f, field: true, .. } => unbound_expr(f, bound, env, e),
