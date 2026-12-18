@@ -504,6 +504,7 @@ impl Engine {
             || m.starts_with("cannot append ")
             || m == "association lookup requires a list of pairs"
             || m.starts_with("no from instance for ")
+            || m.starts_with("[..] needs a statically known record or list of records")
             || m.starts_with("an entry is a [key,value] pair, as reading it gives: [\"x1\", 22], not ")
             || m.starts_with("a record's entry is replaced by a pair whose key is written here")
             || m.starts_with("cannot compare ")
@@ -3452,7 +3453,13 @@ impl Engine {
         let mut binds = vec![];
         for r in records {
             let r = self.force(&r)?;
-            let Value::Record(fields) = &*r else { return err("[..] opens a record, code, or a list of records") };
+            let Value::Record(fields) = &*r else {
+                // (A static run words it as the checker does.)
+                if self.checking.is_some() {
+                    return Err(runtime("[..] needs a statically known record or list of records; use Dynamic for runtime exports"));
+                }
+                return err("[..] opens a record, code, or a list of records");
+            };
             binds.extend(fields.iter().cloned());
         }
         self.bind_names(env, binds);
