@@ -1,9 +1,8 @@
 # Runtime compilation (design note)
 
-**Planned.** This records a planned feature and the questions it leaves
-open; a prototype of it ran on the TypeScript interpreter (see
-[the prototype](#the-prototype)), and went with it: the Rust interpreter has
-no `compile` yet. The rest describes the design, not settled
+**A prototype.** This records a planned feature and the questions it leaves
+open; a prototype of it runs on the current interpreter (see
+[the prototype](#the-prototype)). The rest describes the design, not settled
 behavior; [semantics](semantics.md) does that.
 
 ## The idea
@@ -73,13 +72,14 @@ Lisp's `save-lisp-and-die` or Julia's PackageCompiler make one. Open questions:
 
 ## The prototype
 
-On the TypeScript interpreter (until December 2026), `compile entry opts` was
-a native action, as described here in the present tense. `opts` is a record of `name` (the
-executable, `main` by default) and `target`: `"native"` (the default, an
-executable for this machine), `"js"` (`name.js`, a script `deno run` runs), or a
-platform triple (`x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, ...). It
-writes a snapshot (`src/snapshot.ts`) with the interpreter that runs it
-(`src/compiled-main.ts`), which Deno bundles or compiles (`src/compile.ts`):
+`compile entry opts` is a native action. `opts` is a record of `name` (the
+executable, `main` by default, written where the program runs) and `target`:
+`"native"` (the default, an executable for this machine) or a platform triple
+(`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, ...), which needs that
+target installed (`rustup target add`) and its linker. Cargo builds the
+executable: the interpreter with a snapshot of the program
+(`rust/src/compile.rs`). The first `compile` builds the interpreter for it,
+which takes about a minute; later ones take seconds.
 
 ```apn
 std <- import "std"
@@ -99,27 +99,32 @@ compile main [name = "demo"]
 `./demo one two` prints `made before compile ran`, then `42`, then `["one","two"]`.
 How the snapshot answers the questions above, for now:
 
-- A definition travels as its code and scope, which the executable evaluates
-  again (only actions have effects, so it gives the same value); a value an
-  action gave, or one already computed whose scope is gone, travels as data.
-  The runtime's own natives, types and prelude travel by name, and the method
-  instances a program added with them.
-- A cell travels with its contents when `compile` ran.
-- A value that cannot travel (one a native was still computing, an action
-  already made, a C pointer) is an error where the executable uses it, not
-  when `compile` runs, so a program can compile an entry that never touches it.
-- The executable runs unchecked; `compile` does not check what it captures yet.
-  Errors in it lose their source positions.
-- A native executable embeds Deno's runtime (about 100 MB); its permissions are
-  fixed (read, write, network, environment). A platform other than this one
-  needs Deno to download that runtime once.
+- The executable runs the program's definitions again (only actions have
+  effects, so they give the values they gave). What each `x <- m` at the top
+  gave travels as data, written as the expression that makes it; one holding
+  a function or an action (a module, `std <- import "std"`) is no data, and
+  its statement runs again. No other action runs again: the program's prints
+  and writes stay with the run that compiled.
+- A cell a top-level name holds, or a field of its record, travels with its
+  contents when `compile` ran.
+- A value that cannot be written (an endless list, a C pointer, a cell
+  inside a value) is an error where the executable uses it, not when
+  `compile` runs, so a program can compile an entry that never touches it.
+- The executable carries the standard library and the program's folder, as
+  [a browser page](browser-html.md) does, and runs unchecked; `compile` does
+  not check what it captures yet.
+- The entry is a definition of the program or an expression of its
+  definitions (`compile main []`, `compile (greet "x") []`).
+
+`python3 tests/compile-test.py` builds executables and runs them.
 
 ## Plan
 
 1. Done as a prototype on the TypeScript interpreter, now removed: the
-   program a captured snapshot, with Deno's runtime as the executable's. Still to decide: refusing what cannot travel when
-   `compile` runs, checking what it captures, permissions as options, and
-   `apn --html` as a `compile` target.
-2. Native executables with the Rust interpreter: its runtime with a serialized
-   snapshot. A target platform is the runtime built for it.
+   program a captured snapshot, with Deno's runtime as the executable's.
+2. Done as a prototype: native executables with the Rust interpreter, its
+   runtime with the program's snapshot; a target platform is the runtime
+   built for it. Still to decide: refusing what cannot travel when `compile`
+   runs, checking what it captures, and `apn --html` (WebAssembly) as a
+   `compile` target.
 3. Generating native code, if ever, after that.

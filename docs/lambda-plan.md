@@ -501,7 +501,8 @@ tests are gone. The corpus is the test suite: every session passes but the
 planned ones, and 52 sessions that record what only the TypeScript
 interpreter gave (its checker's inference and wording) are marked
 `"typescriptOnly"` and kept, not run (`tests/corpus/README.md`). The
-TypeScript prototype of `compile` went with it
+prototype of `compile` was ported, as executables cargo builds with the
+interpreter and the program's snapshot
 ([runtime compilation](runtime-compilation.md)). The crate, in `rust/`, has no
 dependencies; it was built in this order, each part committed when
 `cargo test` and the corpus run were green (AGENTS.md, Run / verify):

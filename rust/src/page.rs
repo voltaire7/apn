@@ -224,7 +224,7 @@ fn add_library(bundle: &mut Bundle, folder: &Path, prefix: &str) {
         }
     }
 }
-fn bundle_program(source: &str, directory: &Path) -> Result<Bundle> {
+pub(crate) fn bundle_program(source: &str, directory: &Path) -> Result<Bundle> {
     let root = std::fs::canonicalize(directory).map_err(|e| runtime(format!("cannot read {}: {e}", directory.display())))?;
     let mut engine = crate::cli::new_engine()?;
     engine.program_dir = root.clone();

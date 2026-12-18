@@ -10,6 +10,8 @@ pub mod bigint;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod compile;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod corpus;
 pub mod describe;
 #[cfg(not(target_arch = "wasm32"))]

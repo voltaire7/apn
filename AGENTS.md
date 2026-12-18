@@ -62,7 +62,8 @@ Key files (`rust/src/`):
 - `lint.rs`, `style.rs`, `diagnostics.rs`, `lsp.rs` — linter and language server
 - `web.rs`, `p5.rs`, `page.rs`, `rust/web/` — browser pages (WebAssembly)
 - `ffi.rs`, `http.rs`, `files.rs`, `host.rs` — C interop and the host
-- `sk.rs` — `--sk`, functions as trees of S and K; `corpus.rs` — the corpus runner
+- `sk.rs` — `--sk`, functions as trees of S and K; `compile.rs` — `compile`'s
+  executables; `corpus.rs` — the corpus runner
 - `lib/std/*.apn` — standard library (`[..] <- import "std/option"`, `std <- import "std"`, ...)
 - `examples/features.apn` — a short tour of the language in the manner of
   Odin's overview, not a list of every feature; `tests/corpus/semantics.jsonl`
@@ -236,6 +237,7 @@ Read the relevant doc and its tests before changing an area:
 | Browser HTML / p5.js | `docs/browser-html.md`, `docs/p5.md` | `html`, `p5`, `elm-examples`, `p5js-examples`; also run `tests/run-pages` |
 | C interop (FFI) | `docs/c-interop.md` | `c-interop`; also run `./tests/run-c-interop-tests` |
 | Lambda calculus, `--sk` | `docs/lambda.md`, `docs/lambda-plan.md` | `lambda`, `sk`; `sk.rs`'s test |
+| Runtime compilation (`compile`, prototype) | `docs/runtime-compilation.md` | `compile`; also run `python3 tests/compile-test.py` |
 
 Per-feature invariants (record keys, eager `<-` binding, tail calls, `[..]`/
 `import`, resources, dotted patterns, selection assignment, and more)

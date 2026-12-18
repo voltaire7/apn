@@ -19,7 +19,7 @@ const STACK_LIMIT: usize = 20_000;
 // src/natives.ts) run as themselves; their definitions are what they mean.
 pub const NATIVES: &[(&str, usize)] = &[
     ("exit", 1), ("repl", 0),
-    ("intrinsics.match", 2), ("$intersection", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("typeOf", 1), ("isType", 2), ("head", 1),
+    ("intrinsics.match", 2), ("$intersection", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("compile", 2), ("typeOf", 1), ("isType", 2), ("head", 1),
     ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
     ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
     ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3), ("intrinsics.bind", 2),
@@ -78,6 +78,9 @@ pub struct Engine {
     pub checked: bool,
     // Whether functions run as their trees of S and K (apn --sk, sk.rs).
     pub sk: bool,
+    // The source of each program run that succeeded, in order: what compile
+    // replays (compile.rs).
+    pub sources: Vec<String>,
     // Each function's tree, by its code (held, so its address stays its own).
     translations: HashMap<(usize, String), (E, Option<Rc<(crate::sk::Tree, Vec<HostSpec>)>>)>,
     pub stdout: String,
@@ -209,7 +212,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, sk: false, translations: HashMap::new(), io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, sk: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -322,11 +325,69 @@ impl Engine {
         let root = before.root();
         let defined = root.vars.borrow().clone();
         let mut env = self.program.clone();
+        // (Its source is the program's while it runs: compile there reads it.)
+        self.sources.push(source.to_string());
         let r = self.run_in(&program.statements, &program.fixities, &mut env);
         if r.is_err() && self.checked {
             *root.vars.borrow_mut() = defined;
+            self.sources.pop();
         }
         self.program = if r.is_ok() { env } else { before };
+        r
+    }
+
+    // A program run again as compile's executable runs it (compile.rs): its
+    // definitions as written, which give the values they gave (only actions
+    // have effects); each x <- m whose names recorded gives binds what it
+    // gave instead of running m (a recorded failure is raised where the name
+    // is used); one recorded gives nothing for runs again; any other action
+    // is not run.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn replay(&mut self, source: &str, recorded: &dyn Fn(&str) -> Option<std::result::Result<String, String>>) -> Result<()> {
+        let program = parser::parse(source)?;
+        let mut env = self.program.clone();
+        for statement in &program.statements {
+            match statement {
+                // (Opening a record defines its names: [..] = std.io.)
+                TopLevel::Expr(e) if is_use(e).is_none() => {}
+                TopLevel::PatDef { pattern, eager: true, .. } => {
+                    let names = pattern_names(pattern);
+                    let given: Vec<_> = names.iter().map(|n| recorded(n)).collect();
+                    if names.is_empty() || given.iter().any(|g| g.is_none()) {
+                        self.run_in(std::slice::from_ref(statement), &program.fixities, &mut env)?;
+                        continue;
+                    }
+                    let mut binds = vec![];
+                    for (n, g) in names.into_iter().zip(given) {
+                        let value = match g.unwrap() {
+                            Ok(text) => {
+                                let e = crate::compile::data_expression(&text)?;
+                                thunk(&e, &env)
+                            }
+                            Err(reason) => deferred(move |_| Err(runtime(reason))),
+                        };
+                        binds.push((n, value));
+                    }
+                    self.bind_names(&mut env, binds);
+                }
+                _ => {
+                    self.run_in(std::slice::from_ref(statement), &program.fixities, &mut env)?;
+                }
+            }
+        }
+        self.program = env;
+        Ok(())
+    }
+    // The program's scope as runs leave it.
+    pub fn program_scope(&self) -> Env {
+        self.program.clone()
+    }
+    // f with at most steps steps to take (the run's budget, if smaller, kept).
+    pub fn with_steps<T>(&mut self, steps: u64, f: impl FnOnce(&mut Engine) -> T) -> T {
+        let saved = self.budget;
+        self.budget = Some(saved.map_or(steps, |b| b.min(steps)));
+        let r = f(self);
+        self.budget = saved;
         r
     }
 
@@ -10386,6 +10447,27 @@ impl Engine {
                 let env = body[0].1.clone();
                 let v = self.eval(&lambda, &env)?;
                 self.force(&v)?
+            }
+            // (compile entry opts: an action writing an executable that runs
+            // entry; a static run builds nothing.)
+            "compile" => {
+                let (entry, options) = (args[0].clone(), args[1].clone());
+                return Ok(self.action(move |e| {
+                    if e.checking.is_some() {
+                        return Err(e.unknown());
+                    }
+                    // (A browser builds no executable.)
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let _ = (&entry, &options);
+                        return err("compile runs in the command-line interpreter, not in a browser");
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        crate::compile::compile(e, &entry, &options)?;
+                        Ok(IoStep::Done(nil()))
+                    }
+                }));
             }
             "debug" => {
                 let x = a.clone();
