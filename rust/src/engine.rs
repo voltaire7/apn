@@ -526,6 +526,9 @@ impl Engine {
                             Some(x) => x,
                             None => return Ok(None),
                         },
+                        Pattern::Int(k) => num(Numeric::Int(k.clone())),
+                        // (A name bound before is its value; a free one any type.)
+                        Pattern::Var(n) => env.get(n).unwrap_or_else(|| type_named(n)),
                         _ => return Ok(None),
                     };
                     t = match self.apply_value(&t, part) {
@@ -536,9 +539,17 @@ impl Engine {
                 self.type_reason(&t, v)?
             }
             Pattern::Schema { type_, value, .. } => {
-                // (A _ in the type is any type, as the match reads it.)
+                // (A _ in the type is any type, as the match reads it, and so
+                // is a free name: Vect 2 a.)
                 let here = scope(Some(env), false);
                 here.set(" any", type_named("_"));
+                let mut free = vec![];
+                type_variables(type_, false, &mut free);
+                for n in free {
+                    if here.get(&n).is_none() {
+                        here.set(&n, type_named(&n));
+                    }
+                }
                 let t = match self.eval(&any_items(type_), &here) {
                     Ok(t) => t,
                     Err(_) => return Ok(None),
@@ -671,6 +682,13 @@ impl Engine {
             }
             (Value::Type(u), Value::Str(..) | Value::Bool(_) | Value::Char(_)) if u.family.is_none() && u.arguments.is_empty() && numbers::numeric_type_name(&u.name) => match self.ascribe(&t, x.clone()) {
                 Err(e) if e.kind == Kind::Runtime => Some(e.message),
+                Err(e) => return Err(e),
+                Ok(_) => None,
+            },
+            // (A list of a counted length, Vect 2 a given [3], says so.)
+            (Value::Type(u), Value::Nil | Value::Cons(..)) if u.counts.is_some() => match self.ascribe(&t, x.clone()).and_then(|y| self.elements(&y)) {
+                Err(e) if e.kind == Kind::Runtime && e.message.contains("length mismatch") => e.message.find("length mismatch").map(|at| e.message[at..].to_string()),
+                Err(e) if e.kind == Kind::Runtime => None,
                 Err(e) => return Err(e),
                 Ok(_) => None,
             },
@@ -4531,13 +4549,24 @@ impl Engine {
                     }
                     // (Every clause refused for one reason: that reason.)
                     let mut reasons = vec![];
-                    for c in &cf.clauses {
+                    for c in cf.clauses.clone() {
+                        // (A parameter refusing its argument does so given
+                        // what those before it bound: h (_ : Vect n a) (_ :
+                        // Vect n a) given [1,2] and [3] wants 2 items.)
                         let mut found = None;
+                        let mut binds = vec![];
                         for (p, a) in c.params.iter().zip(&args) {
-                            if let Some(r) = self.mismatch_reason(p, a, &cf.env)? {
-                                found = Some(r);
-                                break;
+                            let mut taken = binds.clone();
+                            if self.matches(p, a, &cf.env, &mut taken).unwrap_or(false) {
+                                binds = taken;
+                                continue;
                             }
+                            let here = scope(Some(&cf.env), false);
+                            for (n, x) in &binds {
+                                here.set(n, x.clone());
+                            }
+                            found = self.mismatch_reason(p, a, &here)?;
+                            break;
                         }
                         reasons.push(found);
                     }
