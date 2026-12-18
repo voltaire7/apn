@@ -208,9 +208,10 @@ mode when the binary is missing or older than its sources. From the repo root:
   (`lib/prelude.apn`); intrinsics are named functions, not syntax.
 - **Static checking** evaluates the pure code a type needs, in its own
   step-bounded evaluator, and never performs effects; lint/LSP never evaluate
-  user code beyond that checker. What it cannot decide (a parameter, input, a
-  cell's contents out of run order) becomes a runtime check, never a guess; a
-  value a type needs whose evaluation runs out of the budget is an error. It reads program input only when the interpreter checks
+  user code beyond that checker. Typing is static: outside `Dynamic`, no type
+  is checked at run time. What it cannot decide (a type that needs input, a
+  cell's contents out of run order, a value past the budget) is a static error
+  that says to mark the code `Dynamic`, never a guess and never a runtime check. It reads program input only when the interpreter checks
   right before a run, through the snapshot that run uses (stdin only when it is
   not a terminal).
 - **File mode never auto-prints**; the REPL echoes expression results but

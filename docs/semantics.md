@@ -1070,8 +1070,8 @@ value (`{ 123; print "x" }`) would be computed and dropped, so it is an error
 holds, as Haskell's). `[]` is no exception: `{ []; [x] }` is `[] >> [x]`,
 the list monad's nothing, and a value is forced with `seq x e` around what
 follows (`next = ...; seq x next`), not as a statement. (A binding, `[..] = r`
-among them, is no statement value, but last.) What the check cannot decide (a parameter's result) is checked when
-the statement runs. A do-block's last statement must itself be an action,
+among them, is no statement value, but last.) What the check cannot decide is a static error unless marked
+`Dynamic` ([static typing](gradual-and-dependent-types.md)). A do-block's last statement must itself be an action,
 whose result the block yields: end with `return x` to yield a plain value (as
 Haskell's `return ()`, `return []` yields the unit). A block is
 `do` of its statements, so one ending in a binding ends in that binding's value

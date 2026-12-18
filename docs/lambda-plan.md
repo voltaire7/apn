@@ -358,8 +358,9 @@ built as one engine, the checker's own evaluator (see one-core.md, Obstacles).
   refinements already say so), and checking `x : T` is running it through
   the one engine with unknowns as free symbols. Decided there is a static
   result (`f "a"` against `(x : Int)` is a static error); stuck on an unknown
-  is a runtime check, APN's existing rule for what the checker cannot decide.
-  `Dynamic` is an unknown with no information. Only inference (type
+  is a static error too unless the code is marked `Dynamic` (the user's
+  decision, December 2026: typing is static, and outside `Dynamic` nothing is
+  checked at run time). `Dynamic` is an unknown with no information. Only inference (type
   variables, polymorphism such as `a -> a`) stays an algorithm of its own.
 - **Actions are inert data** (decided, from the free-symbol choice): `print`,
   `readFile` and the other effects have no rules, so `print 1` is a finished
@@ -577,7 +578,11 @@ dependencies; it was built in this order, each part committed when
    but did not write holds what it will when the function runs, unknown. A walk of the code
    the run did not reach finds names bound nowhere and constructors no
    declaration makes. Not yet: inference (a parameter's type from its uses,
-   a choice used as each type it may be).
+   a choice used as each type it may be), and the static rule of 5b: today a
+   statement the run cannot follow is left unchecked (its names unknown, a
+   function probed with unknown parameters stops at the first one it reads),
+   where an unknown should carry its inferred type and a type stuck on one
+   should be a static error.
 5. Done: the command line, the REPL, the modules and the effects that need
    the host (files, HTTP, FFI); then `apn` runs the Rust interpreter and
    `src/` goes. `cli.rs` takes the TypeScript command line's options, checks a

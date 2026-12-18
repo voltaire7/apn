@@ -74,8 +74,8 @@ of that length holding either branch's items. Arithmetic between a `Float` and
 an `Int` the checker knows fits binary64 exactly (the literal in `dt / 8`) is a
 `Float`, as at runtime; with an unknown `Int` it is the general `Number`
 ([lossless promotion](semantics.md#inspection-and-numbers)). Matching a constructor
-pattern against a `Dynamic` value (`(Got (Ok q))` for a `Got Dynamic` field) is a
-runtime check, as matching a `Dynamic` scrutinee is.
+pattern against a `Dynamic` value (`(Got (Ok q))` for a `Got Dynamic` field) is
+checked when it runs, as everything `Dynamic` is.
 
 A function, lambda, or lazy value reads the names it uses when it runs, so
 after a name is rebound (by a definition or a `[..]` opening a checked load) it calls the new
@@ -289,9 +289,12 @@ cellType _ = String
 cellType 1 "text"                      # String
 ```
 
-What evaluation cannot decide is checked when the program runs, never
-guessed: a value depending on a parameter or on program input, or one that
-reads a `Mutable` cell (its contents depend on when it runs). A value a type
+Typing is static: outside `Dynamic`, nothing is checked when the program runs.
+A type that evaluation cannot decide is a static error that says to mark the
+code `Dynamic`, never a guess: one depending on program input, or on a
+`Mutable` cell read out of run order (its contents depend on when it runs). A
+type depending on a parameter is checked with the parameter as written (`Vect
+n a` for `(xs : Vect n a)`). A value a type
 needs (a `Vect`'s length, whether a value is in a refinement, the condition an
 alias chooses its type by), through a name as written in place, that does not
 finish within the step budget, or nests calls deeper than the checker follows,
@@ -307,10 +310,10 @@ unknown past them: an endless list has none to find (`rest fibs`, for
 zipWith (+) fibs (rest fibs)`). Either way checking performs no effect: the budget bounds work, not what
 the code may do.
 
-- A type chosen by an undecided condition is one of its choices. A value
-  must fit at least one (`SelectedType (n > 3) [1]` is a static error); the
-  result is checked at runtime, like a `Dynamic` one.
-- A `Vect` length evaluation cannot decide is validated when the list is built.
+- A type chosen by an undecided condition is a static error unless the code is
+  marked `Dynamic` (`SelectedType (n > 3) [1]` with `n` from input).
+- A `Vect` length evaluation cannot decide (one counted from input) is a static
+  error unless the code is marked `Dynamic`.
 - A list a recursive function builds has the length evaluation finds:
   `(toList 3 : Vect 3 UInt)` checks, and `(toList 3 : Vect 2 UInt)` is a static
   length error.
@@ -385,8 +388,8 @@ app (VCons x r : Vec n a) (ys : Vec m a) = VCons x (app r ys) : Vec (n + m + 1) 
 
 The error names the clause whose claim is wrong, not one that only assumed
 it. What the proof cannot decide (a difference that depends on the indices, a
-recursion that does not shrink, a body it cannot follow) is checked when the
-claim runs, as before.
+recursion that does not shrink, a body it cannot follow) is a static error
+unless the claim is marked `Dynamic`.
 
 A vector's pattern is `(xs : Vec n a)`, which binds `n` and `a` (see
 [patterns](semantics.md#patterns-variants-and-scope)).
@@ -504,21 +507,23 @@ False` gives `False` for `f 1 "a"`), as with a repeated type, `(x : t) (y : t)`.
 Comparing infinite lists may not terminate. Function equality retains APN's
 existing behavior; repeated patterns do not prove function equivalence.
 
-## What is checked when it runs
+## What is checked when it runs: only Dynamic
 
 As Haskell's checker, the check decides what it can and rejects what it
-cannot prove, unless the program says where a value is known only when it
-runs. A parameter applied and counted (`f xs = [xs 0, length xs]`) is a
+cannot prove, unless the program marks the code `Dynamic`: that is all that is
+checked when it runs. A parameter applied and counted (`f xs = [xs 0, length xs]`) is a
 collection, so a function given there is an error; a type function's clauses
 are chosen by its arguments (`Pick True = Int`, then `5 : Pick True`); `with v
 k x` is typed as `v k = x`; a record's entry replaced by a pair takes a written
 key (`v 0 = ["y", 2]`); and code joined after code the check cannot follow
-(`take 1 code ++ [x * 3]`) is marked `(take 1 code : Dynamic)`. What stays
-checked when it runs is what the program wrote: `Dynamic` and what flows from
-it, a converting ascription or pattern (`(x : Int)`, `[1,2] : Vect n Int`), a
-refinement's condition, a type describing values by their shape (`Pairs a = []
-| a :: a :: Pairs a`), a clause's patterns, and `(r : Record)`, any record,
-whose fields are read when it runs.
+(`take 1 code ++ [x * 3]`) is marked `(take 1 code : Dynamic)`. A clause's
+patterns choose the clause (a typed pattern takes what its type holds, the
+next clause the rest): that is the program's control flow, not a check. A
+converting ascription (`(x : Int)`, `[1,2] : Vect n Int`), a refinement's
+condition, a type describing values by their shape (`Pairs a = [] | a :: a ::
+Pairs a`) and a field read from `(r : Record)`, any record, are decided
+before the run; one the check cannot decide (it depends on input) is a static
+error unless marked `Dynamic`.
 
 ## Static boundaries and limits
 

@@ -71,7 +71,8 @@ A type is the set of its values: `|` and `&` are union and intersection,
 `intrinsics.refine` is a refinement (`(n : Int) | n > 0`), and `x : T` asks
 for membership, converting where `T` declares a conversion
 ([values are sets](semantics.md#values-are-sets)). The static checker is the
-same sets decided early: what it cannot decide is checked as the program runs.
+same sets decided early: what it cannot decide is a static error unless the
+code is marked `Dynamic`, whose values alone are checked as the program runs.
 
 A typed pattern `(x : T)` is membership read as a pattern, as `[a, b] = xs` is
 a list read as one ([symmetry](symmetry.md)), not a constructor's: a
