@@ -240,16 +240,17 @@ What follows from the translation:
   `Succ (Succ Zero)`. Whatever it computes must be what the tree computes.
   `apn --sk` runs the trees instead (`src/sk.ts` and `rust/src/sk.rs`,
   `tests/sk-test.ts` comparing the two): a function of one clause of names
-  becomes its tree, applied by the built-in `S` and `K`, with each part of
-  its body that mentions none of its names a leaf; clauses and matches go through the table above, and a
-  block of definitions is the lambdas of [bindings](#bindings) over one fixed
-  point the host ties as a cycle. A body whose bound names stand in another
-  form (a block with an action or a pattern binding, a written record, a
-  definition starting a new version of a name) runs as a closure. A function
-  given only some of its arguments is the run's, so it shows as written
-  (`add 1` is `y -> 1 + y`), and runs as its tree once given all of them. What
-  the checker decided of a part's value (an undecided `return`'s monad, a `String`'s name) is a host
-  function applied to it in the tree, as Haskell passes type classes.
+  becomes its tree, applied by the built-in `S` and `K`, with each part of its
+  body that mentions none of its names a leaf; clauses and matches go through
+  the table above, and a block of definitions is the lambdas of
+  [bindings](#bindings) over one fixed point the host ties as a cycle. A body
+  whose bound names stand in another form (a block with an action or a pattern
+  binding, a written record, a definition starting a new version of a name)
+  runs as a closure. A function given only some of its arguments is the run's,
+  so it shows as written (`add 1` is `y -> 1 + y`), and runs as its tree once
+  given all of them. What the checker decided of a part's value (an undecided
+  `return`'s monad, a `String`'s name) is a host function applied to it in the
+  tree, as Haskell passes type classes.
 
 ## What the host supplies
 
