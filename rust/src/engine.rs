@@ -503,6 +503,7 @@ impl Engine {
             || m.contains("] has no field '")
             || m.starts_with("cannot append ")
             || m == "association lookup requires a list of pairs"
+            || m.starts_with("no from instance for ")
             || m.starts_with("an entry is a [key,value] pair, as reading it gives: [\"x1\", 22], not ")
             || m.starts_with("a record's entry is replaced by a pair whose key is written here")
             || m.starts_with("cannot compare ")
@@ -9983,7 +9984,13 @@ impl Engine {
                 match &*t {
                     Value::Type(ty) if &*ty.name == "String" && ty.family.is_none() => return self.call_native("parse", vec![args[1].clone()]),
                     _ => {
-                        let shown = show::render(self, &t, false)?;
+                        // (A static run names a type as the checker does, a
+                        // record type by its fields.)
+                        let made = match self.written_type(&t) {
+                            Some((_, _, made)) if self.checking.is_some() => made,
+                            _ => t.clone(),
+                        };
+                        let shown = show::render(self, &made, false)?;
                         return Err(runtime(format!("no from instance for {}", shown)).hint(format!("define one, such as `from {} x = ...`", shown)));
                     }
                 }
