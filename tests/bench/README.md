@@ -8,15 +8,15 @@ Programs timed on both interpreters, to measure the Rust rewrite
 
 | Program | What it exercises | TypeScript | Rust |
 | --- | --- | --- | --- |
-| `startup.apn` | reading and checking the prelude | 0.68 s | 0.005 s (no checking yet) |
-| `fib.apn` | calls and arithmetic (`fib 25`) | 1.63 s | 0.35 s |
-| `fold.apn` | a lazy list and a fold (`[1..1000000]`) | 1.02 s | 0.64 s |
-| `sieve.apn` | lazy streams (1000 primes) | 1.38 s | 0.68 s |
-| `examples/features.apn` | the language tour | 1.41 s | (not yet) |
+| `startup.apn` | reading the prelude and checking a program | 0.53 s | 0.006 s |
+| `fib.apn` | calls and arithmetic (`fib 25`) | 1.64 s | 0.94 s |
+| `fold.apn` | a lazy list and a fold (`[1..1000000]`) | 1.18 s | 1.18 s |
+| `sieve.apn` | lazy streams (1000 primes) | 1.60 s | 1.62 s |
+| `examples/features.apn` | the language tour | 1.43 s | 0.11 s |
 
-TypeScript times: Deno 2.8.0, December 2026, one run each on a 4-core
-container. Rust times: the engine as it grows (December 2026, when it passed
-3,491 corpus sessions, best of three); small integers allocate nothing and
-operators take both operands at once, but every argument is still a thunk.
-It does not check programs statically yet, so its startup is not
-comparable.
+Deno 2.8.0 and the Rust engine as of December 2026 (4,888 corpus sessions
+passing), best of three on a 4-core container. Both check each program
+before running it. Rust's check is a static run of the program's pure code
+within a step budget, so a program whose work is all pure (these three) pays
+for it about twice, up to the budget; TypeScript infers types instead, and
+spends its time reading and checking the prelude.
