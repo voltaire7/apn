@@ -1,11 +1,13 @@
 # APN
 
 A lazy, pure functional scripting language implemented in dependency-free
-Deno/TypeScript. Effects are IO actions that statements and `x <- action` run;
+Rust. Effects are IO actions that statements and `x <- action` run;
 operators are ordinary functions defined in the prelude.
 
-Requires Deno 2.8.0 or newer (`deno upgrade` updates an older install); the
-`apn` launcher checks this before starting.
+Requires Rust's `cargo` ([rustup](https://rustup.rs)); the `apn` launcher
+builds the interpreter (`rust/`) the first time and again after it changes.
+Browser builds (`--html`, `--site`) also need its WebAssembly target:
+`rustup target add wasm32-unknown-unknown`.
 
 Run these commands from the repository root:
 
@@ -13,16 +15,16 @@ Run these commands from the repository root:
 ./apn --help                       # command-line options
 ./apn                              # interactive REPL
 ./apn examples/features.apn         # a tour of the language
-deno check main.ts
-deno test --allow-read tests/*-test.ts
+cargo test --release --manifest-path rust/Cargo.toml
+./apn --corpus                     # the language's behavior, session by session
 ```
 
 | Directory | Contents |
 | --- | --- |
-| `src/` | Lexer, parser, interpreter, runtime values, and REPL |
+| `rust/` | Lexer, parser, interpreter, checker, REPL, linter, language server and browser runtime |
 | `lib/` | Modular standard library |
 | `examples/` | A tour of the language and runnable examples |
-| `tests/` | Evaluation regression tests |
+| `tests/` | The corpus (`tests/corpus/`, the language's behavior as data) and integration tests |
 | `docs/` | [Evaluation semantics](docs/semantics.md), [templates and types](docs/templates-and-types.md), [zero initialization](docs/zero-initialization.md), [operator precedence](docs/semantics.md#operator-precedence-and-associativity), [IO actions](docs/semantics.md#io-actions), [symmetry](docs/symmetry.md), [equivalence](docs/equivalence.md), [the core](docs/core.md) |
 
 Import standard modules by name from any directory (and your own files or
@@ -47,7 +49,7 @@ APN can also evaluate its own core. See the
 
 ```sh
 apn examples/metacircular.apn
-deno run --allow-read examples/metacircular-self.ts  # evaluator evaluating itself
+apn examples/metacircular-self.apn  # the evaluator evaluating itself
 ```
 
 Try the [Advent of Code examples](docs/advent-of-code.md) with a file or stdin:
@@ -57,7 +59,7 @@ apn examples/advent-of-code/run-sonar.apn examples/advent-of-code/samples/sonar.
 cat examples/advent-of-code/samples/fish.input | apn examples/advent-of-code/run-fish.apn
 ```
 
-To make `apn` available on PATH (with Deno installed):
+To make `apn` available on PATH (with Rust installed):
 
 ```sh
 ln -s "$PWD/apn" /opt/homebrew/bin/apn
@@ -66,8 +68,8 @@ apn ~/Desktop/test.apn
 
 Keep personal scratch programs outside the repository.
 
-`main.ts` is the entry point and `apn` is the shell launcher. Contributor
-instructions are in [AGENTS.md](AGENTS.md).
+`apn` is the shell launcher. Contributor instructions are in
+[AGENTS.md](AGENTS.md).
 
 Build [browser apps](docs/browser-html.md) with APN HTML functions and an
 `init` / `update` / `view` loop:
@@ -116,7 +118,7 @@ See [editor tooling](docs/editor-tooling.md) for session-only LazyVim setup and 
 Run `./examples/c-interop/run-demo` for a compiled C example, or
 `./examples/c-interop/run-donut` for a terminal donut driven by APN (Ctrl+C stops).
 The scripts build temporary libraries using `cc`; nothing is installed.
-See [C interop](docs/c-interop.md) for signatures, pointers, permissions, and lifetimes.
+See [C interop](docs/c-interop.md) for signatures, pointers, safety, and lifetimes.
 
 Static checking and inference run by default, including in the REPL:
 

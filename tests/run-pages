@@ -1,13 +1,15 @@
 #!/bin/sh
-# The Rust interpreter's browser pages (apn --html, run as WebAssembly) show
-# what the TypeScript interpreter's do: each Elm and browser example's page is
-# built by both, run in headless Chrome, and its text compared. A program that
-# draws on randomness is left out, its pages differing by design. Needs deno,
-# cargo with the wasm32-unknown-unknown target, and Chrome or Chromium (or
-# CHROME naming one).
+# The browser pages (apn --html, the interpreter compiled to WebAssembly) show
+# what they should: each Elm and browser example's page is built, run in
+# headless Chrome, and its text compared with tests/pages.expected (recorded
+# when these pages matched the TypeScript interpreter's; --update records them
+# again). A program that draws on randomness, the clock or the network is
+# left out. Needs cargo with the wasm32-unknown-unknown target, perl, and
+# Chrome or Chromium (or CHROME naming one).
 set -eu
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$DIR/.."
+EXPECTED="$DIR/pages.expected"
 CHROME="${CHROME:-}"
 if [ -z "$CHROME" ]; then
     for candidate in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
@@ -18,7 +20,6 @@ fi
 if [ -z "$CHROME" ]; then echo "no Chrome found: set CHROME" >&2; exit 1; fi
 BUILD="$(mktemp -d "${TMPDIR:-/tmp}/apn-pages-test.XXXXXX")"
 trap 'rm -rf "$BUILD"' EXIT
-cargo build --release --quiet --manifest-path "$ROOT/rust/Cargo.toml"
 
 # A page's text once its scripts ran, scripts and styles left out.
 text() {
@@ -29,23 +30,30 @@ text() {
 }
 
 failed=0
-for source in "$ROOT"/examples/elm/*.apn "$ROOT"/examples/browser/*.apn; do
-    if grep -q random "$source"; then continue; fi
-    "$ROOT/rust/target/release/apn" --html "$source" "$BUILD/rust.html" >/dev/null
-    deno run --allow-all "$ROOT/main.ts" --html "$source" "$BUILD/typescript.html" >/dev/null
-    # (A page read before its scripts finished is read again, twice at most.)
-    for attempt in 1 2 3; do
-        rust="$(text "$BUILD/rust.html")"
-        typescript="$(text "$BUILD/typescript.html")"
-        if [ "$rust" = "$typescript" ]; then break; fi
+recorded="$BUILD/recorded"
+: > "$recorded"
+cd "$ROOT"
+for source in examples/elm/*.apn examples/browser/*.apn; do
+    if grep -qE 'random|std\.\[[^]]*\b(time|http)\b|\b(time|http)\b[^=]*\] = std|std[./](time|http)' "$source"; then continue; fi
+    ./apn --html "$source" "$BUILD/page.html" >/dev/null
+    expected="$(grep -F "$source: " "$EXPECTED" 2>/dev/null | head -n 1 | cut -d' ' -f2-)" || true
+    # (A page read before its scripts finished is read again, four times at
+    # most; recording keeps the fullest reading, a page only adding as it loads.)
+    shown=""
+    for attempt in 1 2 3 4 5; do
+        reading="$(text "$BUILD/page.html")"
+        if [ ${#reading} -gt ${#shown} ]; then shown="$reading"; fi
+        if [ "${1-}" != "--update" ] && [ "$reading" = "$expected" ]; then shown="$reading"; break; fi
     done
-    if [ "$rust" = "$typescript" ]; then
+    printf '%s: %s\n' "$source" "$shown" >> "$recorded"
+    if [ "${1-}" = "--update" ] || [ "$shown" = "$expected" ]; then
         echo "ok $source"
     else
         echo "differs: $source"
-        echo "  Rust:       $(printf '%s' "$rust" | cut -c1-300)"
-        echo "  TypeScript: $(printf '%s' "$typescript" | cut -c1-300)"
+        echo "  shown:    $(printf '%s' "$shown" | cut -c1-300)"
+        echo "  expected: $(printf '%s' "$expected" | cut -c1-300)"
         failed=1
     fi
 done
+if [ "${1-}" = "--update" ]; then cp "$recorded" "$EXPECTED"; fi
 exit "$failed"

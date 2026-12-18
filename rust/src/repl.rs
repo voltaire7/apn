@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::value::Value;
 use std::io::{BufRead, IsTerminal, Write};
 
-pub const HELP: &str = include_str!("../../src/repl-help.txt");
+pub const HELP: &str = include_str!("repl-help.txt");
 
 // Whether a parse error means the input is still incomplete.
 fn incomplete(message: &str) -> bool {

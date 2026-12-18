@@ -3,7 +3,7 @@
 APN uses call-by-need for deferred values, function arguments, list elements,
 cons tails, and variant fields. Forcing reveals the outer value and memoizes it;
 it does not recursively evaluate a whole collection. Explicit actions remain
-repeatable, as described below. `tests/semantics-test.ts` asserts these rules.
+repeatable, as described below. The corpus (`semantics.jsonl`) asserts these rules.
 
 ## Syntax basics
 
@@ -14,7 +14,7 @@ spacing is not. The parser reads any spacing it can, and the house style (one
 tidy spelling of each line, since much APN code is written by coding agents)
 is a linter's: `apn --lint` reports each place that writes otherwise, as a
 warning saying which, and so does the language server. The repository's own
-APN keeps it (`tests/house-style-test.ts`).
+APN keeps it (`rust/src/style.rs`'s test).
 
 Indentation is strict: every nested level is exactly four spaces deeper than
 its parent (`+2`, `+8`, and other steps are syntax errors). Blank and
@@ -596,7 +596,7 @@ runs, so it is marked `Dynamic` there.
 These forms are their expansions, as if written in their place: each runs and
 checks as its expansion does, with what its names mean there (a program's own
 `+`, `not` or `get` is the one they use). Printing and `debug` show what was
-written. `tests/sugar-test.ts` holds each form beside its expansion.
+written. The corpus (`sugar.jsonl`) holds each form beside its expansion.
 
 | Written | Is |
 | --- | --- |
@@ -1556,8 +1556,8 @@ its host boundary; larger values raise an error instead of being rounded.
 ## Verification
 
 ```sh
-deno check main.ts
-deno test --allow-read tests/*-test.ts
+cargo test --release --manifest-path rust/Cargo.toml
+./apn --corpus
 ```
 
 The assertions cover finite prefixes, shared effects, patterns, errors, and
@@ -2018,8 +2018,7 @@ Guards use truthiness.
 
 If the input file cannot be opened, APN exits with status 1 and prints a concise
 message to stderr, for example `error: cannot read "missing.apn": file not found`.
-Directories and permission failures receive similarly short messages, without
-Deno stack traces. The CLI uses the supplied path literally.
+Directories and permission failures receive similarly short messages. The CLI uses the supplied path literally.
 
 ## Tail calls and recursive loading
 

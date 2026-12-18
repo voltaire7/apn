@@ -122,7 +122,7 @@ numbers <- load "lib/std/number"  runs lib/std/number.apn (omit the extension)
 
 Types are written after ':'; '::' is cons:
   x = 5 : Int    x : Int = 5    f (x : Int) = x + 1    (f : Int -> Int) <- expr
-Run: deno run --allow-read main.ts examples/features.apn
+Run: ./apn examples/features.apn
 
 REPL:
   Up/Down    move between lines; first/last line browses history

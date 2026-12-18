@@ -1,10 +1,9 @@
 # Benchmarks
 
-Programs timed on both interpreters, to measure the Rust rewrite
-(`docs/lambda-plan.md`, step 6). Each runs as a file, startup included:
+Programs timed, startup included. The TypeScript column records the
+interpreter the Rust one replaced (`docs/lambda-plan.md`, step 6):
 
-    deno run --allow-read main.ts tests/bench/fib.apn
-    rust/target/release/apn tests/bench/fib.apn
+    ./apn tests/bench/fib.apn
 
 | Program | What it exercises | TypeScript | Rust |
 | --- | --- | --- | --- |

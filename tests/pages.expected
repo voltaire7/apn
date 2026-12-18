@@ -1,0 +1,24 @@
+examples/elm/animation.apn: 
+examples/elm/buttons.apn: - 0 +
+examples/elm/crate.apn: 
+examples/elm/cube.apn: 
+examples/elm/drag-and-drop.apn: Upload Images [hover = False, files = []]
+examples/elm/first-person.apn: Walk around with a first person perspective. Arrows keys to move, space bar to jump.
+examples/elm/forms.apn: OK
+examples/elm/groceries.apn: My Grocery List Black Beans Limes Greek Yogurt Cilantro Honey Sweet Potatoes Cumin Chili Powder Quinoa
+examples/elm/hello.apn: Hello!
+examples/elm/image-previews.apn: Upload Images
+examples/elm/index.apn: Examples Elm's examples , recreated in APN. Each opens in an editor, where you can change it and run it again. HTML Hello Groceries Shapes User Input Buttons Text Fields Forms Random Numbers Cards Positions HTTP Book Quotes Time Time Clock Files Upload Drag-and-Drop Image Previews WebGL Triangle Cube Crate Thwomp First Person Playground Picture Animation Mouse Keyboard Turtle Mario
+examples/elm/keyboard.apn: 
+examples/elm/mario.apn: 
+examples/elm/mouse.apn: 
+examples/elm/picture.apn: 
+examples/elm/shapes.apn: Welcome to Shapes Club
+examples/elm/text-fields.apn: 
+examples/elm/thwomp.apn: 
+examples/elm/triangle.apn: 
+examples/elm/turtle.apn: 
+examples/elm/upload.apn: []
+examples/browser/counter.apn: - 0 +
+examples/browser/greeting.apn: Hello from APN Your name Hello, ! Clear
+examples/browser/p5-sketch.apn: An animated peach circle. Click to change its size.

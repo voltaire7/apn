@@ -1,8 +1,9 @@
 # Runtime compilation (design note)
 
-**A prototype.** This records a planned feature and the questions it leaves
-open; a prototype of it runs on the current interpreter (see
-[the prototype](#the-prototype)). The rest describes the design, not settled
+**Planned.** This records a planned feature and the questions it leaves
+open; a prototype of it ran on the TypeScript interpreter (see
+[the prototype](#the-prototype)), and went with it: the Rust interpreter has
+no `compile` yet. The rest describes the design, not settled
 behavior; [semantics](semantics.md) does that.
 
 ## The idea
@@ -72,7 +73,8 @@ Lisp's `save-lisp-and-die` or Julia's PackageCompiler make one. Open questions:
 
 ## The prototype
 
-`compile entry opts` is a native action. `opts` is a record of `name` (the
+On the TypeScript interpreter (until December 2026), `compile entry opts` was
+a native action, as described here in the present tense. `opts` is a record of `name` (the
 executable, `main` by default) and `target`: `"native"` (the default, an
 executable for this machine), `"js"` (`name.js`, a script `deno run` runs), or a
 platform triple (`x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, ...). It
@@ -114,8 +116,8 @@ How the snapshot answers the questions above, for now:
 
 ## Plan
 
-1. Done as a prototype: the program a captured snapshot, with Deno's runtime
-   as the executable's. Still to decide: refusing what cannot travel when
+1. Done as a prototype on the TypeScript interpreter, now removed: the
+   program a captured snapshot, with Deno's runtime as the executable's. Still to decide: refusing what cannot travel when
    `compile` runs, checking what it captures, permissions as options, and
    `apn --html` as a `compile` target.
 2. Native executables with the Rust interpreter: its runtime with a serialized

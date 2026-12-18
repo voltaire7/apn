@@ -1,6 +1,7 @@
 # Browser HTML
 
-Build a standalone browser app (Deno with `deno bundle` support required):
+Build a standalone browser app (cargo and its `wasm32-unknown-unknown` target
+required: the page runs the interpreter compiled to WebAssembly):
 
 ```sh
 apn --html examples/browser/counter.apn counter.html
@@ -259,7 +260,7 @@ library, not other files, and read the data files the examples name.
 
 The `http` module's `fetch` also works in a browser as a synchronous request
 (subject to CORS). Routing, keyed children, ports, and loading files the build
-did not bundle are not implemented. Deno file, stdin, and process operations
+did not bundle are not implemented. File, stdin, and process operations
 are unavailable in the browser. Computation runs on the browser's main thread.
 Embedded scripts, inline JavaScript event attributes, and executable URL
 attributes (also SVG's `xlink:href`) are rejected.

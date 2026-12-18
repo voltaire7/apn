@@ -161,4 +161,4 @@ text <- withFile "input.txt" (file -> file.read)
 `file.read` is the action reading the remaining contents; an additional
 read at EOF returns an empty string. The file closes even on failure. Stashed
 read handles explicitly reject use after closure. Returned lazy reads are
-completed before closing. File access uses the existing Deno read permissions.
+completed before closing.

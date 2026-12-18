@@ -8,4 +8,4 @@ case "$(uname -s)" in
     Linux) LIB="$BUILD/demo.so"; cc -O2 -Wall -Wextra -Werror -shared -fPIC "$DIR/demo.c" -o "$LIB" ;;
     *) echo "demo build supports macOS and Linux" >&2; exit 1 ;;
 esac
-"$DIR/../../apn" --allow-ffi "$DIR/demo.apn" "$LIB"
+"$DIR/../../apn" "$DIR/demo.apn" "$LIB"

@@ -17,7 +17,7 @@ This loads your normal Neovim configuration, including LazyVim, then adds APN
 support for that session. Your theme, plugins, and keybindings stay available.
 It does not edit your configuration or install an APN plugin. Close Neovim to
 stop the experiment. Normal Neovim/plugin persistence still applies.
-Requires `deno` and Neovim 0.11 or newer on PATH.
+Requires cargo and Neovim 0.11 or newer on PATH.
 
 For an optional isolated session without your plugins, use:
 
@@ -95,11 +95,9 @@ warnings for statically recognizable matches; see [type and resource rules](type
 ## Server capabilities
 
 `apn --lsp` runs the stdio language server. The Neovim integration invokes
-`deno run --allow-read=/path/to/apn/lib /path/to/apn/main.ts --lsp`
-directly. This grants read access only to the standard library: the prelude
-needed during startup, and the modules completion offers. It does not grant
-arbitrary file access or network permissions; without access to `lib/`,
-completion offers only the standard natives. Standard output is reserved for LSP messages.
+`/path/to/apn/apn --lsp` directly. The server reads documents and the
+standard library (for the modules completion offers) and never runs a
+program. Standard output is reserved for LSP messages.
 
 - Diagnostics on opening or changing a document; closing clears them.
 - Completion for built-ins, type constructors, keywords, identifiers in the
@@ -118,7 +116,7 @@ completion offers only the standard natives. Standard output is reserved for LSP
   It is a declaration reference, not inferred type information; local shadowing
   and imported definitions are not resolved.
 - Syntax colors match the terminal and the web editor (one tokenizer and
-  palette, `src/highlight.ts`): yellow numbers, green strings/chars, blue
+  palette, `rust/src/highlight.rs`): yellow numbers, green strings/chars, blue
   names where they are applied (not where a statement or item defines one:
   `wallis n = ...` is white, as `wallis : Int -> Float` is, and so is the
   first `double` in `[double x = x * 2, double 3]`, as `f` and `g` in `[f x,

@@ -16,9 +16,9 @@ subset** of APN; it is not a replacement for the entire host implementation.
 
 ```sh
 apn examples/metacircular.apn
-apn examples/metacircular-self.apn                     # from the repository root
-deno run --allow-read examples/metacircular-self.ts    # from any directory
-deno test --allow-read tests/metacircular-test.ts
+apn examples/metacircular-self.apn          # from the repository root
+apn examples/metacircular-self.apn lib/std/meta/evaluator.apn   # the evaluator's path given
+apn --corpus metacircular.jsonl
 ```
 
 The self-evaluation demo prints `42` three times. It reads the actual

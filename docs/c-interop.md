@@ -1,6 +1,7 @@
 # C interop
 
-APN calls shared C libraries through Deno FFI. No new call syntax is required:
+APN calls shared C libraries, opened with the C library's `dlopen`. No new call
+syntax is required:
 
 ```apn
 ffi <- import "std/ffi"
@@ -28,7 +29,7 @@ source directory (the working directory in the REPL).
 
 ## Try it
 
-From the repository root, with Deno and a C compiler on PATH:
+From the repository root, with cargo and a C compiler on PATH:
 
 ```sh
 ./examples/c-interop/run-demo
@@ -44,30 +45,17 @@ action after another until C answers False (after Ctrl+C) or the frames end.
 It fits within the current terminal on startup and restores its alternate
 screen/cursor on completion, interruption, or unloading.
 
-## Permissions
+## Safety
 
-For an APN program that uses pointer memory or C string results:
-
-```sh
-apn --allow-ffi program.apn
-```
-
-For scalar calls alone, permission can be restricted to the library:
-
-```sh
-apn --allow-ffi=/absolute/path/libmath.dylib program.apn
-```
-
-Normal `apn` does not grant FFI permission automatically. `run-demo` explicitly
-enables unrestricted FFI for pointer operations; `run-donut` restricts permission
-to its temporary library. Deno requires unrestricted FFI for its unsafe pointer
-APIs even when the shared library itself is allowed by path. The Neovim LSP
-and linter never load libraries or execute C code.
+A program may open any library it names; there is no permission flag. The
+static check, the linter and the language server never load libraries or
+execute C code.
 
 C runs with the process's privileges. Incorrect signatures, invalid external
 pointers, retaining borrowed buffers, or C memory bugs can crash the process;
 APN cannot validate a native ABI or guarantee external memory safety. Use libraries
-and signatures you trust. See [Deno FFI](https://docs.deno.com/runtime/fundamentals/ffi/).
+and signatures you trust. A call passes up to six integer and eight float
+arguments in their registers (the x86-64 System V and AArch64 conventions).
 
 ## C signatures
 
@@ -165,5 +153,5 @@ CLI-only, not available in generated browser programs.
 ```
 
 This compiles the included C fixture and runs real ABI, string, pointer, bounds,
-and lifetime tests. The regular `deno test --allow-read tests/*-test.ts` run skips
-native fixture tests unless a compiled library path is supplied to that test.
+and lifetime tests (`tests/c-interop-test.py`). The corpus runs only the cases
+that need no library.

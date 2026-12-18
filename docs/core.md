@@ -102,7 +102,7 @@ they were written in, so quoting needs no form of its own. Evaluation is lazy;
 | A checker rule written by hand for each native (`S`, ...) | the type of its definition (done: the views are the prelude's, typed as it is) |
 | Natives with an APN definition in [intrinsics](intrinsics.md) (list functions, maps, `$`, `\`, `&&`, `\|\|`) | prelude definitions, with the interpreter's version kept as a faster way to compute the same thing (done; step 2 says why the rest stay) |
 
-`tests/intrinsics-test.ts` already runs the definitions against the natives,
+The corpus (`intrinsics.jsonl`) already runs the definitions against the natives,
 so moving a native to the prelude is checked by a test that exists.
 
 ## Records
@@ -135,7 +135,7 @@ are in the [plan](lambda-plan.md).
    the other clauses; and a clause `fail message` gives its function no result
    type of its own, so `first [] = fail "empty"` leaves `first (x :: _) = x`
    a function of a list of any length (all done, for any function). Moved
-   (`MODELED` in `src/natives.ts`): `head`, `tail`, `null`, `take`, `drop`,
+   (`MODELED` in `rust/src/engine.rs`): `head`, `tail`, `null`, `take`, `drop`,
    `filter`, `iterate`, `foldl` (strict through `intrinsics.seq`, which
    `std/function`'s `seq` is), `foldr`, `length` (its recursive clauses
    declaring their `Int` result), `zipWith`, `enumerate`, the map functions (`keys`,

@@ -8,4 +8,4 @@ case "$(uname -s)" in
     Linux) LIB="$BUILD/fixture.so"; cc -O2 -Wall -Wextra -Werror -shared -fPIC "$DIR/../examples/c-interop/demo.c" -o "$LIB" ;;
     *) echo "native fixture supports macOS and Linux" >&2; exit 1 ;;
 esac
-deno test --allow-read --allow-ffi "$DIR/c-interop-test.ts" -- "$LIB"
+python3 "$DIR/c-interop-test.py" "$LIB"

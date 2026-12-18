@@ -8,4 +8,7 @@ case "$(uname -s)" in
     Linux) LIB="$BUILD/donut.so"; cc -O3 -Wall -Wextra -Werror -shared -fPIC "$DIR/donut.c" -lm -o "$LIB" ;;
     *) echo "donut build supports macOS and Linux" >&2; exit 1 ;;
 esac
-"$DIR/../../apn" "--allow-ffi=$LIB" "$DIR/donut.apn" "$LIB" "$@"
+# (Ctrl+C reaches the whole process group: the donut answers it, and this
+# shell waits for it rather than stopping first.)
+trap ':' INT
+"$DIR/../../apn" "$DIR/donut.apn" "$LIB" "$@"

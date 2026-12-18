@@ -28,8 +28,7 @@ program uses it). `[..] = std.name` opens one module's names and
 binds modules without opening them, `name <- import "std/name"` binds one
 without importing `std`, and `[..] <- import "std/name"` opens one. Imports, their lookup and what a module's record holds
 are described in
-[module imports](semantics.md#module-imports); imports require Deno read
-permission (the `apn` launcher provides it).
+[module imports](semantics.md#module-imports).
 
 A program's own modules are found the same way, next to the importing file and
 then in its parent folders up to the program's folder, so a local `text.apn`
@@ -423,8 +422,7 @@ All three are actions: `body <- fetchText url []`.
 A request that gets no response (no network, a refused connection, a timeout)
 fails with the reason. Requests are synchronous, like the rest of APN; Ctrl+C
 in the REPL interrupts a slow one (abandoning it), and `timeout` bounds one in
-a script. Network access
-needs Deno's `--allow-net` (the `apn` launcher grants it). Static checking
+a script. Static checking
 never sends a request; `data:` URLs need no network. In a browser build,
 `fetch` uses a synchronous request, subject to the page's CORS rules, and
 `get [url = ..., expect = ...]` is a [command](browser-html.md#elements-commands-and-subscriptions)

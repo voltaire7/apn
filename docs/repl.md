@@ -1,7 +1,7 @@
 # REPL
 
 Two modes, picked automatically: a **TTY** stdin gets the raw-mode line editor
-(`ReplEditor`); a **piped** stdin (`... | deno run main.ts`) gets the plain
+(`rust/src/editor.rs`); a **piped** stdin (`... | apn`) gets the plain
 line loop — no colors, no editor, same chunk semantics. Each input is a
 statement: an action runs (as in a file) and its result is echoed, except an
 empty result (`print 3` shows only `3`); bindings echo nothing. `debug x` prints
@@ -51,7 +51,7 @@ shares its terminal setup and the input typed ahead. Interactive features:
   then runs it.
 - **Colors** (Catppuccin Frappé palette, truecolor): input is highlighted as
   typed, by the tokenizer the language server and the web editor share
-  (`src/highlight.ts`) (comments overlay0, strings/chars green, numbers yellow,
+  (`rust/src/highlight.rs`) (comments overlay0, strings/chars green, numbers yellow,
   keywords (`import`, `load`, `do`, `return`, `else`, `loop`, `for`, `while`) and bools mauve,
   a name applied to arguments blue (`map` and `add` in `map (add 1) xs`, not
   `add1` in `map add1 xs`, a value there, nor `f` in `f x = ...` or `[f x =
@@ -65,7 +65,7 @@ shares its terminal setup and the input typed ahead. Interactive features:
   ' " : @ #` and whitespace separate them), Option+Backspace / Option+D kill a
   word back / on, Ctrl+Y yank what was killed (consecutive kills join), arrows
   + Home/End/Delete (Left and Right stay on their line, as in Vim). Words
-  and their stops are fish's (`src/word-motion.ts`,
+  and their stops are fish's (`rust/src/word_motion.rs`,
   tested with fish's own cases): `_` and other punctuation separate words.
   Caps Lock and Num Lock change no binding.
 - While the terminal is raw, `print`/`debug` output is routed through the

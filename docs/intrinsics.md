@@ -11,7 +11,7 @@ as a program would write them. A built-in type's name is a name like any other:
 a program that defines `Int` shadows the built-in one, as it can shadow `map`,
 and from then on `Int` in its patterns, ascriptions and `typeOf` is its own.
 Where the prelude writes a native's definition (`f $ x = f x`; `MODELED` in
-`src/natives.ts`), that definition is the native's code as well: `==` and
+`rust/src/engine.rs`), that definition is the native's code as well: `==` and
 `Lambda` read it (`($) == (f, x -> f x)` is `True`).
 
 Each definition uses only the language's own forms: a constructor is a
@@ -19,7 +19,7 @@ definition whose body is `_`, a union of types is `(A | B)`, a family of types
 is a definition with parameters, and an operator is a prelude function. Where
 the language cannot yet say something, this page says so: those gaps are what
 the language still lacks, not exceptions the built-ins enjoy. The types come
-first, then [the functions](#functions) (`src/natives.ts` lists every native).
+first, then [the functions](#functions) (`NATIVES` in `rust/src/engine.rs` lists every native).
 The few primitives these are written in are [the core](core.md).
 
 ## Bool
@@ -237,11 +237,11 @@ checked: as they are used, at runtime, rather than before the program runs.
 
 # Functions
 
-A native is a function bound to JavaScript. Those with an APN definition are
+A native is a function the interpreter implements. Those with an APN definition are
 given one here, or are the prelude's (`head`, `tail`, `null`, `take`, `drop`,
 `filter`, `iterate`, `foldl`, `foldr`, `zipWith`, `length`, `enumerate` and the map functions, which the checker types and evaluates from it, and
-`typeOf` describes; `MODELED` in `src/natives.ts` lists them);
-`tests/intrinsics-test.ts` runs the definitions against the natives on the same
+`typeOf` describes; `MODELED` in `rust/src/engine.rs` lists them);
+the corpus (`intrinsics.jsonl`) runs the definitions against the natives on the same
 inputs, and they differ at most in an error's wording. Each clause takes only what
 it is written with, so a definition's patterns say what the native accepts.
 

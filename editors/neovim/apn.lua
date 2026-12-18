@@ -30,9 +30,8 @@ local function attach(buf)
     vim.bo[buf].commentstring = "# %s"
     local client = vim.lsp.start({
         name = "apn",
-        -- Read access to lib/ only: the embedded prelude, and the standard
-        -- library that completion offers (accepting a name adds its import).
-        cmd = { "deno", "run", "--allow-read=" .. root .. "/lib", root .. "/main.ts", "--lsp" },
+        -- The language server the launcher runs (it never runs the program).
+        cmd = { root .. "/apn", "--lsp" },
         root_dir = vim.fs.root(vim.api.nvim_buf_get_name(buf), { ".git" }) or vim.fn.getcwd(),
         on_attach = function(_, b)
             vim.bo[b].omnifunc = "v:lua.vim.lsp.omnifunc"

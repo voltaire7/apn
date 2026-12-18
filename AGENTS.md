@@ -4,25 +4,28 @@
 
 1. **The workflow is mandatory.** For ANY change (add, change, or remove a
    feature), you MUST:
-   1. Edit the relevant `src/` module (or `main.ts` for entry-point changes).
-   2. Type-check and test:
-          deno check main.ts
-          deno test --allow-read --parallel tests/*-test.ts
+   1. Edit the relevant `rust/src/` module (or `lib/` for the prelude and
+      the standard library).
+   2. Test, from the repo root:
+          cargo test --release --manifest-path rust/Cargo.toml
+          ./apn --corpus --update
+      No session listed in `rust/corpus-passing.txt` may stop passing; commit
+      the list it writes.
    3. Confirm output matches expectations before declaring done.
-   Do not end a task without completing all steps. A change under `rust/`
-   runs that crate's workflow instead (Run / verify). Some areas need extra
-   checks; see the index below. A change to docs only runs just the tests
-   that read docs (`grep -l docs/ tests/*-test.ts`), not the whole workflow.
+   Do not end a task without completing all steps. Some areas need extra
+   checks; see the index below. A change to docs only runs `cargo test`
+   (one test reads `docs/lambda.md`), not the corpus.
 2. **Keep it green.** If a change breaks any existing feature, fix it before
    finishing. Do not leave the project in a broken state.
 3. **Keep the docs true.** When behavior changes, update the matching file in
    `docs/` (and the REPL `:help` block for new syntax). `docs/semantics.md` is
    authoritative for language behavior; `docs/implementation-notes.md` holds
    only implementation constraints and must not restate it. Do not grow this file into a feature log.
-4. **Layout:** `main.ts`, `apn`, `readme.md`, and `AGENTS.md` stay in the root.
-   `src/` interpreter, `lib/` standard library, `examples/` runnable examples,
-   `tests/` regression tests, `docs/` documentation, `rust/` the Rust
-   interpreter being built to replace `src/`. No dependencies.
+4. **Layout:** `apn`, `readme.md`, and `AGENTS.md` stay in the root.
+   `rust/` the interpreter, `lib/` standard library, `examples/` runnable
+   examples, `tests/` the corpus and integration tests, `docs/`
+   documentation. No dependencies (the crate uses only Rust's standard
+   library).
    Personal scratch programs (e.g. `~/Desktop/test.apn`) live outside the
    repository; preserve the user's edits to them.
 5. **Commit and push after every task**, once the workflow is green, directly
@@ -39,52 +42,64 @@
 
 APN — **A**pplicative **P**olish **N**otation — is a lazy, Haskell-like
 scripting language with default static type checking (gradual, with explicit
-`Dynamic` boundaries), implemented as a dependency-free Deno/TypeScript
-interpreter with a REPL. A dependency-free Rust interpreter (`rust/`) is being
-built to replace it (`docs/lambda-plan.md`, step 6); the TypeScript one stays
-the reference until the Rust one passes the corpus (`tests/corpus/`).
+`Dynamic` boundaries), implemented as a dependency-free Rust interpreter
+(`rust/`) with a REPL. It replaced a Deno/TypeScript interpreter in December
+2026 (`docs/lambda-plan.md`, step 6); the corpus (`tests/corpus/`), extracted
+from that interpreter's tests, is the language's behavior as data.
 
-Key files:
-- `main.ts` — thin entry point (CLI dispatch); keep logic out of it
-- `apn` — sh launcher; checks the Deno version, sets permissions, no logic
-- `src/lexer.ts`, `src/parser.ts`, `src/ast.ts` — syntax
-- `src/interp.ts` — `Interpreter` (eval/apply/demand)
-- `src/natives.ts` — every native and each fact about it (arity, effects, module)
-- `src/types.ts` — runtime `Value` union, `Env`, `valueToString`
-- `src/numbers.ts`, `src/type-system.ts` — numeric tower and numeric types
-- `src/type-checker.ts`, `src/checking-session.ts` — static checking (evaluates pure code, never performs effects)
-- `src/errors.ts` — `APNError`, `didYouMean`
-- `src/repl.ts` — REPL editor and drivers
+Key files (`rust/src/`):
+- `main.rs`, `cli.rs` — the command line; `apn` — sh launcher that builds the
+  crate when it changed and runs it, no logic
+- `lexer.rs`, `parser.rs`, `ast.rs`, `printer.rs` — syntax
+- `engine.rs` — the evaluator (eval/apply/force), every native, and the
+  static check (a run of the pure code that performs no effect)
+- `value.rs` — runtime `Value` enum, `Env`; `show.rs` — rendering
+- `numbers.rs`, `bigint.rs` — numeric tower and exact integers
+- `describe.rs` — `typeOf`'s descriptions of functions
+- `error.rs` — `Error` (kind, position, hint), `did_you_mean`
+- `repl.rs`, `editor.rs`, `highlight.rs` — REPL and its line editor;
+  `repl-help.txt` its `:help`
+- `lint.rs`, `style.rs`, `diagnostics.rs`, `lsp.rs` — linter and language server
+- `web.rs`, `p5.rs`, `page.rs`, `rust/web/` — browser pages (WebAssembly)
+- `ffi.rs`, `http.rs`, `files.rs`, `host.rs` — C interop and the host
+- `sk.rs` — `--sk`, functions as trees of S and K; `corpus.rs` — the corpus runner
 - `lib/std/*.apn` — standard library (`[..] <- import "std/option"`, `std <- import "std"`, ...)
 - `examples/features.apn` — a short tour of the language in the manner of
-  Odin's overview, not a list of every feature; `tests/semantics-test.ts`
-  asserts observable evaluation rules
+  Odin's overview, not a list of every feature; `tests/corpus/semantics.jsonl`
+  holds observable evaluation rules
 
 ## Run / verify
 
-Deno 2.8.0 or newer (the first release that loads the interpreter's
-`with { type: "text" }` imports; `apn` enforces it). From the repo root:
-- Language tour: `deno run --allow-read main.ts examples/features.apn`
-- Tests: `deno test --allow-read --parallel tests/*-test.ts` (Deno.test, no
-  package.json; files run in parallel, about 5 minutes)
-- Type-check: `deno check main.ts` (plus `src/browser-runtime.ts` and `src/editor.ts` for browser changes)
-- REPL / run a file: `./apn` or `./apn FILE.apn` (adds write/env flags so
-  history persists in `~/.apn_history`)
-- Rust (`rust/`, from the repo root): `cargo test --release --manifest-path
-  rust/Cargo.toml`, then `cargo run --release --manifest-path rust/Cargo.toml
-  -- --corpus --update`: no session listed in `rust/corpus-passing.txt` may
-  stop passing; commit the list it writes. `tests/bench/` times both. Its
-  `--html`/`--site` build the interpreter for WebAssembly
+Rust's `cargo` (any recent stable release); `apn` builds `rust/` in release
+mode when the binary is missing or older than its sources. From the repo root:
+- Language tour: `./apn examples/features.apn`
+- REPL / run a file: `./apn` or `./apn FILE.apn` (history persists in
+  `~/.apn_history`)
+- Tests: `cargo test --release --manifest-path rust/Cargo.toml` (the parser
+  on every library and example, the house style of every APN source, the
+  tables in `docs/lambda.md`), then `./apn --corpus --update` (about two
+  minutes; `--verbose` lists every session not passing, `NAME.jsonl` runs one
+  file). A session marked `"typescriptOnly"` records the TypeScript
+  interpreter's behavior and is not run (`tests/corpus/README.md`).
+- After a static-checking change, also check every APN source: `./apn
+  --check FILE` on each `git ls-files '*.apn'` outside `lib/`, comparing the
+  exit codes with the ones before the change.
+- Browser builds (`--html`, `--site`) compile the interpreter to WebAssembly
   (`rustup target add wasm32-unknown-unknown` once); after a browser change,
-  run `tests/run-rust-pages` (Elm and browser examples against the TypeScript
-  pages) and run the p5.js examples' pages in a browser.
+  run `tests/run-pages` (each Elm and browser example's page against the
+  text recorded in `tests/pages.expected`) and run the p5.js examples' pages
+  in a browser. The crate also builds for macOS on AArch64: `cargo check
+  --release --target aarch64-apple-darwin --manifest-path rust/Cargo.toml`.
+- Terminal and host integration: `python3 tests/repl-interrupt-pty.py`,
+  `python3 tests/donut-terminal-test.py`, `./tests/run-c-interop-tests`
+  (needs `cc`). `tests/bench/` times programs.
 
 ## Conventions
 
-- TypeScript, 4-space indent, no formatter. `Value` is a discriminated union:
-  when adding a kind, update `valueToString`, `eval`, and every
-  `force`/pattern/equality switch — they are exhaustive.
-- Every user-facing failure is an `APNError` (parse/lex/runtime/type) with a
+- Rust, 4-space indent, no formatter run over the code. `Value` is an enum:
+  when adding a kind, update `show.rs`'s rendering, the engine's `eval`, and
+  every `force`/pattern/equality match — they are exhaustive.
+- Every user-facing failure is an `Error` (parse/lex/runtime/type) with a
   position and optional `hint:`; see `docs/errors.md`.
 - Question questionable decisions. Before implementing a request (the user's
   or your own idea), check it against the language's existing rules; if it
@@ -160,8 +175,8 @@ Deno 2.8.0 or newer (the first release that loads the interpreter's
 ## Invariants that are easy to break
 
 - **Laziness:** `force()` reveals only the outer value and must never force a
-  list recursively; consume spines with `cell()`/`elements()` and demand
-  elements with `demand()`. Self-referential lists (`x = 1:x`, Fibonacci
+  list recursively; consume spines with `cell()`/`elements()` and force
+  elements one by one. Self-referential lists (`x = 1:x`, Fibonacci
   streams) must stay productive and interruptible; failed thunks release
   their busy flags.
 - **Infinite recursion is intended.** A program that never finishes (`x = x`,
@@ -179,7 +194,7 @@ Deno 2.8.0 or newer (the first release that loads the interpreter's
   and unnecessary parentheses are house style, not the language: the parser
   reads them, `apn --lint` warns, and every APN source in the repository keeps
   the style (lines of at most 99 characters, each literal and comment counting
-  as one; `tests/house-style-test.ts` checks lib, examples and fixtures).
+  as one; `style.rs`'s test checks lib, examples and fixtures).
 - **Bindings:** code cannot change a value in an outer scope without
   `Mutable`: `name = value` defines a new name for its whole scope or starts a
   new version of a visible one, which stays in that scope and which code written
@@ -187,7 +202,7 @@ Deno 2.8.0 or newer (the first release that loads the interpreter's
   `f x = ...`); records and lists are never mutated in place (updates bind a
   modified copy). Only `Mutable` cells mutate, and only through IO actions.
 - **Purity:** effectful builtins return IO actions and never act when applied;
-  only statements, `<-` and running do-blocks run actions (`runIO`, keeping
+  only statements, `<-` and running do-blocks run actions (`run_io`, keeping
   recursive actions in constant stack). Operators are prelude functions
   (`lib/prelude.apn`); intrinsics are named functions, not syntax.
 - **Static checking** evaluates the pure code a type needs, in its own
@@ -204,25 +219,25 @@ Deno 2.8.0 or newer (the first release that loads the interpreter's
 
 Read the relevant doc and its tests before changing an area:
 
-| Area | Docs | Tests / extra checks |
+| Area | Docs | Corpus (`tests/corpus/`) / extra checks |
 | --- | --- | --- |
-| Evaluation, laziness, operators, IO, records, indexing, sugar | `docs/semantics.md`, `docs/implementation-notes.md` | `tests/semantics-test.ts`, `tests/operators-test.ts`, `tests/io-test.ts`, `tests/sugar-test.ts` |
-| Numbers and numeric types | `docs/semantics.md`, `docs/implementation-notes.md` | `tests/numeric-tower-test.ts`, `tests/bigint-test.ts`, `tests/type-system-test.ts` |
-| Static/gradual/dependent types, `Dynamic` | `docs/gradual-and-dependent-types.md`, `docs/type-and-resource-rules.md` | `tests/strict-checking-test.ts`, `tests/default-checking-test.ts`, `tests/dynamic-boundary-test.ts`, `tests/gradual-types-test.ts` |
-| Templates, type aliases, zero initialization | `docs/templates-and-types.md`, `docs/zero-initialization.md` | `tests/template-application-test.ts`, `tests/zero-initialization-test.ts` |
-| Patterns and function contracts | `docs/pattern-functions.md` | `tests/pattern-functions-test.ts`, `tests/dotted-pattern-test.ts` |
-| Arrays and numeric collections | `docs/arrays.md` | `tests/array-test.ts` |
-| Intrinsics (built-in types and natives, in APN) | `docs/intrinsics.md` | `tests/intrinsics-test.ts` |
-| Standard library | `docs/standard-library.md`, `docs/combinators.md` | `tests/standard-library-test.ts`, `tests/http-test.ts`; also run `deno test --allow-read --allow-net tests/http-test.ts` |
-| REPL | `docs/repl.md` | `tests/repl-*-test.ts`, `tests/repl-interrupt-pty.py` |
-| Error rendering | `docs/errors.md` | `tests/cli-options-test.ts` |
-| Editor tooling (lint, LSP) | `docs/editor-tooling.md` | `tests/lsp-test.ts` |
-| Metacircular evaluator | `docs/metacircular-evaluator.md` | `tests/metacircular-test.ts`; also run `deno run --allow-read examples/metacircular-self.ts` |
-| Browser HTML / p5.js | `docs/browser-html.md`, `docs/p5.md` | `tests/html-test.ts`, `tests/p5-test.ts`, `tests/elm-examples-test.ts`, `tests/p5js-examples-test.ts`; also `deno check src/browser-runtime.ts src/editor.ts` |
-| C interop (FFI) | `docs/c-interop.md` | `tests/c-interop-test.ts`; also run `./tests/run-c-interop-tests` |
-| Runtime compilation (`compile`, prototype) | `docs/runtime-compilation.md` | `tests/compile-test.ts`; also run it with `--allow-all` |
-| Rust interpreter (being built) | `docs/lambda-plan.md` (step 6), `tests/corpus/README.md` | `cargo test` and the corpus run (Run / verify) |
+| Evaluation, laziness, operators, IO, records, indexing, sugar | `docs/semantics.md`, `docs/implementation-notes.md` | `semantics`, `operators`, `io`, `sugar` |
+| Numbers and numeric types | `docs/semantics.md`, `docs/implementation-notes.md` | `numeric-tower`, `bigint`, `type-system` |
+| Static/gradual/dependent types, `Dynamic` | `docs/gradual-and-dependent-types.md`, `docs/type-and-resource-rules.md` | `strict-checking`, `default-checking`, `dynamic-boundary`, `gradual-types` |
+| Templates, type aliases, zero initialization | `docs/templates-and-types.md`, `docs/zero-initialization.md` | `template-application`, `zero-initialization` |
+| Patterns and function contracts | `docs/pattern-functions.md` | `pattern-functions`, `dotted-pattern` |
+| Arrays and numeric collections | `docs/arrays.md` | `array` |
+| Intrinsics (built-in types and natives, in APN) | `docs/intrinsics.md` | `intrinsics` |
+| Standard library | `docs/standard-library.md`, `docs/combinators.md` | `standard-library`, `http` |
+| REPL | `docs/repl.md` | `repl-*`; also run `python3 tests/repl-interrupt-pty.py` |
+| Error rendering | `docs/errors.md` | `cli-options` |
+| Editor tooling (lint, LSP) | `docs/editor-tooling.md` | `rust/src/lint.rs`, `lsp.rs`; try `./editors/neovim/try-apn` |
+| Metacircular evaluator | `docs/metacircular-evaluator.md` | `metacircular`; also run `./apn examples/metacircular-self.apn` |
+| Browser HTML / p5.js | `docs/browser-html.md`, `docs/p5.md` | `html`, `p5`, `elm-examples`, `p5js-examples`; also run `tests/run-pages` |
+| C interop (FFI) | `docs/c-interop.md` | `c-interop`; also run `./tests/run-c-interop-tests` |
+| Lambda calculus, `--sk` | `docs/lambda.md`, `docs/lambda-plan.md` | `lambda`, `sk`; `sk.rs`'s test |
 
 Per-feature invariants (record keys, eager `<-` binding, tail calls, `[..]`/
 `import`, resources, dotted patterns, selection assignment, and more)
-are in `docs/implementation-notes.md`, each with the tests that guard it.
+are in `docs/implementation-notes.md`, each with the tests that guarded it
+(their sessions are the corpus file of the same name).

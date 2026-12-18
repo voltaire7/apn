@@ -2,7 +2,9 @@
 
 A design, not a description of the language: [semantics](semantics.md) says
 what programs mean. This is step 5 of the [plan](lambda-plan.md), written
-before any code as the plan asks.
+before any code as the plan asks, about the TypeScript interpreter (`src/`)
+that the Rust one has since replaced: the files and sizes it names are that
+interpreter's.
 
 ## The problem
 

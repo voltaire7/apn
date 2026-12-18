@@ -5,6 +5,14 @@ area. User-visible behavior is specified in `docs/semantics.md` and the feature
 docs it links to; this file records only implementation constraints. Update it
 alongside the code, and don't restate the user-facing rules here.
 
+These notes were written for the TypeScript interpreter (`src/`), which the
+Rust one (`rust/src/`) replaced in December 2026. The constraints hold for
+the Rust interpreter, which ports that design (`engine.rs` holds what
+`interp.ts`, `natives.ts` and the checker held; `value.rs` what `types.ts`
+held); the TypeScript names they mention are that design's, and a test file
+named `tests/NAME-test.ts` is now the corpus file `tests/corpus/NAME.jsonl`.
+Rewrite a note in the Rust interpreter's terms when its area changes.
+
 ## Architecture
 
 - `Value` (`src/types.ts`) is a discriminated union of tagged runtime values:

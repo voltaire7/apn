@@ -1,9 +1,10 @@
 # The corpus
 
-The language's observable behavior as data, for any implementation to run
-(the plan's step before the Rust interpreter: `docs/lambda-plan.md`). Each
-`.jsonl` file holds one session per line, extracted from the test file of its
-name by `extract.ts`:
+The language's observable behavior as data, the interpreter's test suite
+(`docs/lambda-plan.md`). Each `.jsonl` file holds one session per line,
+extracted from the TypeScript interpreter's test file of its name before that
+interpreter was removed (December 2026); sessions are now added and changed by
+hand, with the behavior they record:
 
 ```json
 {"test": "...", "checked": true, "steps": [
@@ -35,13 +36,9 @@ find), its count of unresolved dynamic boundaries where the static run decides
 through its inferred types or unread thunks (`display`), and its stack limit
 (`limit`). They are kept as a record and not run.
 
-- `deno run --allow-read --allow-write tests/corpus/extract.ts [NAME-test.ts ...]`
-  extracts again (all test files, or those named), after a change in meaning.
-  Run it with stdin at end of file (`< /dev/null`); what the tests print
-  passes through to stdout (its report is on stderr). For the whole suite,
-  one test file per process keeps it within memory.
-- `deno run --allow-read tests/corpus/replay.ts [FILE.jsonl ...]` replays it
-  here: every session reproduces, and the planned ones are counted.
-- `deno run --allow-read tests/corpus/ast.ts FILE...` prints each file's
-  parsed program in the canonical form `rust/target/release/apn --ast` prints,
-  to compare the two parsers.
+- `./apn --corpus [--update] [--verbose] [NAME.jsonl ...]` replays it: each
+  session the list `rust/corpus-passing.txt` holds must still pass, and
+  `--update` writes the list again (it only grows); `--verbose` names every
+  session that does not pass, with how it differs.
+- `./apn --ast FILE...` prints each file's parsed program in a canonical
+  form.

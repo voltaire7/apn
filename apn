@@ -1,9 +1,8 @@
 #!/bin/sh
 # APN launcher:  ./apn          interactive REPL
 #                ./apn FILE [ARGS...]  run a file with script arguments
-# Grants everything the REPL needs up front: read (load, the showcase),
-# write + env(HOME) for the persistent history in ~/.apn_history, and net for
-# the http module's fetch.
+# Runs the Rust interpreter (rust/), building it with cargo first when it is
+# missing or older than its sources or the prelude it embeds.
 SCRIPT="$0"
 while [ -L "$SCRIPT" ]; do
     DIR="$(cd -P "$(dirname "$SCRIPT")" && pwd)"
@@ -14,22 +13,12 @@ while [ -L "$SCRIPT" ]; do
     esac
 done
 DIR="$(cd -P "$(dirname "$SCRIPT")" && pwd)"
-# Deno 2.8.0 is the first release that loads the interpreter's text imports.
-APN_DENO_MIN="2.8.0"
-if ! command -v deno >/dev/null 2>&1; then
-    echo "error: APN needs Deno $APN_DENO_MIN or newer (https://deno.com)" >&2
-    exit 1
+BIN="$DIR/rust/target/release/apn"
+if [ ! -x "$BIN" ] || [ -n "$(find "$DIR/rust/src" "$DIR/rust/web" "$DIR/rust/Cargo.toml" "$DIR/lib/prelude.apn" "$DIR/lib/std/do.apn" -newer "$BIN" 2>/dev/null | head -n 1)" ]; then
+    if ! command -v cargo >/dev/null 2>&1; then
+        echo "error: APN builds with Rust's cargo (https://rustup.rs)" >&2
+        exit 1
+    fi
+    cargo build --release --quiet --manifest-path "$DIR/rust/Cargo.toml" >&2 || exit 1
 fi
-APN_DENO_VERSION="$(deno --version 2>/dev/null | sed -n '1s/^deno \([0-9][0-9.]*\).*/\1/p')"
-if [ -n "$APN_DENO_VERSION" ] && [ "$(printf '%s\n%s\n' "$APN_DENO_MIN" "$APN_DENO_VERSION" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" != "$APN_DENO_MIN" ]; then
-    echo "error: APN needs Deno $APN_DENO_MIN or newer; found $APN_DENO_VERSION (run: deno upgrade)" >&2
-    exit 1
-fi
-APN_FFI_FLAG=""
-case "${1-}" in
-    --allow-ffi|--allow-ffi=*) APN_FFI_FLAG="$1"; shift ;;
-esac
-if [ -n "$APN_FFI_FLAG" ]; then
-    exec deno run "$APN_FFI_FLAG" --allow-read --allow-write --allow-net --allow-env=HOME --allow-run=stty,deno "$DIR/main.ts" "$@"
-fi
-exec deno run --allow-read --allow-write --allow-net --allow-env=HOME --allow-run=stty,deno "$DIR/main.ts" "$@"
+exec "$BIN" "$@"

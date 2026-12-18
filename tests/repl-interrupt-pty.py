@@ -25,8 +25,7 @@ slow = f'fetch "http://127.0.0.1:{server.server_address[1]}/" []'.encode()
 def start(*args):
     pid, terminal = pty.fork()
     if pid == 0:
-        os.execvp("deno", ["deno", "run", "--no-prompt", "--allow-env=HOME",
-                           "--allow-read", "--allow-net=127.0.0.1", "--allow-run=stty", "main.ts", *args])
+        os.execv("./apn", ["./apn", *args])
     return pid, terminal
 
 def stop(pid):
@@ -52,10 +51,10 @@ def read_for(seconds):
 try:
     assert b">>>" in read_for(3), "REPL failed to start"
     for source in (b"[0..]", b"x = x", b"x",
-                   b"loop n = loop n", b"loop 0", b'std <- import "std"', b"use std.http", slow):
+                   b"loop n = loop n", b"loop 0", b'[..] <- import "std/http"', slow):
         os.write(terminal, source + b"\r")
         read_for(0.25)
-        if source in (b"x = x", b"loop n = loop n", b'std <- import "std"', b"use std.http"):
+        if source in (b"x = x", b"loop n = loop n", b'[..] <- import "std/http"'):
             continue
         os.write(terminal, b"\x03")
         output = read_for(0.7)

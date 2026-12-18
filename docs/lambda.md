@@ -4,7 +4,7 @@ The lambda calculus has three forms: a name `x`, a function `x -> e`, and an
 application `f e`. This page writes each APN form in those three where it can,
 and lists the forms it cannot. [Semantics](semantics.md) stays authoritative
 for what a program means; each row links to its rule, and
-`tests/lambda-test.ts` runs the rows beside their translations.
+the corpus (`lambda.jsonl`) runs the rows beside their translations.
 
 The page reduces in steps: the sugar in [equivalence](equivalence.md) brings a
 program to definitions, matches, blocks and constructors, and the rows below
@@ -238,8 +238,9 @@ What follows from the translation:
 - **How it runs.** The interpreter runs lambdas as closures, a faster way to
   compute the same thing, as it stores numbers as integers rather than as
   `Succ (Succ Zero)`. Whatever it computes must be what the tree computes.
-  `apn --sk` runs the trees instead (`src/sk.ts` and `rust/src/sk.rs`,
-  `tests/sk-test.ts` comparing the two): a function of one clause of names
+  `apn --sk` runs the trees instead (`rust/src/sk.rs`, whose test builds
+  this page's table; the programs `examples/features.apn`,
+  `tests/fixtures/showcase.apn` and others print the same both ways): a function of one clause of names
   becomes its tree, applied by the built-in `S` and `K`, with each part of its
   body that mentions none of its names a leaf; clauses and matches go through
   the table above, and a block of definitions is the lambdas of

@@ -654,3 +654,38 @@ fn canonical(source: &str) -> Option<String> {
     let program = parsed.ok()?;
     Some(crate::dump::plain_program(&program))
 }
+
+#[cfg(test)]
+mod tests {
+    // The repository's own APN keeps the house style, which the linter reports
+    // (style is no part of the language: the parser reads any spacing).
+    fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "apn") {
+                out.push(path);
+            }
+        }
+    }
+    #[test]
+    fn the_repository_keeps_the_house_style() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = vec![];
+        for folder in ["lib", "examples", "tests/fixtures"] {
+            sources(&root.join(folder), &mut files);
+        }
+        assert!(files.len() > 100, "found {} sources", files.len());
+        let mut failures = vec![];
+        for file in files {
+            let source = std::fs::read_to_string(&file).unwrap();
+            for f in super::findings(&source) {
+                let line = source.chars().take(f.pos).filter(|c| *c == '\n').count() + 1;
+                failures.push(format!("{}:{}: {}", file.display(), line, f.message));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}

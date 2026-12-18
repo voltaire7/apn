@@ -4,7 +4,7 @@ Spellings that mean the same thing: each runs and checks as the other does.
 This page lists them and links to the rule; it states no rule of its own. Forms
 spelled alike on two sides (a read and its write, a value and its pattern) are
 [symmetry](symmetry.md). The forms in [sugar](semantics.md#sugar) are their
-expansions in every way, and `tests/sugar-test.ts` holds each beside it.
+expansions in every way, and the corpus (`sugar.jsonl`) holds each beside it.
 
 ## Functions
 

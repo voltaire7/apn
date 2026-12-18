@@ -496,9 +496,15 @@ step starts; and the one core (step 5), if built first, is what makes the
 port small, since only the core's evaluator and checker would need porting,
 the surface translating to the core as it does now.
 
-Started (December 2026), in `rust/`: a crate with no dependencies, built in
-this order, each part committed when `cargo test` and the corpus run are
-green (AGENTS.md, Run / verify):
+Done (December 2026): `apn` runs the Rust interpreter, and `src/` and its
+tests are gone. The corpus is the test suite: every session passes but the
+planned ones, and 52 sessions that record what only the TypeScript
+interpreter gave (its checker's inference and wording) are marked
+`"typescriptOnly"` and kept, not run (`tests/corpus/README.md`). The
+TypeScript prototype of `compile` went with it
+([runtime compilation](runtime-compilation.md)). The crate, in `rust/`, has no
+dependencies; it was built in this order, each part committed when
+`cargo test` and the corpus run were green (AGENTS.md, Run / verify):
 
 1. Done: exact integers (`bigint.rs`), the lexer (`lexer.rs`, token for token
    the TypeScript one's on every `.apn` file in the repository), and the
@@ -571,16 +577,16 @@ green (AGENTS.md, Run / verify):
    the run did not reach finds names bound nowhere and constructors no
    declaration makes. Not yet: inference (a parameter's type from its uses,
    a choice used as each type it may be).
-5. The command line, the REPL, the modules and the effects that need the host
-   (files, HTTP, FFI); then `apn` runs the Rust interpreter and `src/` goes.
-   Started: `cli.rs` takes the TypeScript command line's options, checks a
+5. Done: the command line, the REPL, the modules and the effects that need
+   the host (files, HTTP, FFI); then `apn` runs the Rust interpreter and
+   `src/` goes. `cli.rs` takes the TypeScript command line's options, checks a
    file before running it (`--check` checks alone) and shows a failure as
    `formatError` does, at the place the parser recorded for the innermost
    expression the program wrote; `repl.rs` is the REPL (the line loop for
    piped input, `editor.rs` the line editor on a terminal, with the
    highlighter `highlight.rs` and fish's word motions `word_motion.rs`,
    each checked against the TypeScript one), its `:help` the file
-   `src/repl-help.txt` both interpreters read, and `repl` opens it from a
+   `rust/src/repl-help.txt`, and `repl` opens it from a
    program; Ctrl+C stops an evaluation at the engine's next step. `fetch`
    reads `data:` URLs itself, speaks `http://` over a socket and hands
    `https://` to the host's `curl` (TLS is not in Rust's standard library);
@@ -610,10 +616,11 @@ green (AGENTS.md, Run / verify):
    colors, outline, completion with its import edits, hover). `--sk`
    (`sk.rs`) runs each function as its tree, printing what closures print on
    the programs `tests/sk-test.ts` compares, and builds `lambda.md`'s table
-   of trees. `tests/run-rust-pages` builds each Elm and browser example's
-   page with both interpreters, runs them in headless Chrome and compares
-   their text (programs drawing on randomness left out). A C signature
-   whose result is `IO T` makes its calls actions, in both interpreters.
+   of trees. `tests/run-pages` builds each Elm and browser example's page,
+   runs it in headless Chrome and compares its text with the one recorded
+   when it matched the TypeScript page (programs drawing on randomness, the
+   clock or the network left out). A C signature whose result is `IO T`
+   makes its calls actions.
 
 The free-symbol sessions (`planned.jsonl`) pass only here; corpus sessions
 that expect the TypeScript interpreter's unbound-name error where 5b makes a

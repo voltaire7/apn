@@ -75,7 +75,7 @@ BFS similarly demands each level's depth before the next iteration.
 ## Validation and practical limits
 
 ```sh
-deno test --allow-read tests/advent-of-code-test.ts
+./apn --corpus advent-of-code.jsonl
 ```
 
 Tests check all three published sample answers, malformed input, CRLF, empty
