@@ -5,9 +5,9 @@ says what programs mean. It records what was decided, what was rejected, and
 the steps left, so work can resume without the conversation that led here.
 Delete each step from this page when it is done, and the page when all are.
 
-Last state: `master` after "Lambda's gaps settled" (the commit after
-`d16cbdb`), all checks green. What is left is the potential directions, the
-rules left to merge (each needs the user's yes) and step 5.
+Last state: `master` after the Rust rewrite (step 6, done) and the decision
+for static typing (step 7, the work now). Also left: the potential
+directions, the rules left to merge (each needs the user's yes) and step 5.
 
 ## Decided and done
 
@@ -238,17 +238,6 @@ giving a function, as C functions come in through `ffi.function` today, so
 runs such a body (effects), so it is `Dynamic` or an action there. Natives
 are cases of one `switch` in `src/interp.ts` today; each would become a
 function of its own first.
-
-### Potential direction: refinements proved by a solver
-
-Today a refinement is checked: statically on values the checker knows
-(`(-3 : Positive)`), else when the program runs (`xs + [5,0]` fails then).
-Idris instead asks for proofs (`Sorted xs` as a type of proof terms), which
-APN cannot trust: infinite recursion is intended, so `p = p` would prove
-anything. A middle way (Liquid Haskell's): the checker hands the conditions
-on values it cannot run to a solver, which proves them or names a
-counterexample, with no proofs written by the program. Not started; a
-project of its own.
 
 ### Functions as SK terms (decided: the core, run as closures)
 
@@ -577,12 +566,8 @@ dependencies; it was built in this order, each part committed when
    written in the clause is its purpose, not an error, and a cell it reads
    but did not write holds what it will when the function runs, unknown. A walk of the code
    the run did not reach finds names bound nowhere and constructors no
-   declaration makes. Not yet: inference (a parameter's type from its uses,
-   a choice used as each type it may be), and the static rule of 5b: today a
-   statement the run cannot follow is left unchecked (its names unknown, a
-   function probed with unknown parameters stops at the first one it reads),
-   where an unknown should carry its inferred type and a type stuck on one
-   should be a static error.
+   declaration makes. Not yet: inference and the static rule of 5b, which
+   step 7 builds.
 5. Done: the command line, the REPL, the modules and the effects that need
    the host (files, HTTP, FFI); then `apn` runs the Rust interpreter and
    `src/` goes. `cli.rs` takes the TypeScript command line's options, checks a
@@ -641,6 +626,78 @@ to what stay grammar: layout (4-space indentation groups statements), and
 spacing that changes meaning (`xs -2` is `xs` given `-2`). Audit the parser's
 errors into these two kinds and move the first kind to the linter, with the
 changes in meaning before the Rust rewrite.
+
+### 7. Static typing (decided, December 2026)
+
+The user's decisions: typing is static, and outside `Dynamic` nothing is
+checked at run time ([static typing](gradual-and-dependent-types.md)).
+`Dynamic` stays the explicit escape hatch, checked at its first use: a function
+given one checks it against its parameter's type at that call, and the call
+has the function's result type, so `(123 : Dynamic) + 321` is a `Number`.
+What the checker cannot decide is a static error that says to mark the code
+`Dynamic`. No dependencies: the solver below is built in.
+
+Where it starts (measured over the repository's 162 APN files): the static run
+stops at the first value it cannot know, so 379 of the 520 function clauses it
+probes stop early (and the loop returns, leaving the rest unprobed), and 28
+statements are skipped. `area w h = w * h ++ " m2"`, `greet (name : String) =
+name + 1` and five more ill-typed functions pass while nothing calls them
+(the TypeScript checker caught 3 of the 7); `solveSonar input ++ "!"` passes
+`--check`; a `Vect n` counted from input passes both checkers.
+
+The design: the one engine of 5b, where the checker holds a value where it can
+compute one and the type alone where it cannot. `line <- readStdin` makes
+`line` a `String` (`readStdin : IO String`), `length line` an `Int`, and
+`length line ++ "!"` a static error, with no input read.
+
+1. Types where values are not known: what effects give (by their result types),
+   a call given a `Dynamic` (by the function's result type). Every native gets
+   a signature, overloads listed (`+` on numbers, `Char + Int`, lists element
+   by element), in one table in APN's type syntax (`describe.rs` holds about 90
+   today); a native given a type computes its result's type, and arguments no
+   case fits are the error the run gives today. A condition on a `Bool` it
+   cannot know runs both branches and continues with their union (`c ? "yes"
+   : False` is `String | Bool`), instead of forking the statement; a typed
+   pattern is decided by the type, a literal's clauses each taken, a
+   constructor's each constructor with fields of their declared types.
+   Functions given types are evaluated with them, so each call is checked at
+   its own argument types (`f g = [g 1, g "a"]; f (x -> 0)` checks).
+2. Inference: a function nothing calls runs with its parameters as type
+   variables, each use a constraint (`upper x` makes `x` a `String`, so `upper
+   x + 1` is an error), a conflict an error; reading a field adds a field
+   constraint (`size r = r.width * r.height`). A call that repeats the
+   argument types of one in progress of the same function gives a variable for
+   its result, unified with what the clauses give once the outer call ends
+   (`len`'s `1 + len rest` settles at `Int`). Proposed, not yet confirmed: a
+   parameter used at two types is their union (`m g = [g 1, g "a"]` takes `g :
+   (Int | String) -> b`, so `m (x -> 0)` checks and `m (x -> x + 1)` fails at
+   its call); clauses that cannot cover their argument's type are an error
+   (`f 0 = "zero"` alone, given an `Int` the checker cannot know); the
+   unchecked engine stays for the corpus and embedders only.
+3. The solver (Liquid Haskell's way: no proofs written by the program). The
+   checker hands it the conditions on values it cannot compute; it proves
+   them or names a counterexample, and one it cannot prove is a static error
+   naming the condition, unless the code matches or is marked `Dynamic`. The
+   fragment: linear arithmetic over exact integers and rationals (reusing
+   `bigint.rs` and `numbers.rs`; simplex, then a step for integers),
+   equalities, booleans, and functions as opaque symbols with a few facts
+   (`null xs` false means `length xs > 0`). Facts come from code that ran: a
+   condition's branch, a pattern that matched (`x :: rest`), a parameter's
+   refinement (`(n : Positive)`); one is assumed only after what established
+   it has run, so code that never finishes never lends a false fact and no
+   termination check is needed (proof terms stay out: `p = p` would prove
+   anything). It covers refinements on unknown values, `Vect` lengths
+   (`n + m + 1`, replacing a separate normalizer; the induction proofs of
+   indexed families use it), and the prelude's partial functions, whose
+   conditions become refinements (`head` and `tail` a non-empty list, exact
+   division a nonzero divisor; a zero `Float` divisor is IEEE division). What
+   may still fail when the program runs: `fail`, memory, interrupts, and
+   `Dynamic`. In the repository today: `head` 84 lines in `lib/` and 28 in
+   examples, `tail` 60 and 14, `/` 24 and 127; most are guarded already
+   (`null xs ? ... : head xs`, a literal divisor).
+4. With each stage: the library, examples, corpus sessions and docs it makes
+   wrong, and the 52 `typescriptOnly` sessions re-judged (the 15 inference and
+   4 boundary sessions Rust accepts are this step's).
 
 ## How to work with this user
 
