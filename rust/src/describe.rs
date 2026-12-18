@@ -9,93 +9,6 @@ use crate::value::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-// The natives' signatures, as the checker gives them.
-const SIGNATURES: &[(&str, &str)] = &[
-    ("isNumber", "a -> Bool"),
-    ("isComplex", "a -> Bool"),
-    ("isReal", "a -> Bool"),
-    ("isRational", "a -> Bool"),
-    ("isInteger", "a -> Bool"),
-    ("isExact", "Number -> Bool"),
-    ("isInexact", "Number -> Bool"),
-    ("isZero", "Number -> Bool"),
-    ("isPositive", "Number -> Bool"),
-    ("isNegative", "Number -> Bool"),
-    ("isOdd", "Number -> Bool"),
-    ("isEven", "Number -> Bool"),
-    ("isFinite", "Number -> Bool"),
-    ("isInfinite", "Number -> Bool"),
-    ("isNaN", "Number -> Bool"),
-    ("exact", "Number -> Number"),
-    ("inexact", "Number -> Number"),
-    ("numerator", "Number -> Number"),
-    ("denominator", "Number -> Number"),
-    ("floor", "Number -> Number"),
-    ("ceiling", "Number -> Number"),
-    ("truncate", "Number -> Number"),
-    ("round", "Number -> Number"),
-    ("sqrt", "Number -> Number"),
-    ("abs", "Number -> Number"),
-    ("realPart", "Number -> Number"),
-    ("imagPart", "Number -> Number"),
-    ("magnitude", "Number -> Number"),
-    ("angle", "Number -> Number"),
-    ("conjugate", "Number -> Number"),
-    ("exp", "Number -> Number"),
-    ("log", "Number -> Number"),
-    ("sin", "Number -> Number"),
-    ("cos", "Number -> Number"),
-    ("tan", "Number -> Number"),
-    ("asin", "Number -> Number"),
-    ("acos", "Number -> Number"),
-    ("atan", "Number -> Number"),
-    ("quotient", "Int -> Int -> Int"),
-    ("remainder", "Int -> Int -> Int"),
-    ("modulo", "Int -> Int -> Int"),
-    ("gcd", "Int -> Int -> Int"),
-    ("lcm", "Int -> Int -> Int"),
-    ("min", "Number -> Number -> Number"),
-    ("max", "Number -> Number -> Number"),
-    ("expt", "Number -> Number -> Number"),
-    ("makeRectangular", "Number -> Number -> Number"),
-    ("makePolar", "Number -> Number -> Number"),
-    ("atan2", "Number -> Number -> Number"),
-    ("rationalize", "Number -> Number -> Number"),
-    ("while", "List a -> b -> IO []"),
-    ("for", "List a -> b -> IO []"),
-    ("typeOf", "a -> Type"),
-    ("isType", "a -> b -> Bool"),
-    ("print", "a -> IO []"),
-    ("debug", "a -> IO []"),
-    ("compile", "a -> b -> IO []"),
-    ("head", "List a -> a"),
-    ("tail", "List a -> List a"),
-    ("iterate", "(a -> a) -> a -> List a"),
-    ("format", "String -> List a -> String"),
-    ("parse", "String -> Dynamic"),
-    ("exit", "Int -> IO []"),
-    ("emit", "a -> IO []"),
-    ("step", "Int -> a -> List b"),
-    ("intrinsics.syntax", "a -> List Dynamic"),
-    ("intrinsics.written", "a -> String"),
-    ("intrinsics.binding", "a -> Bool"),
-    ("intrinsics.yields", "a -> List b"),
-    ("intrinsics.runs", "a -> Bool"),
-    ("intrinsics.bound", "a -> b -> List c"),
-    ("intrinsics.seq", "a -> b -> b"),
-    ("K", "a -> b -> a"),
-    ("S", "(a -> b -> c) -> (a -> b) -> a -> c"),
-    ("intrinsics.range", "a -> b -> c -> List a"),
-    ("intrinsics.return", "a -> m a"),
-    ("intrinsics.throw", "a -> m b"),
-    ("intrinsics.isFunction", "a -> Bool"),
-    ("intrinsics.lambda", "a -> b -> Dynamic"),
-    ("intrinsics.successor", "UInt -> UInt"),
-    ("intrinsics.runFile", "String -> IO a"),
-    ("intrinsics.readFileFrom", "String -> IO String"),
-    ("intrinsics.parse", "String -> Dynamic"),
-    ("fail", "String -> a"),
-];
 
 #[derive(Clone)]
 enum S {
@@ -893,10 +806,12 @@ impl<'a> D<'a> {
             }
         }
     }
-    // A native's type: the checker's signature; the few it types as
-    // intrinsics (map over any functor, length of anything) are written here.
+    // A native's type: the few it shows as intrinsics (map and >>= over any
+    // functor, length of anything) are written here; the others are the
+    // checker's signature (its first case), else a function of fresh types.
     fn native(&mut self, name: &str, arity: usize) -> usize {
-        if let Some((_, text)) = SIGNATURES.iter().find(|(n, _)| *n == name) {
+        let shown_apart = ["map", "intrinsics.bind", "intrinsics.ap", "length"].contains(&name);
+        if let Some(text) = crate::engine::typed::shown_signature(name).filter(|_| !shown_apart) {
             if let Ok(program) = crate::parser::parse(text) {
                 if let Some(TopLevel::Expr(e)) = program.statements.first() {
                     return self.declared(e, &mut HashMap::new());
@@ -923,21 +838,9 @@ impl<'a> D<'a> {
                 let rest = self.arrow(ha, hb);
                 self.arrow(hab, rest)
             }
-            "intrinsics.return" => {
-                let ha = held(self, a);
-                self.arrow(a, ha)
-            }
-            "intrinsics.throw" => {
-                let hb = held(self, b);
-                self.arrow(a, hb)
-            }
             "length" => {
                 let int = self.named("Int", vec![]);
                 self.arrow(a, int)
-            }
-            "fail" => {
-                let s = self.named("String", vec![]);
-                self.arrow(s, a)
             }
             _ => {
                 let mut result = self.fresh();

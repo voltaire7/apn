@@ -12,7 +12,7 @@ use crate::value::*;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-mod typed;
+pub(crate) mod typed;
 
 const DO_SOURCE: &str = include_str!("../../lib/std/do.apn");
 const STACK_LIMIT: usize = 20_000;

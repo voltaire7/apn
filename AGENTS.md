@@ -57,7 +57,8 @@ Key files (`rust/src/`):
   (the value's type) and the natives' signatures
 - `value.rs` — runtime `Value` enum, `Env`; `show.rs` — rendering
 - `numbers.rs`, `bigint.rs` — numeric tower and exact integers
-- `describe.rs` — `typeOf`'s descriptions of functions
+- `describe.rs` — `typeOf`'s descriptions of functions (natives' from
+  `engine/typed.rs`'s signatures)
 - `error.rs` — `Error` (kind, position, hint), `did_you_mean`
 - `repl.rs`, `editor.rs`, `highlight.rs` — REPL and its line editor;
   `repl-help.txt` its `:help`

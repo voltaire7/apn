@@ -15,7 +15,7 @@ const USE: &str = "cannot use {0} where {p} is required";
 const KINDS: &[(&str, &str)] = &[("Bool", "bool"), ("Char", "char"), ("HashMap", "map"), ("Record", "record"), ("Type", "type"), ("Mutable", "cell"), ("IO", "action")];
 // How far a value nothing reads is computed to type it.
 const UNFORCED_STEPS: u64 = 20_000;
-const SIGNATURES: &[(&str, &[&str], &str)] = &[
+pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("readStdin", &["IO String"], USE),
     ("getArgs", &["IO (List String)"], USE),
     ("currentTime", &["IO Int"], USE),
@@ -31,13 +31,13 @@ const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("fromChars", &["List Char -> String"], USE),
     ("toString", &["a -> String"], USE),
     ("intToString", &["Int -> String"], USE),
-    ("length", &["List a -> Int"], USE),
-    ("null", &["List a -> Bool"], USE),
+    ("length", &["List a -> Int", "HashMap k v -> Int"], USE),
+    ("null", &["List a -> Bool", "HashMap k v -> Bool"], USE),
     ("head", &["List a -> a"], USE),
     ("tail", &["List a -> List a"], USE),
     ("take", &["Int -> List a -> List a"], USE),
     ("drop", &["Int -> List a -> List a"], USE),
-    ("map", &["(a -> b) -> List a -> List b"], USE),
+    ("map", &["(a -> b) -> f a -> f b"], USE),
     ("filter", &["(a -> Bool) -> List a -> List a"], USE),
     ("foldl", &["(b -> a -> b) -> b -> List a -> b"], USE),
     ("foldr", &["(a -> b -> b) -> b -> List a -> b"], USE),
@@ -59,6 +59,83 @@ const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("intrinsics.le", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
     ("intrinsics.ge", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
     ("intrinsics.append", &["String -> String -> String", "List a -> List a -> List a"], "cannot append {0} and {1}"),
+    ("isNumber", &["a -> Bool"], USE),
+    ("isComplex", &["a -> Bool"], USE),
+    ("isReal", &["a -> Bool"], USE),
+    ("isRational", &["a -> Bool"], USE),
+    ("isInteger", &["a -> Bool"], USE),
+    ("isExact", &["Number -> Bool"], USE),
+    ("isInexact", &["Number -> Bool"], USE),
+    ("isZero", &["Number -> Bool"], USE),
+    ("isPositive", &["Number -> Bool"], USE),
+    ("isNegative", &["Number -> Bool"], USE),
+    ("isOdd", &["Number -> Bool"], USE),
+    ("isEven", &["Number -> Bool"], USE),
+    ("isFinite", &["Number -> Bool"], USE),
+    ("isInfinite", &["Number -> Bool"], USE),
+    ("isNaN", &["Number -> Bool"], USE),
+    ("exact", &["Number -> Number"], USE),
+    ("inexact", &["Number -> Number"], USE),
+    ("numerator", &["Number -> Number"], USE),
+    ("denominator", &["Number -> Number"], USE),
+    ("floor", &["Number -> Number"], USE),
+    ("ceiling", &["Number -> Number"], USE),
+    ("truncate", &["Number -> Number"], USE),
+    ("round", &["Number -> Number"], USE),
+    ("sqrt", &["Number -> Number"], USE),
+    ("abs", &["Number -> Number"], USE),
+    ("realPart", &["Number -> Number"], USE),
+    ("imagPart", &["Number -> Number"], USE),
+    ("magnitude", &["Number -> Number"], USE),
+    ("angle", &["Number -> Number"], USE),
+    ("conjugate", &["Number -> Number"], USE),
+    ("exp", &["Number -> Number"], USE),
+    ("log", &["Number -> Number"], USE),
+    ("sin", &["Number -> Number"], USE),
+    ("cos", &["Number -> Number"], USE),
+    ("tan", &["Number -> Number"], USE),
+    ("asin", &["Number -> Number"], USE),
+    ("acos", &["Number -> Number"], USE),
+    ("atan", &["Number -> Number"], USE),
+    ("quotient", &["Int -> Int -> Int"], USE),
+    ("remainder", &["Int -> Int -> Int"], USE),
+    ("modulo", &["Int -> Int -> Int"], USE),
+    ("gcd", &["Int -> Int -> Int"], USE),
+    ("lcm", &["Int -> Int -> Int"], USE),
+    ("min", &["Number -> Number -> Number"], USE),
+    ("max", &["Number -> Number -> Number"], USE),
+    ("expt", &["Number -> Number -> Number"], USE),
+    ("makeRectangular", &["Number -> Number -> Number"], USE),
+    ("makePolar", &["Number -> Number -> Number"], USE),
+    ("atan2", &["Number -> Number -> Number"], USE),
+    ("rationalize", &["Number -> Number -> Number"], USE),
+    ("while", &["List a -> b -> IO []"], USE),
+    ("for", &["List a -> b -> IO []"], USE),
+    ("typeOf", &["a -> Type"], USE),
+    ("isType", &["a -> b -> Bool"], USE),
+    ("compile", &["a -> b -> IO []"], USE),
+    ("parse", &["String -> Dynamic"], USE),
+    ("exit", &["Int -> IO []"], USE),
+    ("step", &["Int -> a -> List b"], USE),
+    ("intrinsics.syntax", &["a -> List Dynamic"], USE),
+    ("intrinsics.written", &["a -> String"], USE),
+    ("intrinsics.binding", &["a -> Bool"], USE),
+    ("intrinsics.yields", &["a -> List b"], USE),
+    ("intrinsics.runs", &["a -> Bool"], USE),
+    ("intrinsics.bound", &["a -> b -> List c"], USE),
+    ("intrinsics.seq", &["a -> b -> b"], USE),
+    ("K", &["a -> b -> a"], USE),
+    ("S", &["(a -> b -> c) -> (a -> b) -> a -> c"], USE),
+    ("intrinsics.range", &["a -> b -> c -> List a"], USE),
+    ("intrinsics.return", &["a -> m a"], USE),
+    ("intrinsics.throw", &["a -> m b"], USE),
+    ("intrinsics.isFunction", &["a -> Bool"], USE),
+    ("intrinsics.lambda", &["a -> b -> Dynamic"], USE),
+    ("intrinsics.successor", &["UInt -> UInt"], USE),
+    ("intrinsics.runFile", &["String -> IO a"], USE),
+    ("intrinsics.readFileFrom", &["String -> IO String"], USE),
+    ("intrinsics.parse", &["String -> Dynamic"], USE),
+    ("fail", &["String -> a"], USE),
 ];
 
 // A signature's type: a variable, a named type given types, a function, or
@@ -67,50 +144,53 @@ const SIGNATURES: &[(&str, &[&str], &str)] = &[
 enum Sig {
     Var(Rc<str>),
     Name(Rc<str>, Vec<Sig>),
+    // A variable given types: map's f a, f any type of one parameter.
+    App(Rc<str>, Vec<Sig>),
     Arrow(Box<Sig>, Box<Sig>),
     Unit,
 }
 
-fn parse_sig(text: &str) -> Sig {
+fn parse_sig(text: &str) -> Option<Sig> {
     let words: Vec<String> = text.replace('(', " ( ").replace(')', " ) ").split_whitespace().map(str::to_string).collect();
     let mut at = 0;
-    let s = arrow(&words, &mut at);
-    debug_assert!(at == words.len(), "signature {text}");
-    s
+    let s = arrow(&words, &mut at)?;
+    (at == words.len()).then_some(s)
 }
-fn arrow(w: &[String], at: &mut usize) -> Sig {
-    let left = applied(w, at);
+fn arrow(w: &[String], at: &mut usize) -> Option<Sig> {
+    let left = applied(w, at)?;
     if w.get(*at).is_some_and(|x| x == "->") {
         *at += 1;
-        return Sig::Arrow(Box::new(left), Box::new(arrow(w, at)));
+        return Some(Sig::Arrow(Box::new(left), Box::new(arrow(w, at)?)));
     }
-    left
+    Some(left)
 }
-fn applied(w: &[String], at: &mut usize) -> Sig {
-    let head = atom(w, at);
-    match head {
-        Sig::Name(n, mut args) if args.is_empty() => {
-            while w.get(*at).is_some_and(|x| x != "->" && x != ")") {
-                args.push(atom(w, at));
-            }
-            Sig::Name(n, args)
-        }
-        other => other,
+fn applied(w: &[String], at: &mut usize) -> Option<Sig> {
+    let head = atom(w, at)?;
+    let mut args = vec![];
+    while w.get(*at).is_some_and(|x| x != "->" && x != ")") {
+        args.push(atom(w, at)?);
     }
+    Some(match head {
+        _ if args.is_empty() => head,
+        Sig::Name(n, given) if given.is_empty() => Sig::Name(n, args),
+        Sig::Var(v) => Sig::App(v, args),
+        _ => return None,
+    })
 }
-fn atom(w: &[String], at: &mut usize) -> Sig {
-    let word = w[*at].clone();
+fn atom(w: &[String], at: &mut usize) -> Option<Sig> {
+    let word = w.get(*at)?.clone();
     *at += 1;
-    match word.as_str() {
+    Some(match word.as_str() {
         "(" => {
-            let s = arrow(w, at);
+            let s = arrow(w, at)?;
             *at += 1;
             s
         }
         "[]" => Sig::Unit,
+        ")" | "->" => return None,
         _ if word.starts_with(char::is_lowercase) => Sig::Var(word.into()),
         _ => Sig::Name(word.into(), vec![]),
-    }
+    })
 }
 // A signature's parameters and its result.
 fn split(s: &Sig) -> (Vec<Sig>, Sig) {
@@ -126,6 +206,7 @@ fn mentions(s: &Sig, v: &str) -> bool {
     match s {
         Sig::Var(n) => &**n == v,
         Sig::Name(_, args) => args.iter().any(|a| mentions(a, v)),
+        Sig::App(f, args) => &**f == v || args.iter().any(|a| mentions(a, v)),
         Sig::Arrow(p, r) => mentions(p, v) || mentions(r, v),
         Sig::Unit => false,
     }
@@ -143,6 +224,11 @@ pub(super) fn of_type(t: V) -> V {
         e.typed = Some(t);
         Err(e)
     })
+}
+
+// A native's signature as typeOf shows it: its first case.
+pub(crate) fn shown_signature(name: &str) -> Option<&'static str> {
+    SIGNATURES.iter().find(|(n, ..)| *n == name).and_then(|(_, cases, _)| cases.first().copied())
 }
 
 // A type variable's number (?3 is 3).
@@ -331,7 +417,9 @@ impl Engine {
     }
 
     fn signature(name: &str) -> Option<Vec<Sig>> {
-        SIGNATURES.iter().find(|(n, ..)| *n == name).map(|(_, cases, _)| cases.iter().map(|c| parse_sig(c)).collect())
+        let (_, cases, _) = SIGNATURES.iter().find(|(n, ..)| *n == name)?;
+        let parsed: Vec<Sig> = cases.iter().filter_map(|c| parse_sig(c)).collect();
+        (parsed.len() == cases.len()).then_some(parsed)
     }
 
     // What an effect gives a static run: a value of its result's type.
@@ -711,7 +799,12 @@ impl Engine {
                 Some(reason) => err(reason),
                 None => Ok(None),
             },
-            None => Ok(None),
+            // (One its type may convert, (round x : Int): a value of the type
+            // ascribed, whether this one converts being its value's to show.)
+            None => match self.force(v) {
+                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => Ok(Some(of_type(t.clone()))),
+                _ => Ok(None),
+            },
         }
     }
 
@@ -802,7 +895,42 @@ impl Engine {
                 let base = self.base_type(t)?;
                 Ok(self.within(t, &named)? || self.within(&base, &named)?)
             }
-            Sig::Name(..) => Ok(false),
+            // (A named type given types, HashMap k v: the same type, each
+            // part fitting.)
+            Sig::Name(n, args) => match &*self.force(t)? {
+                Value::Type(u) if u.name == *n && u.arguments.len() == args.len() => {
+                    let parts = u.arguments.clone();
+                    for (x, a) in parts.iter().zip(args) {
+                        if !self.fits(x, a, binds)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+                // (A HashMap's type as typeOf gives one of no parts.)
+                Value::Type(u) if u.name == *n && u.arguments.is_empty() => Ok(true),
+                _ => Ok(false),
+            },
+            // (f a: a type given its last part, f the rest: List Int is List
+            // given Int, a String a List of Chars.)
+            Sig::App(f, args) if args.len() == 1 => {
+                let (head, last) = match self.item_type(t)? {
+                    Some(item) if !matches!(&*self.force(t)?, Value::Type(u) if u.counts.is_some()) => (type_named("List"), item),
+                    _ => match &*self.force(t)? {
+                        Value::Type(u) if !u.arguments.is_empty() => {
+                            let mut rest = u.arguments.clone();
+                            let last = rest.pop().unwrap();
+                            (type_value(&u.name, rest), last)
+                        }
+                        _ => return Ok(false),
+                    },
+                };
+                if !self.fits(&head, &Sig::Var(f.clone()), binds)? {
+                    return Ok(false);
+                }
+                self.fits(&last, &args[0], binds)
+            }
+            Sig::App(..) => Ok(false),
         }
     }
 
@@ -907,6 +1035,18 @@ impl Engine {
                 let args = args?;
                 Some(if args.is_empty() { type_named(n) } else { type_value(n, args) })
             }
+            Sig::App(f, args) => {
+                let head = binds.iter().find(|(n, _)| n == f).map(|(_, t)| t.clone())?;
+                let mut parts: Vec<V> = match &*head {
+                    Value::Type(u) => u.arguments.clone(),
+                    _ => return None,
+                };
+                for a in args {
+                    parts.push(self.instantiate(a, binds)?);
+                }
+                let Value::Type(u) = &*head else { return None };
+                Some(type_value(&u.name, parts))
+            }
             Sig::Arrow(..) => None,
         }
     }
@@ -929,6 +1069,7 @@ fn sig_text(s: &Sig) -> String {
             Sig::Arrow(..) => format!("({})", sig_text(a)),
             _ => sig_text(a),
         }).collect::<Vec<_>>().join(" ")),
+        Sig::App(f, args) => sig_text(&Sig::Name(f.clone(), args.clone())),
         Sig::Arrow(p, r) => format!("{} -> {}", sig_text(p), sig_text(r)),
     }
 }
