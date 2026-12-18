@@ -488,6 +488,8 @@ impl Engine {
             || m.contains("] has no field '")
             || m.starts_with("cannot append ")
             || m == "association lookup requires a list of pairs"
+            || m.starts_with("an entry is a [key,value] pair, as reading it gives: [\"x1\", 22], not ")
+            || m.starts_with("a record's entry is replaced by a pair whose key is written here")
             || m.starts_with("cannot compare ")
             || m.starts_with("elementwise '")
             || m == UNRESOLVED
@@ -5201,6 +5203,24 @@ impl Engine {
                     return Err(runtime(format!("the record has no entry {i}")).hint(format!("it has {len}")));
                 }
                 let n = n as usize;
+                // (A static run words it as the checker does: the key is
+                // written in the pair, a field no check could know else.)
+                if self.checking.is_some() {
+                    let written = match &*value {
+                        Value::Thunk(_, Some(w)) => Some(bare_block(&w.expr)),
+                        _ => None,
+                    };
+                    let literal = written.as_ref().is_some_and(|e| matches!(&**e, Expr::List { v, .. } if v.len() == 2 && matches!(&*v[0], Expr::Str(_))));
+                    if !literal {
+                        let x = self.force(&value)?;
+                        let other_list = self.is_list(&x)? && self.elements(&x)?.len() != 2;
+                        if !matches!(&*x, Value::Record(_)) && !other_list {
+                            return Err(runtime("a record's entry is replaced by a pair whose key is written here, as in [\"x1\", 22]").hint("write the key, or use a HashMap for keys known only when it runs"));
+                        }
+                        let given = self.checker_type(&x)?;
+                        return err(format!("an entry is a [key,value] pair, as reading it gives: [\"x1\", 22], not {given}"));
+                    }
+                }
                 let pair = if self.is_list(&value)? { self.elements(&value)? } else { vec![] };
                 let key = match pair.first() {
                     Some(x) if pair.len() == 2 => match &*self.force(x)? {
