@@ -898,8 +898,11 @@ impl Engine {
                     Ok(true)
                 }
                 Some(_) => Ok(false),
-                None => Err(e),
+                None => Err(untyped(e)),
             },
+            // (A pattern that cannot decide leaves the call unknown, not of
+            // the type of the value it read.)
+            Err(e) if e.kind == Kind::Unknown => Err(untyped(e)),
             other => other,
         }
     }
@@ -3973,10 +3976,15 @@ impl Engine {
                         Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && !e.message.starts_with("not known before the run") => {
                             return err(UNRESOLVED);
                         }
-                        // (One it cannot know is taken both ways.)
-                        Err(e) if e.kind == Kind::Unknown => match self.decide(2) {
+                        // (One it cannot know is taken both ways; past the
+                        // ways it takes, the conditional is not known, of no
+                        // type the condition's tells.)
+                        Err(mut e) if e.kind == Kind::Unknown => match self.decide(2) {
                             Some(k) => boolean(k == 0),
-                            None => return Err(e),
+                            None => {
+                                e.typed = None;
+                                return Err(e);
+                            }
                         },
                         other => other?,
                     };
@@ -12461,6 +12469,12 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
     }
 }
 // What a static run reports where a condition it needed could not be decided.
+// What only the run knows, of no type the static run knows either: a
+// failure that met a value of a known type while computing another.
+fn untyped(mut error: Error) -> Error {
+    error.typed = None;
+    error
+}
 // A failure with no place of its own (fail "x", head [], a value a pattern
 // refuses) is where the expression the program wrote that ran it is.
 fn placed(mut error: Error, e: &E) -> Error {

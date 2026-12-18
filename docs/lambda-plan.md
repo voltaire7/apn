@@ -665,10 +665,11 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    Started (`engine/typed.rs`): effects give values of their types, natives
    with a signature (about 35 so far) give values of their result types, a
    typed pattern or an ascription decides by the type. Left: the other
-   natives, a call given a `Dynamic`, merged conditionals (today a condition
-   on such a value is still taken each way), and `truthy`'s signature, which
-   for now makes one session's walk give a `Bool` where a list belongs
-   (`default-checking.jsonl:484` regresses with it).
+   natives, a call given a `Dynamic`, and merged conditionals (today a
+   condition on such a value is still taken each way). A failure carries a
+   type only as the value forced: where a value is inspected (a condition
+   or a pattern that cannot decide, a native without a signature), the
+   failure that escapes is of no type (`untyped`).
 2. Inference: a function nothing calls runs with its parameters as type
    variables, each use a constraint (`upper x` makes `x` a `String`, so `upper
    x + 1` is an error), a conflict an error; reading a field adds a field

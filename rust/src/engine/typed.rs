@@ -32,6 +32,7 @@ const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("tail", &["List a -> List a"], USE),
     ("take", &["Int -> List a -> List a"], USE),
     ("drop", &["Int -> List a -> List a"], USE),
+    ("intrinsics.truthy", &["a -> Bool"], USE),
     ("intrinsics.eq", &["a -> b -> Bool"], USE),
     ("intrinsics.ne", &["a -> b -> Bool"], USE),
     ("intrinsics.negate", &["Int -> Int", "Number -> Number"], USE),
@@ -154,7 +155,7 @@ impl Engine {
     // A native's call that met a value the static run does not know: the
     // value its signature gives, or the type error no case fitting is.
     pub(super) fn typed_call(&mut self, name: &str, args: &[V], met: Error) -> Result<Step> {
-        let Some(cases) = Engine::signature(name) else { return Err(self.untyped(met)) };
+        let Some(cases) = Engine::signature(name) else { return Err(untyped(met)) };
         let mut types: Vec<Option<Option<V>>> = vec![None; args.len()];
         for case in &cases {
             let (params, result) = split(case);
@@ -177,7 +178,7 @@ impl Engine {
                 if types[i].is_none() {
                     types[i] = Some(self.argument_type(&args[i])?);
                 }
-                let Some(Some(t)) = types[i].clone() else { return Err(self.untyped(met)) };
+                let Some(Some(t)) = types[i].clone() else { return Err(untyped(met)) };
                 if !self.fits(&t, p, &mut binds)? {
                     fits = false;
                     break;
@@ -189,11 +190,11 @@ impl Engine {
             return match result {
                 Sig::Name(io, r) if &*io == "IO" && r.len() == 1 => match self.instantiate(&r[0], &binds) {
                     Some(t) => Ok(self.action(move |_| Ok(IoStep::Done(of_type(t.clone()))))),
-                    None => Err(self.untyped(met)),
+                    None => Err(untyped(met)),
                 },
                 r => match self.instantiate(&r, &binds) {
                     Some(t) => Ok(Step::Val(of_type(t))),
-                    None => Err(self.untyped(met)),
+                    None => Err(untyped(met)),
                 },
             };
         }
@@ -205,7 +206,7 @@ impl Engine {
             }
             match types[i].clone().flatten() {
                 Some(t) => shown.push(show::render(self, &t, false)?),
-                None => return Err(self.untyped(met)),
+                None => return Err(untyped(met)),
             }
         }
         let (params, _) = split(&cases[0]);
@@ -279,12 +280,6 @@ impl Engine {
         Ok(Some(format!("cannot use {held} where {wanted} is required")))
     }
 
-    // What the static run gives up on: a value only the run knows, of no type
-    // it knows either.
-    fn untyped(&mut self, mut met: Error) -> Error {
-        met.typed = None;
-        met
-    }
 
     // An argument's type: a value's own (within a few steps: an endless list
     // has none to find), or the type of a value only the run knows.
