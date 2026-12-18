@@ -2910,10 +2910,10 @@ impl Engine {
         if let Some((e, _)) = self.written(v) {
             return Ok(crate::printer::item_source(&e));
         }
-        if let Value::Thunk(cell, Some(w)) = &**v {
-            if matches!(&*cell.borrow(), Thunk::Pending(..)) {
-                return Ok(crate::printer::item_source(&w.expr));
-            }
+        // (A part is the term that makes it, whatever has been computed
+        // since.)
+        if let Value::Thunk(_, Some(w)) = &**v {
+            return Ok(crate::printer::item_source(&w.expr));
         }
         self.layer_text(v)
     }
@@ -2987,6 +2987,13 @@ impl Engine {
                 let Some((h, t)) = self.cell(&rest)? else { return Ok(format!("[{}]", show::items_text(&heads))) };
                 heads.push(self.term_text(&h)?);
                 // (A tail written as a term shows as it, computed or not.)
+                let t = match &*t {
+                    Value::Thunk(cell, None) => match &*cell.borrow() {
+                        Thunk::Tail(x) => x.clone(),
+                        _ => t.clone(),
+                    },
+                    _ => t.clone(),
+                };
                 let term = matches!(&*t, Value::Thunk(_, Some(w)) if !matches!(&*w.expr, Expr::List { .. }));
                 if term {
                     let mut parts: Vec<String> = heads.into_iter().map(|h| if h.contains(char::is_whitespace) { format!("({})", h) } else { h }).collect();
@@ -3678,8 +3685,11 @@ impl Engine {
         Ok(match &**a {
             Expr::Int(_) | Expr::Float(_) | Expr::Numeric(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Char(_) => self.eval(a, env)?,
             // (A name passes the value it names: an item it names stays the item.)
+            // (It keeps the term it was written as: debug (0 :: xs) shows
+            // 0 :: xs.)
             Expr::Var(n) => match env.get(n) {
-                Some(v) => v,
+                Some(v) if matches!(&*v, Value::Thunk(..)) => Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(a.clone(), env.clone())), Some(Written { expr: a.clone(), env: env.clone(), item: std::cell::Cell::new(false), call: false }))),
+                Some(v) => crate::value::known(v, a, env),
                 None => thunk(a, env),
             },
             _ => call_thunk(a, env),
@@ -9454,6 +9464,8 @@ impl Engine {
                             let (t, h) = (self.checker_type(&tail)?, self.checker_type(&args[0])?);
                             return err(format!("cannot use {t} where List {h} is required"));
                         }
+                        // (A tail written as a term stays it, for debug.)
+                        Ok(_) if matches!(&*tail, Value::Thunk(_, Some(_))) => tail.clone(),
                         other => other?,
                     }
                 } else {

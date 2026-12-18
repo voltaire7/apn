@@ -82,7 +82,7 @@ repl-regressions.jsonl 1-10
 repl-session.jsonl 1
 scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
-semantics.jsonl 1-101 103-111 115 117-172
+semantics.jsonl 1-111 115 117-172
 single-field-assignment.jsonl 1-9
 sk.jsonl 1-14
 slot-replacement.jsonl 1-14
