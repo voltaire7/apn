@@ -142,16 +142,22 @@ accept (x : Dynamic) = x               # explicit dynamic parameter
 accept "hello"
 ```
 
-Operations on a Dynamic value remain dynamic. To return to a concrete type,
-apply its constructor or a function contract. Existing converting patterns,
-such as `(x : Int)`, also perform this runtime check. A variant pattern such as
-`Some x` does not validate an inferred payload type merely by matching its tag.
-An ordinary parameter whose type was inferred does not gain a hidden conversion:
+A `Dynamic` value is checked at its first use: a function given one checks it
+against its parameter's type at that call, and the call has the function's
+result type, as with any other argument. An operator is such a function, so
+`(123 : Dynamic) + 321` is a `Number` (the `Dynamic` checked to be a number at
+the `+`), and giving it where a `String` is needed is a static error. Only what
+takes any value passes a `Dynamic` on as it is: a type variable's parameter
+(`id`, `Some`, a list's item), `(x : Dynamic)`, a constructor's `Dynamic`
+field. An ascription (`(value : Int)`), a constructor or a function contract
+checks it the same way. A variant pattern such as `Some x` does not validate an
+inferred payload type merely by matching its tag.
 
 ```apn
 square x = x == 0 ? 0 : x * x
-# square (Dynamic 2)                  # static error
-square ((2 : Dynamic) : Int)          # 4
+square (2 : Dynamic)                  # 4: checked to be a number at the call
+func = (123 : Dynamic) + 321          # a Number
+# func ++ "!"                         # static error: a Number is no String
 ```
 
 A `(x : Dynamic)` parameter changes how `x` is checked, but does not hide unrelated

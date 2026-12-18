@@ -11,6 +11,6 @@ print (increment 41)                     # 42
 # ((Int -> Int) bad) <- return (Dynamic (x -> "hello"))
 # bad 1
 
-# This fails checking: the inferred parameter has no runtime conversion.
-# square x = x == 0 ? 0 : x * x
-# square (Dynamic 2)
+# A Dynamic is checked at its first call: square's parameter is a number.
+square x = x == 0 ? 0 : x * x
+print (square (2 : Dynamic))             # 4
