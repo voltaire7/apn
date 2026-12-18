@@ -11,10 +11,10 @@ const signatures = `[
     answer = ffi.function [] Int32
     text_length = ffi.function [String] Int32
     greeting = ffi.function [] String
-    increment = ffi.function [Pointer] []
+    increment = ffi.function [Pointer] (IO [])
     echo_pointer = ffi.function [Pointer] Pointer
     tick = ffi.function [] Int32
-    tick_void = ffi.function [] []
+    tick_void = ffi.function [] (IO [])
     cell_pointer = ffi.function [] Pointer
     cell_value = ffi.function [] Int32
     null_pointer = ffi.function [] Pointer
@@ -42,7 +42,8 @@ for (const [name, body, expected] of [
     ['float32', 'c.half_f32 .5', '0.25 : Float32'],
     ['booleans', 'c.invert True', 'False : Bool'],
     ['no C arguments', 'c.answer', '42 : Int32'],
-    ['bare C action repeats', 'c.tick_void\nc.tick_void\nc.cell_value', '2 : Int32'],
+    ['bare C action repeats', 'c.tick_void\nc.tick_void\nreturn c.cell_value', '2 : Int32'],
+    ['an IO call is an action, run each time it runs', 'act = c.tick_void\nact\nact\nreturn c.cell_value', '2 : Int32'],
     ['bare C calls in arithmetic', 'c.tick + c.tick', '3 : Int32'],
     ['bare C call shares an argument thunk', 'twice x = x + x\ntwice c.tick', '2 : Int32'],
     ['unused bare C calls remain lazy', 'unused = [c.tick]\nc.cell_value', '0 : Int32'],
@@ -50,10 +51,10 @@ for (const [name, body, expected] of [
     ['UTF8 result', 'c.greeting', '"hello from C" : String'],
     ['null pointer', 'isType Pointer c.null_pointer', 'True : Bool'],
     ['managed pointer mutation', 'p = ffi.allocate Int32 1\nset p $ 41\nc.increment p\nreturn (ffi.peek Int32 p)', '42 : Int32'],
-    ['byte offset', 'p = ffi.allocate Int32 2\nffi.poke Int32 9 (ffi.offset 4 p)\nffi.peek Int32 (ffi.offset 4 p)', '9 : Int32'],
+    ['byte offset', 'p = ffi.allocate Int32 2\nffi.poke Int32 9 (ffi.offset 4 p)\nreturn (ffi.peek Int32 (ffi.offset 4 p))', '9 : Int32'],
     ['pointer identity through C', 'p = ffi.allocate Int32 1\nc.echo_pointer p == p', 'True : Bool'],
-    ['external C memory writes', 'p = c.cell_pointer\nffi.poke Int32 42 p\nc.cell_value', '42 : Int32'],
-    ['pointer keeps argument alive', 'p = c.echo_pointer (ffi.allocate Int32 1)\nc.increment p\nffi.peek Int32 p', '1 : Int32'],
+    ['external C memory writes', 'p = c.cell_pointer\nffi.poke Int32 42 p\nreturn c.cell_value', '42 : Int32'],
+    ['pointer keeps argument alive', 'p = c.echo_pointer (ffi.allocate Int32 1)\nc.increment p\nreturn (ffi.peek Int32 p)', '1 : Int32'],
 ] as const) {
     Deno.test({ name: `C interop: ${name}`, ignore: !library, fn() {
         const actual = run(call(body));
@@ -100,7 +101,7 @@ Deno.test({ name: 'escaped lazy nullary C action rejects use after library closu
     throw new Error('Expected closed-library error');
 } });
 
-Deno.test({ name: "C interop: a field's name is its symbol's, backticked or read by a string", ignore: !library, fn() {
-    const result = run('ffi.withLibrary library [`add` = ffi.function [Int32,Int32] Int32] c -> c "add" 20 22');
+Deno.test({ name: "C interop: a field's name is its symbol's, read by a string too", ignore: !library, fn() {
+    const result = run('ffi.withLibrary library [add = ffi.function [Int32,Int32] Int32] c -> c "add" 20 22');
     if (result !== "42 : Int32") throw new Error(result);
 } });

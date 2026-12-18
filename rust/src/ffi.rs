@@ -81,6 +81,15 @@ fn type_name(e: &mut Engine, v: &V) -> Result<String> {
     }
 }
 
+// A result descriptor: a C type, or IO of one for a call that is an action.
+fn result_of(e: &mut Engine, v: &V) -> Result<(String, bool)> {
+    let t = e.force(v)?;
+    match &*t {
+        Value::Type(ty) if &*ty.name == "IO" && ty.family.is_none() && ty.arguments.len() == 1 => Ok((type_name(e, &ty.arguments[0])?, true)),
+        _ => Ok((type_name(e, &t)?, false)),
+    }
+}
+
 fn pointer(e: &mut Engine, v: &V) -> Result<Rc<Pointer>> {
     let x = e.force(v)?;
     let Value::Pointer(p) = &*x else { return fail("expected Pointer") };
@@ -318,7 +327,7 @@ fn with_library(e: &mut Engine, args: &[V]) -> Result<V> {
         Value::Record(fields) => fields.clone(),
         _ => return fail("withLibrary expects a record of function signatures"),
     };
-    let mut signatures: Vec<(Rc<str>, Vec<String>, String)> = vec![];
+    let mut signatures: Vec<(Rc<str>, Vec<String>, String, bool)> = vec![];
     for (symbol, raw) in definitions {
         if signatures.iter().any(|(s, ..)| *s == symbol) {
             return fail(format!("duplicate C symbol {}", crate::json::quote(&symbol)));
@@ -335,8 +344,8 @@ fn with_library(e: &mut Engine, args: &[V]) -> Result<V> {
         if types.iter().any(|t| t == "[]") {
             return fail(format!("{symbol}: [] is a result descriptor; use [] for no C parameters"));
         }
-        let result = type_name(e, &result.1.clone())?;
-        signatures.push((symbol, types, result));
+        let (result, action) = result_of(e, &result.1.clone())?;
+        signatures.push((symbol, types, result, action));
     }
     let resolved = if path.starts_with('/') || e.source_dir.as_os_str() == "." { path.clone() } else { e.source_dir.join(&path).display().to_string() };
     let c_path = CString::new(resolved).unwrap_or_default();
@@ -348,14 +357,14 @@ fn with_library(e: &mut Engine, args: &[V]) -> Result<V> {
     }
     let owner = Rc::new(Cell::new(false));
     let mut bindings: Vec<(Rc<str>, V)> = vec![];
-    for (symbol, parameters, result) in signatures {
+    for (symbol, parameters, result, action) in signatures {
         let name = CString::new(symbol.as_bytes()).unwrap_or_default();
         let address = unsafe { dlsym(handle, name.as_ptr()) };
         if address.is_null() {
             unsafe { dlclose(handle) };
             return fail(format!("cannot find {} in {}", crate::json::quote(&symbol), crate::json::quote(&path)));
         }
-        bindings.push((symbol.clone(), e.foreign(symbol, address as usize, parameters, result, owner.clone())));
+        bindings.push((symbol.clone(), e.foreign(symbol, address as usize, parameters, result, owner.clone(), action)));
     }
     // (The callback's result is demanded while the library is open; one that
     // escapes later finds it closed.)

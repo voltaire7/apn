@@ -2403,7 +2403,8 @@ There is no `Unit` type or separate unit value. `[]` is the ordinary empty list
 and the result of empty `()` / `{}` blocks, printing, mutation, and other
 operations with no useful result. Blocks remain executable expressions.
 The REPL displays an empty-list result as `[]`. Use `[]` for an explicitly
-ignored argument. C interop uses `ffi.function parameters []` for `void`.
+ignored argument. C interop uses `ffi.function parameters []` for `void`, and
+`ffi.function parameters (IO [])` for a call run as a statement.
 
 Falsy values are `False`, numeric zero (including complex zero), floating NaN,
 empty strings, empty lists, empty records, empty HashMaps, and null pointers.

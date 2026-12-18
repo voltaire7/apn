@@ -366,8 +366,8 @@ reasons:
   `intrinsics.import`, `intrinsics.readFileFrom`, and the standard library's
   `readFile`, `readStdin`, `getArgs`, `sendRequest` (behind `http`'s
   `fetch`, which reads its options in APN), `bracket`, `withFile`,
-  `entropy`, `currentTime`, `zoneOffset` and the C interface (`withLibrary`,
-  `allocate`, `peek`, `poke`, `offset`, `nullPointer`). Each is an action, a
+  `entropy`, `currentTime`, `zoneOffset` and the C interface's `withLibrary`,
+  `poke` and calls declared `IO T` (`docs/c-interop.md`). Each is an action, a
   function of the world: `print x` is `IO (world -> [[], write (to String x ++
   "\n") world])` for the world's `write`.
 - **Evaluation order**: `intrinsics.seq a b` (`std/function`'s `seq`) is `b`

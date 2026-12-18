@@ -17,10 +17,13 @@ accessed with `c.add` or `c "add"` (a symbol that is not a name is backticked,
 APN; it builds `[parameters = ..., result = ...]`. `withLibrary` is an action:
 running it loads the library, passes a record of curried functions to its
 callback, runs the callback's result if that is an action, and closes the
-library in `finally`, including after an APN error. C calls themselves are not
-wrapped in IO: they run where they are evaluated, an escape hatch from purity
-(as are `allocate`, `peek` and `poke`); keep them inside the callback's
-do-block. Relative paths resolve against the APN
+library in `finally`, including after an APN error. A signature says whether
+its call is an action, as Haskell's foreign imports do: a result written
+`IO T` (`ffi.function [Pointer] (IO [])`) makes each call an action, which a
+statement or `<-` runs, calling C each time it runs; any other result makes a
+plain function, called where its value is needed. Declare `IO` for C whose
+effects must happen in order (drawing, writing memory, counters), and a plain
+result for C that computes a value. Relative paths resolve against the APN
 source directory (the working directory in the REPL).
 
 ## Try it
@@ -36,9 +39,10 @@ From the repository root, with Deno and a C compiler on PATH:
 The scripts support macOS and Linux and build temporary shared libraries with
 `cc`. The demo exercises integers, strings and writable pointers. The
 donut follows the torus projection and luminance algorithm from the original C
-example: C renders/paces a frame; APN calculates angles and consumes frames with
-lazy `map` and `takeWhile`. It fits within the current terminal on startup and
-restores its alternate screen/cursor on completion, interruption, or unloading.
+example: C renders/paces a frame; APN calculates angles and runs one frame
+action after another until C answers False (after Ctrl+C) or the frames end.
+It fits within the current terminal on startup and restores its alternate
+screen/cursor on completion, interruption, or unloading.
 
 ## Permissions
 
@@ -79,6 +83,7 @@ and signatures you trust. See [Deno FFI](https://docs.deno.com/runtime/fundament
 | `Pointer` | pointer | Opaque address, including null |
 | `String` | `const char *` | NUL-terminated UTF-8 |
 | `[]` | `void` return | Result only; use `[]` for no parameters |
+| `IO T` | result `T` | Result only: the call is an action yielding `T` |
 
 Native numeric results retain their APN type: `add` above returns `42`, an `Int32`.
 Arguments convert only without loss. Out-of-range integers and lossy float
@@ -87,17 +92,20 @@ ascription requires lossless conversion even for bare literals. Unbounded `Int`,
 numbers, and aggregate numeric types are not C ABI descriptors. Match platform
 `long` and `size_t` to the appropriate fixed width yourself.
 
-A C function with no parameters is a zero-argument APN action:
+A C function with no parameters is used without arguments (`c.greeting []` is
+an error). Declared with a plain result, it is called where its value is
+needed, again at each use (`print c.greeting`); unused lazy expressions do not
+call it. Declared `IO T`, it is an action:
 
 ```apn
 # greeting: ffi.function [] String
+# donut_finish: ffi.function [] (IO [])
 print c.greeting
+c.donut_finish                 # a statement runs it
 ```
 
-A bare `c.donut_finish` statement calls it. In `print c.greeting`, APN calls
-`greeting` when its value is needed. Separate calls repeat their effects; unused
-lazy expressions do not run them; it takes no argument (`c.greeting []` is an
-error). Functions with parameters keep normal curried application.
+Functions with parameters keep normal curried application, and one declared
+`IO T` is an action once given all its arguments.
 
 Input strings are temporary UTF-8 buffers valid for the duration of that call;
 C must not retain them. Embedded NULs are rejected. Returned String pointers must
@@ -111,9 +119,9 @@ or memory with an explicit native ownership protocol.
 ffi <- import "std/ffi"
 p = ffi.allocate Int32 2
 set p $ 41
-ffi.peek Int32 p                # 41
+print (ffi.peek Int32 p)                    # 41
 ffi.poke Int32 99 (ffi.offset 4 p)
-ffi.peek Int32 (ffi.offset 4 p) # 99
+print (ffi.peek Int32 (ffi.offset 4 p))     # 99
 ```
 
 `p = ffi.allocate ...` retains the same allocation on repeated use, like a
@@ -124,7 +132,7 @@ Pointers do not implicitly dereference during arithmetic; use `peek` explicitly.
 | --- | --- |
 | `ffi.allocate Type count` | Zeroed, GC-managed memory for numeric/Bool scalars; maximum 64 MiB per allocation |
 | `ffi.peek Type pointer` | Read one scalar using native byte order |
-| `ffi.poke Type value pointer` | Write one scalar; returns [] |
+| `ffi.poke Type value pointer` | An action writing one scalar, as `set` is; yields [] |
 | `set pointer $ value` | Write using an APN allocation's element type |
 | `ffi.offset bytes pointer` | Nonnegative byte offset, retaining backing memory and remaining bounds |
 | `ffi.nullPointer []` | Null Pointer value |

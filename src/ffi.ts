@@ -19,6 +19,12 @@ function typeName(i: Interpreter, value: Value): string {
     if (type.kind !== "type" || type.family || !Object.hasOwn(abi, type.name)) return fail("expected a C-compatible type (use fixed-width integers, Float, Bool, String, Pointer or [])");
     return type.name;
 }
+// A result descriptor: a C type, or IO of one for a call that is an action.
+function resultOf(i: Interpreter, value: Value): { name: string; action: boolean } {
+    const type = i.demand(value);
+    if (type.kind === "type" && type.name === "IO" && !type.family && type.arguments?.length === 1) return { name: typeName(i, type.arguments[0]), action: true };
+    return { name: typeName(i, type), action: false };
+}
 function pointer(i: Interpreter, value: Value): NativePointer {
     const p = i.dataValue(value);
     if (p.kind !== "pointer") return fail("expected Pointer");
@@ -139,7 +145,7 @@ export function ffiNative(i: Interpreter, name: string, args: Value[]): Value {
     if (path.kind !== "string") return fail("withLibrary expects a library path string");
     const definitions = i.demand(args[1]);
     if (definitions.kind !== "record") return fail("withLibrary expects a record of function signatures");
-    const signatures = new Map<string, { parameters: string[]; result: string }>();
+    const signatures = new Map<string, { parameters: string[]; result: string; action: boolean }>();
     const foreign: Record<string, Deno.ForeignFunction> = Object.create(null);
     for (const [key, raw] of definitions.v) {
         const symbol = key;
@@ -150,8 +156,8 @@ export function ffiNative(i: Interpreter, name: string, args: Value[]): Value {
         if (!fields.has("parameters") || !fields.has("result")) return fail(`${symbol}: missing parameters or result`);
         const parameters = i.items(fields.get("parameters")!).map((p) => typeName(i, p));
         if (parameters.includes("[]")) return fail(`${symbol}: [] is a result descriptor; use [] for no C parameters`);
-        const result = typeName(i, fields.get("result")!);
-        signatures.set(key, { parameters, result });
+        const { name: result, action } = resultOf(i, fields.get("result")!);
+        signatures.set(key, { parameters, result, action });
         foreign[symbol] = { parameters: parameters.map((p) => abi[p] as Deno.NativeType), result: result === "String" ? "pointer" : abi[result] as Deno.NativeResultType };
     }
     const resolved = path.v.startsWith("/") || i.sourceDir === "." ? path.v : `${i.sourceDir}/${path.v}`;
@@ -161,9 +167,9 @@ export function ffiNative(i: Interpreter, name: string, args: Value[]): Value {
     const owner = { closed: false };
     const bindings: Value = { kind: "record", v: [...signatures].map(([key, signature]) => {
         const symbol = key;
-        const fn: Value = { kind: "native", name: symbol, arity: signature.parameters.length, applied: [], invoke: (values) => {
+        // (A call declared IO T is an action: running it calls C, each run again.)
+        const perform = (values: Value[]): Value => {
             if (owner.closed) return fail(`cannot call ${symbol}: library is closed`);
-            if (!signature.parameters.length && values.length) return fail(`${symbol} takes no arguments: a C function of none is called as it is used (c.f, not c.f [])`);
             const evaluated = signature.parameters.map((_, index) => i.demand(values[index]));
             const converted = signature.parameters.map((type, index) => encode(i, type, evaluated[index]));
             const call = library.symbols[symbol] as (...args: unknown[]) => unknown;
@@ -187,6 +193,10 @@ export function ffiNative(i: Interpreter, name: string, args: Value[]): Value {
                 }
             }
             return decoded;
+        };
+        const fn: Value = { kind: "native", name: symbol, arity: signature.parameters.length, applied: [], invoke: (values) => {
+            if (!signature.parameters.length && values.length) return fail(`${symbol} takes no arguments: a C function of none is called as it is used (c.f, not c.f [])`);
+            return signature.action ? { kind: "io", result: signature.result, run: () => perform(values) } : perform(values);
         } };
         return [key, fn];
     }) };

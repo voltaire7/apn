@@ -1135,8 +1135,8 @@ impl Engine {
 
     // A bound C function as APN calls it: a function of its parameters, or,
     // taking none, a value computed at each read (see reference).
-    pub fn foreign(&mut self, symbol: Rc<str>, address: usize, parameters: Vec<String>, result: String, owner: Rc<std::cell::Cell<bool>>) -> V {
-        let kind = NativeKind::Foreign { symbol: symbol.clone(), address, parameters: parameters.clone().into(), result: result.as_str().into(), owner: owner.clone() };
+    pub fn foreign(&mut self, symbol: Rc<str>, address: usize, parameters: Vec<String>, result: String, owner: Rc<std::cell::Cell<bool>>, action: bool) -> V {
+        let kind = NativeKind::Foreign { symbol: symbol.clone(), address, parameters: parameters.clone().into(), result: result.as_str().into(), owner: owner.clone(), action };
         Rc::new(Value::Native(Native { kind, arity: parameters.len() }, vec![]))
     }
     // The prelude's scope, where the standard names are bound.
@@ -3698,9 +3698,13 @@ impl Engine {
         let mut v = v.clone();
         loop {
             // (A C function of no arguments is called where it is read, again
-            // at each read: c.tick + c.tick calls it twice.)
-            if let Value::Native(Native { kind: NativeKind::Foreign { symbol, address, result, owner, .. }, arity: 0 }, _) = &*v {
+            // at each read: c.tick + c.tick calls it twice; one declared IO T
+            // is an action there, calling C each time it runs.)
+            if let Value::Native(Native { kind: NativeKind::Foreign { symbol, address, result, owner, action, .. }, arity: 0 }, _) = &*v {
                 let (symbol, address, result, owner) = (symbol.clone(), *address, result.clone(), owner.clone());
+                if *action {
+                    return Ok(Rc::new(Value::Io(Rc::new(move |e: &mut Engine| Ok(IoStep::Done(crate::ffi::invoke(e, &symbol, address, &[], &result, &owner, &[])?))))));
+                }
                 v = crate::ffi::invoke(self, &symbol, address, &[], &result, &owner, &[])?;
                 continue;
             }
@@ -4689,8 +4693,11 @@ impl Engine {
                         let f = f.clone();
                         Ok(Step::Val(f(self, args)?))
                     }
-                    NativeKind::Foreign { symbol, address, parameters, result, owner } => {
+                    NativeKind::Foreign { symbol, address, parameters, result, owner, action } => {
                         let (symbol, address, parameters, result, owner) = (symbol.clone(), *address, parameters.clone(), result.clone(), owner.clone());
+                        if *action {
+                            return Ok(self.action(move |e| Ok(IoStep::Done(crate::ffi::invoke(e, &symbol, address, &parameters, &result, &owner, &args)?))));
+                        }
                         Ok(Step::Val(crate::ffi::invoke(self, &symbol, address, &parameters, &result, &owner, &args)?))
                     }
                     NativeKind::Contract { target, from, to } => {
@@ -10459,6 +10466,18 @@ impl Engine {
             // (C interop's natives, values as in TypeScript; a static run
             // touches no memory and opens no library.)
             "withLibrary" | "allocate" | "peek" | "poke" | "offset" | "nullPointer" => {
+                // (withLibrary and poke are actions, as set is: running one
+                // opens the library or writes memory.)
+                if matches!(name, "withLibrary" | "poke") {
+                    let name = name.to_string();
+                    return Ok(self.action(move |e| {
+                        if e.checking.is_some() {
+                            return Err(e.unknown());
+                        }
+                        let given: Vec<V> = args.iter().map(fresh).collect();
+                        Ok(IoStep::Done(crate::ffi::native(e, &name, &given)?))
+                    }));
+                }
                 if self.checking.is_some() && !matches!(name, "nullPointer" | "offset") {
                     return Err(self.unknown());
                 }

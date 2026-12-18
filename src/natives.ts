@@ -81,7 +81,7 @@ export const ACTIONS = new Map(Object.entries({
     "intrinsics.import": "Module", "intrinsics.runFile": "a", "intrinsics.readFileFrom": "String", compile: "[]", print: "[]", debug: "[]",
     emit: "[]", repl: "[]", exit: "[]", set: "[]", while: "[]", for: "[]", readFile: "String",
     readStdin: "String", getArgs: "[String]", sendRequest: "Record", bracket: "a", withFile: "a",
-    withLibrary: "a", entropy: "Int", currentTime: "Int", zoneOffset: "Int",
+    withLibrary: "a", poke: "[]", entropy: "Int", currentTime: "Int", zoneOffset: "Int",
 }));
 // Natives the prelude defines in APN: the definition is what each one means, and
 // what the checker types; the interpreter and the checker's evaluator run the

@@ -612,9 +612,8 @@ green (AGENTS.md, Run / verify):
    the programs `tests/sk-test.ts` compares, and builds `lambda.md`'s table
    of trees. `tests/run-rust-pages` builds each Elm and browser example's
    page with both interpreters, runs them in headless Chrome and compares
-   their text (programs drawing on randomness left out). Not yet: a
-   block whose statement is a C call giving `[]` binds it in the list
-   monad, where TypeScript runs it as a statement.
+   their text (programs drawing on randomness left out). A C signature
+   whose result is `IO T` makes its calls actions, in both interpreters.
 
 The free-symbol sessions (`planned.jsonl`) pass only here; corpus sessions
 that expect the TypeScript interpreter's unbound-name error where 5b makes a

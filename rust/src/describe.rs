@@ -857,8 +857,9 @@ impl<'a> D<'a> {
                     NativeKind::Constructor { .. } => self.fresh(),
                     NativeKind::Host { .. } | NativeKind::Run(_) => self.fresh(),
                     // (A C function: its parameter and result types.)
-                    NativeKind::Foreign { parameters, result, .. } => {
+                    NativeKind::Foreign { parameters, result, action, .. } => {
                         let r = self.named(result, vec![]);
+                        let r = if *action { self.named("IO", vec![r]) } else { r };
                         parameters.iter().rev().fold(r, |to, p| {
                             let from = self.named(p, vec![]);
                             self.arrow(from, to)
