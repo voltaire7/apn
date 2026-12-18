@@ -13,7 +13,7 @@ compile.jsonl 1-8
 complex-literal.jsonl 1-13
 composition.jsonl 1-15
 computed-assignment.jsonl 1-35
-constructor-function.jsonl 1-58
+constructor-function.jsonl 1-59
 continuation-lines.jsonl 1-8
 conversion.jsonl 1-29
 core.jsonl 1-208

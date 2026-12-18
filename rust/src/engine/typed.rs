@@ -189,6 +189,24 @@ impl Engine {
         }
     }
 
+    // Whether a program's to instance converts to a type (to Int East = 1
+    // makes East : Int 1): its first parameter takes the type.
+    fn declares_conversion(&mut self, t: &V) -> Result<bool> {
+        let joined = self.attachments.get(&FnKey::Native("to".into())).cloned().unwrap_or_default();
+        for (g, _, _) in joined {
+            if let Value::Clauses(cf, _) = &*g {
+                for c in &cf.clauses {
+                    let Some(p) = c.params.first() else { continue };
+                    let mut binds = vec![];
+                    if self.matches(p, t, &cf.env, &mut binds).unwrap_or(true) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     // The types a one-of variable may be, while no use has decided it.
     fn allowed_types(&self, t: &V) -> Option<Vec<V>> {
         let id = var_id(&self.decided_type(t))?;
@@ -617,7 +635,7 @@ impl Engine {
         // adds: only one that converts from nothing else refuses by type
         // alone. A String takes a list of Chars.)
         let scalar = ["Bool", "Char", "String"].iter().any(|n| is_named(&wanted, n)) || self.within(&wanted, &number)?;
-        if !scalar {
+        if !scalar || self.declares_conversion(t)? {
             return Ok(None);
         }
         if is_named(&wanted, "String") {

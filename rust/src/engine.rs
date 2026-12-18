@@ -3747,7 +3747,11 @@ impl Engine {
                 }).collect();
                 let f = Rc::new(Value::Clauses(Rc::new(ClauseFn { name: "to".into(), clauses, arity: 2, env: family.env.clone(), fallback: None, shape: Default::default() }), vec![]));
                 let written = Rc::as_ptr(&env.root()) as usize;
-                self.attachments.entry(FnKey::Native("to".into())).or_default().push((f, written, "to".into()));
+                // (Given by declaration, it yields to an instance the program
+                // writes, before or after: to Int West = 9 wins. Instances are
+                // tried newest first, so it goes first, under the type's name,
+                // so no clause the program writes joins it.)
+                self.attachments.entry(FnKey::Native("to".into())).or_default().insert(0, (f, written, def.name.clone()));
             }
             return Ok(None);
         }

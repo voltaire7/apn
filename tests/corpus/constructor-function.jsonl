@@ -56,3 +56,4 @@
 {"test":"capitalized definitions reject (checked=false): x = 5 : Bool\nx","checked":false,"steps":[{"source":"x = 5 : Bool\nx","stdout":"","error":"runtime: Int is not a Bool"}]}
 {"test":"capitalized definitions reject (checked=false): y : Bool = Int\ny","checked":false,"steps":[{"source":"y : Bool = Int\ny","stdout":"","error":"runtime: Type is not a Bool"}]}
 {"test":"capitalized definitions reject (checked=false): Box (v : Int) = _\ng (b : Box Int) = b\ng 3","checked":false,"steps":[{"source":"Box (v : Int) = _\ng (b : Box Int) = b\ng 3","stdout":"","error":"runtime: no clause of 'g' matches the given arguments"}]}
+{"test":"an enumeration's to instance by declaration yields to the program's","checked":true,"steps":[{"source":"Dir = East | West\nto Int East = 7\nto Int West = 9\nx : Int = West\nprint [x, to Int East]\nCompass = North | South\nprint (to Int South)","stdout":"[9,7]\n1\n"}]}
