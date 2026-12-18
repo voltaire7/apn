@@ -25,6 +25,10 @@ pub struct Response {
     pub body: String,
 }
 
+fn interrupted() -> bool {
+    crate::engine::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn send(request: &Request) -> Result<Response, String> {
     let mut url = request.url.clone();
     let mut method = request.method.clone();
@@ -180,8 +184,26 @@ fn plain(url: &str, method: &str, headers: &[(String, String)], body: Option<&st
         text.push_str(b);
     }
     stream.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    // (Read in short waits, so that Ctrl+C stops a slow answer.)
+    let deadline = limit.map(|t| std::time::Instant::now() + t);
+    stream.set_read_timeout(Some(Duration::from_millis(50))).map_err(|e| e.to_string())?;
     let mut raw = vec![];
-    stream.read_to_end(&mut raw).map_err(|e| if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) { format!("timed out after {timeout} ms") } else { e.to_string() })?;
+    let mut buffer = [0u8; 65536];
+    loop {
+        if interrupted() {
+            return Err("interrupted".into());
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&buffer[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
+                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                    return Err(format!("timed out after {timeout} ms"));
+                }
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
     let end = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("the response has no headers")?;
     let head = String::from_utf8_lossy(&raw[..end]).into_owned();
     let mut rest = raw[end + 4..].to_vec();
@@ -249,6 +271,19 @@ fn curl(url: &str, method: &str, headers: &[(String, String)], body: Option<&str
     let mut child = command.spawn().map_err(|_| "HTTPS needs curl on this host (Rust's standard library has no TLS)".to_string())?;
     if let (Some(b), Some(mut input)) = (body, child.stdin.take()) {
         input.write_all(b.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    // (Waited for in short steps, so that Ctrl+C stops it.)
+    loop {
+        if interrupted() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err("interrupted".into());
+        }
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     let received = std::fs::read(&body_file).unwrap_or_default();

@@ -441,6 +441,10 @@ impl Engine {
                 c.probing = true;
                 std::mem::take(&mut c.cells)
             });
+            // (A probe is a guess at what a call might do: it gets a budget
+            // of its own, a part of the check's.)
+            let budget = self.budget;
+            self.budget = Some(budget.map_or(PROBE_STEPS, |b| b.min(PROBE_STEPS)));
             let r = self.explore(&mut |e: &mut Engine| {
                 let v = e.eval(&body, &here)?;
                 let v = e.reference(&v)?;
@@ -449,6 +453,8 @@ impl Engine {
                 }
                 Ok(())
             });
+            let used = PROBE_STEPS - self.budget.unwrap_or(0).min(PROBE_STEPS);
+            self.budget = budget.map(|b| b.saturating_sub(used));
             if let (Some(c), Some(written)) = (self.checking.as_mut(), written) {
                 c.probing = false;
                 c.cells = written;
@@ -3722,9 +3728,13 @@ impl Engine {
                     v = x;
                     continue;
                 }
+                // (A value that needs itself, x = x, never finishes: that is
+                // its meaning, so it runs until interrupted.)
                 Thunk::Busy => {
                     *cell.borrow_mut() = Thunk::Busy;
-                    return err("call stack overflow");
+                    loop {
+                        self.tick()?;
+                    }
                 }
                 Thunk::Pending(e, env) => match self.eval(&e, &env).and_then(|x| self.reference(&x)) {
                     Ok(x) => x,
@@ -5531,9 +5541,9 @@ impl Engine {
 
     // One step of the run's budget, if it has one.
     fn tick(&mut self) -> Result<()> {
-        // (Ctrl+C in a REPL's evaluation stops it there.)
+        // (Ctrl+C in a REPL's evaluation stops it there, the static check
+        // before it as well as the run: the flag stays until the REPL takes it.)
         if INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
-            INTERRUPTED.store(false, std::sync::atomic::Ordering::Relaxed);
             return err("interrupted");
         }
         if let Some(b) = &mut self.budget {
@@ -10499,7 +10509,7 @@ impl Engine {
                     if e.checking.is_some() {
                         return Err(e.unknown());
                     }
-                    let r = crate::http::send(&request).map_err(|m| runtime(format!("fetch: {}: {}", request.url, m)))?;
+                    let r = crate::http::send(&request).map_err(|m| if m == "interrupted" { runtime(m) } else { runtime(format!("fetch: {}: {}", request.url, m)) })?;
                     let headers = list_of(r.headers.iter().map(|(k, v)| list_of(vec![string(k), string(v)])).collect());
                     Ok(IoStep::Done(Rc::new(Value::Record(vec![
                         ("status".into(), int(r.status as i64)),
@@ -12072,6 +12082,7 @@ struct Checking {
 }
 // How far a static run goes before it gives up deciding.
 const CHECK_STEPS: u64 = 2_000_000;
+const PROBE_STEPS: u64 = 100_000;
 // A failure of a value (its length, its range, a call that fails on it),
 // which one path's choices may cause, as opposed to a type's.
 fn value_failure(m: &str) -> bool {
