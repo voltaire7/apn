@@ -78,6 +78,9 @@ pub struct Engine {
     pub checked: bool,
     // Whether functions run as their trees of S and K (apn --sk, sk.rs).
     pub sk: bool,
+    // Whether membership is being decided without casting (isType: 1.0 is
+    // no Int), which the program's own code, forced meanwhile, does not see.
+    exact: bool,
     // The source of each program run that succeeded, in order: what compile
     // replays (compile.rs).
     pub sources: Vec<String>,
@@ -212,7 +215,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, sk: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, sk: false, exact: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -2923,10 +2926,14 @@ impl Engine {
                 return Ok(false);
             }
         }
-        // (Belonging is decided whole: what the member converts as it is
-        // read, a field or an item, is read here; a type of lists unfolds
-        // along the value, an endless one too.)
-        self.item_of(&t, v)
+        // (Belonging is decided whole, without casting: a field or an item
+        // is read here as membership reads it, 1.0 being no Int and a record
+        // no HashMap; a type of lists unfolds along the value, an endless
+        // one too.)
+        let exact = std::mem::replace(&mut self.exact, true);
+        let r = self.item_of(&t, v);
+        self.exact = exact;
+        r
     }
     // Whether one of code's first items is a binding, in scope after it.
     fn binds_before(&mut self, code: &V, at: usize) -> Result<bool> {
@@ -3797,7 +3804,12 @@ impl Engine {
                         self.tick()?;
                     }
                 }
-                Thunk::Pending(e, env) => match self.eval(&e, &env).and_then(|x| self.reference(&x)) {
+                Thunk::Pending(e, env) => match {
+                    let exact = std::mem::replace(&mut self.exact, false);
+                    let r = self.eval(&e, &env).and_then(|x| self.reference(&x));
+                    self.exact = exact;
+                    r
+                } {
                     Ok(x) => x,
                     Err(error) => {
                         *cell.borrow_mut() = Thunk::Pending(e, env);
@@ -7803,6 +7815,7 @@ impl Engine {
                 // record is its pairs, [a = 1] is [["a", 1]].)
                 let x = match &*x {
                     Value::Pending(_) => self.realize(&x, "List")?,
+                    Value::Record(_) if self.exact => return Ok(None),
                     _ => self.as_pairs(&x)?,
                 };
                 if !self.is_list(&x)? {
@@ -7835,7 +7848,7 @@ impl Engine {
             // each value a v converted when read; a type variable or _ checks
             // nothing.)
             "HashMap" => {
-                if !matches!(&*x, Value::Map(_) | Value::Record(_)) && !self.is_list(&x)? {
+                if !matches!(&*x, Value::Map(_) | Value::Record(_)) && !self.is_list(&x)? || self.exact && !matches!(&*x, Value::Map(_)) {
                     return Ok(None);
                 }
                 let pairs = self.associations(&x)?;
@@ -8501,6 +8514,18 @@ impl Engine {
     // code made one, a number made a Char.
     fn cast(&mut self, name: &str, v: &V) -> Result<V> {
         let x = self.force(v)?;
+        // (Membership without casting: a number is of its own type only.)
+        if self.exact && !numbers::NUMERIC_CLASSES.contains(&name) {
+            let wanted = if name == "Float64" { "Float" } else { name };
+            let own = match &*x {
+                Value::Num(n, t) => numbers::numeric_type(n, t.as_deref()),
+                Value::Char(_) => "Char",
+                _ => "",
+            };
+            if own != wanted {
+                return err(format!("{own} is no {name}"));
+            }
+        }
         let (n, given) = match &*x {
             Value::Num(n, t) => (n.clone(), t.clone()),
             Value::Char(c) => (Numeric::Int(BigInt::from_i64(*c as i64)), Some("Char".into())),

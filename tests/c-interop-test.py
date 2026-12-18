@@ -2,12 +2,15 @@
 and runs this with its path. Each case runs in ./apn inside withLibrary."""
 import os
 import pathlib
+import shlex
 import subprocess
 import sys
 import tempfile
 
 root = pathlib.Path(__file__).resolve().parent.parent
 library = sys.argv[1]
+# (The interpreter to run, APN naming another: an emulated build, say.)
+APN = shlex.split(os.environ["APN"]) if "APN" in os.environ else [str(root / "apn")]
 SIGNATURES = """[
     add = ffi.function [Int32,Int32] Int32
     echo_u64 = ffi.function [UInt64] UInt64
@@ -39,7 +42,7 @@ def run(program):
     with tempfile.NamedTemporaryFile("w", suffix=".apn", delete=False) as f:
         f.write(source)
     try:
-        r = subprocess.run([str(root / "apn"), f.name], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(APN + [f.name], capture_output=True, text=True, timeout=120)
     finally:
         os.unlink(f.name)
     if r.returncode != 0:
