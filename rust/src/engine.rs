@@ -8242,6 +8242,13 @@ impl Engine {
                     if self.checking.is_some() && !union {
                         return err(format!("cannot use {} where {} is required", given, show::render(self, &tf, false)?));
                     }
+                    // (An indexed family's value of other indices: expected
+                    // Vec 3 Int, got Vec 4 Int.)
+                    if let (Value::Type(u), Value::Variant { family: Some(g), .. }) = (&*tf, &*self.force(&v)?) {
+                        if u.family.as_ref().is_some_and(|f| Rc::ptr_eq(f, g) && f.def.variants.iter().any(|w| w.result.is_some())) {
+                            return err(format!("expected {}, got {given}", show::render(self, &tf, false)?));
+                        }
+                    }
                     err(format!("{} is not {} {}", given, if union { "one of" } else { "a" }, show::render(self, &tf, false)?))
                 }
             },
