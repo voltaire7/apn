@@ -6164,7 +6164,10 @@ impl Engine {
                 Ok(found.unwrap_or_else(|| type_named("a")))
             });
             let Step::Val(v) = self.typed_action(result, move |e| {
+                // (What m yields is referenced before f takes it: x <- m is
+                // m >>= x -> ..., and return (c + 0) reads c as it runs.)
                 let r = e.run_io(m.clone())?;
+                let r = e.reference(&r)?;
                 let g = e.force(&f)?;
                 if !Engine::callable(&g) {
                     return err(format!("'>>=' needs a function on its right, not a {}", value_noun(&g)));
