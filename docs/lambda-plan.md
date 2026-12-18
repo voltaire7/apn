@@ -679,7 +679,18 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    constraint (`size r = r.width * r.height`). A call that repeats the
    argument types of one in progress of the same function gives a variable for
    its result, unified with what the clauses give once the outer call ends
-   (`len`'s `1 + len rest` settles at `Int`). Proposed, not yet confirmed: a
+   (`len`'s `1 + len rest` settles at `Int`). Started (`engine/typed.rs`):
+   a probed function's parameters are type variables (`?0`) or the types
+   written with them; the one case of a native that fits decides a variable,
+   several leave it one of the types they took it as (`allowed`), a later use
+   none fits being the error; a single clause's typed parameter decides one,
+   overloads' do not; applying an unknown (a field, a parameter called) gives
+   a fresh variable; values nothing reads are computed apart at the end of
+   their scope (`check_unforced`). Approximations to replace: a typed pattern
+   refuses by type alone only for `Bool`, `Char`, `String` and numbers, the
+   types no conversion reaches that the checker can name (`to` instances a
+   program adds are not consulted); field reads give no record constraint;
+   recursion does not settle a result variable yet. Proposed, not yet confirmed: a
    parameter used at two types is their union (`m g = [g 1, g "a"]` takes `g :
    (Int | String) -> b`, so `m (x -> 0)` checks and `m (x -> x + 1)` fails at
    its call); clauses that cannot cover their argument's type are an error

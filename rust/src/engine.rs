@@ -415,8 +415,10 @@ impl Engine {
             }
             Ok(())
         });
-        // (Then each function the run did not call, run on what it cannot
-        // know: its parameters.)
+        // (Then each value the program binds that nothing read, and each
+        // function the run did not call, run on what it cannot know: its
+        // parameters.)
+        let result = result.and_then(|()| self.check_unforced(&env, &outer));
         let result = result.and_then(|()| self.probe_uncalled(&env, &outer));
         // (Then every name the program reads, run or not, must be bound.)
         let result = result.and_then(|()| {
@@ -486,6 +488,11 @@ impl Engine {
             for p in &params {
                 for n in pattern_names(p).into_iter().chain(free_heads(p)) {
                     here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
+                }
+                // (A parameter is of a type its uses decide, one written with a
+                // type of that type: (name : String) is a String.)
+                if let Some((n, t)) = self.parameter_type(p, &at)? {
+                    here.set(&n, typed::of_type(t));
                 }
                 // (A parameter of a record type is a record of its fields,
                 // what each holds unknown: (q : Quote) has Quote's fields.)
@@ -2506,11 +2513,21 @@ impl Engine {
                 None => vec![],
             };
             let mut fits = true;
-            for (p, a) in c.params.iter().zip(args) {
-                if !self.matches_or_choose(p, a, &cf.env, &mut binds)? {
-                    fits = false;
-                    break;
+            let single = cf.clauses.len() == 1 && cf.fallback.is_none();
+            let was = self.checking.as_mut().map(|c| std::mem::replace(&mut c.constraining, single));
+            let matched = (|| -> Result<bool> {
+                for (p, a) in c.params.iter().zip(args) {
+                    if !self.matches_or_choose(p, a, &cf.env, &mut binds)? {
+                        return Ok(false);
+                    }
                 }
+                Ok(true)
+            })();
+            if let (Some(c), Some(was)) = (&mut self.checking, was) {
+                c.constraining = was;
+            }
+            if !matched? {
+                fits = false;
             }
             if !fits || !self.consistent(&binds)? {
                 continue;
@@ -4145,8 +4162,13 @@ impl Engine {
                     for (n, s) in stmts.iter().enumerate() {
                         let last = n == stmts.len() - 1;
                         if last && !binds(s) {
-                            let v = self.eval(s, &child)?;
-                            result = Some(self.reference(&v)?);
+                            // (The values bound are typed whatever the last
+                            // statement's is: one only the run knows too.)
+                            let v = self.eval(s, &child).and_then(|v| self.reference(&v));
+                            if v.is_err() {
+                                self.check_unforced(&child, &env)?;
+                            }
+                            result = Some(v?);
                             break;
                         }
                         // (A definition last gives what it binds, as code's
@@ -4163,6 +4185,7 @@ impl Engine {
                         }
                         self.run_statement(s, &mut child)?;
                     }
+                    self.check_unforced(&child, &env)?;
                     return Ok(result.unwrap_or_else(nil));
                 }
                 Expr::StmDef { .. } | Expr::TypeDef(_) => return err("internal error: a definition used as an expression"),
@@ -4963,7 +4986,16 @@ impl Engine {
     }
 
     pub fn apply(&mut self, f: &V, arg: V) -> Result<Step> {
-        let f = self.force(f)?;
+        // (What applying a value only the run knows gives, a field of a
+        // record or a function parameter's result, is of a type of its own,
+        // not the applied value's.)
+        let f = match self.force(f) {
+            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && self.checking.is_some() => {
+                let t = self.fresh_var();
+                return Ok(Step::Val(typed::of_type(t)));
+            }
+            r => r?,
+        };
         match &*f {
             Value::Closure { params, at, body, env, applied } => {
                 if let Some(c) = &mut self.checking {
@@ -5828,6 +5860,13 @@ impl Engine {
     pub fn matches(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
         // (A static run decides a typed pattern on a value only the run knows
         // by the value's type.)
+        // (A value known to be a list that is not [] is a head and a tail:
+        // x :: xs takes it, each of the list's item type.)
+        if let (Some(_), Pattern::Cons { head, tail, .. }) = (&self.checking, p) {
+            if let Some((h, t)) = self.typed_cons(v)? {
+                return Ok(self.matches(head, &h, env, binds)? && self.matches(tail, &t, env, binds)?);
+            }
+        }
         if self.checking.is_some() {
             let typed = match p {
                 Pattern::Constr { tag, args, typed: true, .. } if args.len() == 1 => env.get(tag).map(|t| (t, &args[0])),
@@ -12242,6 +12281,15 @@ struct Checking {
     // choices this path met (the one taken, and how many it had).
     plan: Vec<usize>,
     path: Vec<(usize, usize)>,
+    // Type variables (a parameter of a function probed, ?0 ?1 ...): the
+    // type each turned out to be, once a use decides it.
+    vars: Vec<Option<V>>,
+    // A variable that is one of several types, the call it reaches deciding
+    // which (v * 100 for an open v: a number or a list).
+    allowed: HashMap<usize, Vec<V>>,
+    // Matching the parameters of a function of one clause, whose typed
+    // patterns choose nothing: they decide what a variable is.
+    constraining: bool,
 }
 // How far a static run goes before it gives up deciding.
 const CHECK_STEPS: u64 = 2_000_000;

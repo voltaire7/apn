@@ -29,6 +29,19 @@ and dependent list lengths. Inner scopes may shadow names with another type.
 Distinct typed input domains remain overloads. No `::` declaration is
 required.
 
+All code is checked, whether it runs or not: a value nothing reads (`x = "a"
++ 1` is an error even unused) and a function nothing calls, whose parameters
+are of the types their uses decide. `upper x` makes `x` a `String`, so `h x =
+upper x + 1` is an error; a parameter written with a type has it (`greet (name
+: String) = name + 1` is one too); a function of one clause decides its
+argument's type by its typed parameter (`g (n : UInt)` makes `x` in `g x` a
+`UInt`), while one whose clauses choose by type leaves it open. A use that
+several types fit (`x * 2`: a number, or a list element by element) leaves the
+parameter one of them, and a later use none of them fits is the error (`x + 1`
+then `upper x`). A function that some arguments make well-typed checks, each
+call checked with its own: `area w h = w * h ++ " m2"` holds for lists, and
+`size r = r.width * r.height` for records with those fields.
+
 A choice between values has either type, as a list's items do (`[1, "a"]` is
 `List (Int | String)`): a conditional's branches (`x ? "yes" : False` is
 `String | Bool`), a `match`'s alternatives and a function's clauses. Such a

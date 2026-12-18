@@ -10,6 +10,8 @@ use super::*;
 // the run words arguments no case fits, {0} and {1} their types, {p} the
 // first case's first parameter.
 const USE: &str = "cannot use {0} where {p} is required";
+// How far a value nothing reads is computed to type it.
+const UNFORCED_STEPS: u64 = 20_000;
 const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("readStdin", &["IO String"], USE),
     ("getArgs", &["IO (List String)"], USE),
@@ -32,13 +34,20 @@ const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("tail", &["List a -> List a"], USE),
     ("take", &["Int -> List a -> List a"], USE),
     ("drop", &["Int -> List a -> List a"], USE),
+    ("map", &["(a -> b) -> List a -> List b"], USE),
+    ("filter", &["(a -> Bool) -> List a -> List a"], USE),
+    ("foldl", &["(b -> a -> b) -> b -> List a -> b"], USE),
+    ("foldr", &["(a -> b -> b) -> b -> List a -> b"], USE),
+    ("zipWith", &["(a -> b -> c) -> List a -> List b -> List c"], USE),
+    ("iterate", &["(a -> a) -> a -> List a"], USE),
+    ("format", &["String -> List a -> String"], USE),
     ("intrinsics.truthy", &["a -> Bool"], USE),
     ("intrinsics.eq", &["a -> b -> Bool"], USE),
     ("intrinsics.ne", &["a -> b -> Bool"], USE),
     ("intrinsics.negate", &["Int -> Int", "Number -> Number", "List Int -> List Int", "List Number -> List Number"], USE),
     ("intrinsics.add", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '+' cannot combine {0} and {1}"),
     ("intrinsics.sub", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '-' cannot combine {0} and {1}"),
-    ("intrinsics.mul", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '*' cannot combine {0} and {1}"),
+    ("intrinsics.mul", &["List a -> (a -> b) -> List b", "(a -> b) -> List a -> List b", "Int -> (Int -> b) -> List b", "(Int -> b) -> Int -> List b", "Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '*' cannot combine {0} and {1}"),
     ("intrinsics.div", &["Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '/' cannot combine {0} and {1}"),
     ("intrinsics.mod", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '%' cannot combine {0} and {1}"),
     ("intrinsics.pow", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '^' cannot combine {0} and {1}"),
@@ -133,7 +142,173 @@ pub(super) fn of_type(t: V) -> V {
     })
 }
 
+// A type variable's number (?3 is 3).
+fn var_id(t: &V) -> Option<usize> {
+    match &**t {
+        Value::Type(u) if u.family.is_none() && u.arguments.is_empty() => u.name.strip_prefix('?').and_then(|n| n.parse().ok()),
+        _ => None,
+    }
+}
+
 impl Engine {
+    // A type variable no use has decided yet.
+    pub(super) fn fresh_var(&mut self) -> V {
+        let Some(c) = &mut self.checking else { return type_named("_") };
+        c.vars.push(None);
+        Rc::new(Value::Type(Rc::new(TypeV { name: format!("?{}", c.vars.len() - 1).into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None, read: true })))
+    }
+    // Whether a type agrees with one of several a variable may be: one is
+    // within the other, or both are numbers (which convert).
+    fn compatible(&mut self, t: &V, allowed: &[V]) -> Result<bool> {
+        let number = type_named("Number");
+        for a in allowed {
+            let a = self.decided_type(a);
+            if var_id(&a).is_some() || self.within(t, &a)? || self.within(&a, t)? {
+                return Ok(true);
+            }
+            let (x, y) = (self.base_type(t)?, self.base_type(&a)?);
+            if self.within(&x, &number)? && self.within(&y, &number)? {
+                return Ok(true);
+            }
+            if let (Some(i), Some(j)) = (self.item_type(t)?, self.item_type(&a)?) {
+                if self.compatible(&i, &[j])? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    // The variables as they stood: those made since stay theirs, undecided,
+    // so a later variable never takes another's number.
+    fn restore_vars(&mut self, saved: &[Option<V>]) {
+        if let Some(c) = &mut self.checking {
+            for (i, slot) in c.vars.iter_mut().enumerate() {
+                *slot = saved.get(i).cloned().flatten();
+            }
+        }
+    }
+
+    // The types a one-of variable may be, while no use has decided it.
+    fn allowed_types(&self, t: &V) -> Option<Vec<V>> {
+        let id = var_id(&self.decided_type(t))?;
+        self.checking.as_ref()?.allowed.get(&id).cloned()
+    }
+
+    // A type with its variables, where decided, as what they turned out to be.
+    fn decided_type(&self, t: &V) -> V {
+        let mut t = t.clone();
+        while let Some(id) = var_id(&t) {
+            match self.checking.as_ref().and_then(|c| c.vars.get(id).cloned().flatten()) {
+                Some(bound) => t = bound,
+                None => break,
+            }
+        }
+        t
+    }
+    fn bind_var(&mut self, id: usize, t: V) {
+        if var_id(&t) == Some(id) {
+            return;
+        }
+        if let Some(c) = &mut self.checking {
+            if let Some(slot) = c.vars.get_mut(id) {
+                *slot = Some(t);
+            }
+        }
+    }
+
+    // The values a scope (up to stop) binds that nothing has read: each is
+    // computed now, as typing reads all code, and a type it cannot have is
+    // the program's error. What only its value fails at (head [], a budget
+    // spent, what the run alone knows) is no error: a value nothing reads
+    // never runs.
+    pub(super) fn check_unforced(&mut self, scope: &Env, stop: &Env) -> Result<()> {
+        if self.checking.is_none() {
+            return Ok(());
+        }
+        // (Each is computed apart, the binding left as it was: what it reads
+        // of a cell is read where the program reads it.)
+        let mut waiting: Vec<(E, Env)> = vec![];
+        let mut s = Some(scope.clone());
+        while let Some(sc) = s {
+            if Rc::ptr_eq(&sc, stop) {
+                break;
+            }
+            for v in sc.vars.borrow().values() {
+                if let Value::Thunk(cell, _) = &**v {
+                    if let Thunk::Pending(e, env) = &*cell.borrow() {
+                        waiting.push((e.clone(), env.clone()));
+                    }
+                }
+            }
+            s = sc.parent.clone();
+        }
+        for (expr, env) in waiting {
+            let was = self.checking.as_ref().is_some_and(|c| c.unknown);
+            let budget = self.budget;
+            let r = self.with_steps(UNFORCED_STEPS, |e| e.eval(&expr, &env).and_then(|v| e.force(&v)));
+            if let (Some(b), Some(after)) = (budget, self.budget) {
+                self.budget = Some(b.min(after));
+            }
+            let unknown = self.checking.as_ref().is_some_and(|c| c.unknown);
+            if let Some(c) = &mut self.checking {
+                c.unknown = was;
+            }
+            if let Err(e) = r {
+                if e.kind == Kind::Runtime && !unknown && !value_failure(&e.message) && self.type_error(e.clone()).is_some() {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // What a probed function's parameter holds: a value of the type written
+    // with it, or of a variable its uses decide; None for a pattern that
+    // takes a value apart.
+    pub(super) fn parameter_type(&mut self, p: &Pattern, env: &Env) -> Result<Option<(Rc<str>, V)>> {
+        let written = match p {
+            Pattern::Var(n) => return Ok(Some((n.clone(), self.fresh_var()))),
+            Pattern::Schema { type_, value, .. } => match &**value {
+                Pattern::Var(n) if !matches!(&**type_, Expr::Lambda { .. } | Expr::PatternLambda { .. }) => match self.eval(type_, env) {
+                    Ok(t) => Some((n.clone(), t)),
+                    Err(_) => None,
+                },
+                _ => None,
+            },
+            // ((List Int) xs: the type's head given its written arguments.)
+            Pattern::Constr { tag, args, typed: true, .. } => match args.split_last() {
+                Some((Pattern::Var(n), types)) => match env.get(tag) {
+                    Some(mut t) => {
+                        for a in types {
+                            let arg = match a {
+                                Pattern::Constr { tag, args, .. } if args.is_empty() => match env.get(tag) {
+                                    Some(x) => x,
+                                    None => return Ok(None),
+                                },
+                                Pattern::Wildcard => type_named("_"),
+                                Pattern::Var(_) => self.fresh_var(),
+                                Pattern::Int(k) => num(Numeric::Int(k.clone())),
+                                _ => return Ok(None),
+                            };
+                            t = match self.apply_value(&t, arg) {
+                                Ok(x) => x,
+                                Err(_) => return Ok(None),
+                            };
+                        }
+                        Some((n.clone(), t))
+                    }
+                    None => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((n, t)) = written else { return Ok(None) };
+        let Ok(t) = self.force(&t) else { return Ok(None) };
+        Ok(matches!(&*t, Value::Type(_)).then_some((n, t)))
+    }
+
     fn signature(name: &str) -> Option<Vec<Sig>> {
         SIGNATURES.iter().find(|(n, ..)| *n == name).map(|(_, cases, _)| cases.iter().map(|c| parse_sig(c)).collect())
     }
@@ -174,35 +349,70 @@ impl Engine {
                 types[i] = Some(t);
             }
         }
-        let mut combinations: Vec<Vec<Option<V>>> = vec![vec![]];
+        // (A function's parameter takes a function, or what may be one.)
+        let mut functional: Vec<bool> = vec![true; args.len()];
+        for i in 0..args.len() {
+            if cases.iter().any(|(params, _)| matches!(params[i], Sig::Arrow(..))) {
+                functional[i] = match self.force(&args[i]) {
+                    Ok(x) => matches!(&*x, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)) || self.through_dynamic(&args[i])?,
+                    Err(e) if e.kind == Kind::Unknown => match e.typed.map(|t| self.decided_type(&t)) {
+                        Some(t) => var_id(&t).is_some() || is_dynamic(&t) || matches!(&*t, Value::Type(u) if &*u.name == "->" || u.description.is_some()),
+                        None => true,
+                    },
+                    Err(_) => true,
+                };
+            }
+        }
+        // (Each combination of members: a union's, every one of which must
+        // be taken, and a one-of variable's, of which the call takes those it
+        // can. The flag: whether the combination holds a one-of member.)
+        let mut combinations: Vec<(Vec<Option<V>>, bool)> = vec![(vec![], false)];
+        let mut open = false;
         for t in &types {
-            let members = match t {
-                Some(t) => match &**t {
-                    Value::Type(u) if !u.choices.is_empty() && u.refine.is_none() => u.choices.iter().map(|c| Some(c.clone())).collect(),
-                    _ => vec![Some(t.clone())],
+            let (members, one_of) = match t {
+                Some(t) => match (&**t, self.allowed_types(t)) {
+                    (_, Some(members)) => (members.into_iter().map(Some).collect(), true),
+                    (Value::Type(u), None) if !u.choices.is_empty() && u.refine.is_none() => (u.choices.iter().map(|c| Some(c.clone())).collect(), false),
+                    _ => {
+                        open |= var_id(t).is_some();
+                        (vec![Some(t.clone())], false)
+                    }
                 },
-                None => vec![None],
+                None => (vec![None], false),
             };
-            combinations = combinations.into_iter().flat_map(|c| members.iter().map(move |m| {
+            combinations = combinations.into_iter().flat_map(|(c, o)| members.iter().map(move |m| {
                 let mut c = c.clone();
                 c.push(m.clone());
-                c
+                (c, o || one_of)
             })).collect();
             if combinations.len() > 64 {
                 return Err(untyped(met));
             }
         }
         let mut results: Vec<(bool, V)> = vec![];
-        for combination in combinations {
+        // (Each case is tried on the type variables as they stand; the one
+        // case that fits decides them, several leave them open.)
+        let before = self.checking.as_ref().map(|c| c.vars.clone()).unwrap_or_default();
+        let mut decided: Vec<Vec<Option<V>>> = vec![];
+        let mut refused: Option<Error> = None;
+        let mut chosen = false;
+        for (combination, one_of) in combinations {
+            open |= one_of;
             let found = results.len();
+            let every = combination.iter().any(|t| t.as_ref().is_some_and(|t| is_dynamic(t) || var_id(&self.decided_type(t)).is_some()));
             for (params, result) in &cases {
+                self.restore_vars(&before);
                 let mut binds: Vec<(Rc<str>, V)> = vec![];
                 let mut fits = true;
-                for (p, t) in params.iter().zip(&combination) {
-                    let Some(t) = t else { continue };
+                for (i, (p, t)) in params.iter().zip(&combination).enumerate() {
                     if matches!(p, Sig::Arrow(..)) {
+                        if !functional[i] {
+                            fits = false;
+                            break;
+                        }
                         continue;
                     }
+                    let Some(t) = t else { continue };
                     // (A type that fails to be worked out, as an item nothing
                     // reads may, is no type the call is known by.)
                     let Ok(fit) = self.fits(t, p, &mut binds) else { return Err(untyped(met)) };
@@ -220,14 +430,18 @@ impl Engine {
                     r => self.instantiate(r, &binds),
                 };
                 let Some(made) = made else { return Err(untyped(met)) };
+                let made = self.decided_type(&made);
                 results.push((io, made));
-                // (Given a Dynamic, every case it may fit gives the result: it
-                // is checked against the one it takes when the call runs.)
-                if !combination.iter().any(|t| t.as_ref().is_some_and(is_dynamic)) {
+                decided.push(self.checking.as_ref().map(|c| c.vars.clone()).unwrap_or_default());
+                // (Given a Dynamic, or a variable no use has decided, every
+                // case it may fit gives the result: the run, or the call,
+                // takes one.)
+                if !every {
                     break;
                 }
             }
             if results.len() == found {
+                self.restore_vars(&before);
                 // (No case takes these types: as the run's failure names them.)
                 let mut shown = vec![];
                 for (i, t) in combination.iter().enumerate() {
@@ -242,7 +456,59 @@ impl Engine {
                 }
                 let wanted = cases.first().and_then(|(p, _)| p.first()).map(sig_text).unwrap_or_default();
                 let wording = SIGNATURES.iter().find(|(n, ..)| *n == name).map_or(USE, |(_, _, w)| *w);
-                return err(wording.replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted));
+                let e = runtime(wording.replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted));
+                // (A one-of member the call cannot take is one it does not
+                // choose; a union's member it cannot take is the error.)
+                if !one_of {
+                    return Err(e);
+                }
+                refused.get_or_insert(e);
+            } else {
+                chosen = true;
+            }
+        }
+        if !chosen {
+            if let Some(e) = refused {
+                return Err(e);
+            }
+        }
+        match decided.len() {
+            1 => {
+                let one = decided.pop().unwrap();
+                self.restore_vars(&one);
+            }
+            _ => {
+                // (Several cases take an open variable: it is one of the types
+                // they took it as, x + 1 a number or a list, so a use taking
+                // it as none of them is the error.)
+                let mut narrowed: Vec<(usize, Vec<V>)> = vec![];
+                for (id, slot) in before.iter().enumerate() {
+                    if slot.is_some() || decided.is_empty() {
+                        continue;
+                    }
+                    let taken: Vec<V> = decided.iter().filter_map(|d| d.get(id).cloned().flatten()).collect();
+                    if taken.len() == decided.len() {
+                        narrowed.push((id, taken));
+                    }
+                }
+                self.restore_vars(&before);
+                for (id, taken) in narrowed {
+                    let kept = match self.checking.as_ref().and_then(|c| c.allowed.get(&id).cloned()) {
+                        Some(old) => {
+                            let mut kept = vec![];
+                            for t in taken {
+                                if self.compatible(&t, &old)? {
+                                    kept.push(t);
+                                }
+                            }
+                            kept
+                        }
+                        None => taken,
+                    };
+                    if let Some(c) = &mut self.checking {
+                        c.allowed.insert(id, kept);
+                    }
+                }
             }
         }
         if results.is_empty() {
@@ -250,6 +516,19 @@ impl Engine {
         }
         let io = results[0].0;
         let made = self.union_of(results.into_iter().map(|(_, t)| t).collect())?;
+        // (Several results an open variable leaves to choose between are one
+        // of them, which the call decides.)
+        let made = match (&*made, open) {
+            (Value::Type(u), true) if !u.choices.is_empty() && u.refine.is_none() => {
+                let members = u.choices.clone();
+                let v = self.fresh_var();
+                if let (Some(id), Some(c)) = (var_id(&v), &mut self.checking) {
+                    c.allowed.insert(id, members);
+                }
+                v
+            }
+            _ => made,
+        };
         Ok(if io { self.action(move |_| Ok(IoStep::Done(of_type(made.clone())))) } else { Step::Val(of_type(made)) })
     }
 
@@ -276,6 +555,22 @@ impl Engine {
         Ok(None)
     }
 
+    // A value only the run knows, of a list type, as a head and a tail of
+    // its item type and its own.
+    pub(super) fn typed_cons(&mut self, v: &V) -> Result<Option<(V, V)>> {
+        let held = match self.force(v) {
+            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => self.decided_type(&e.typed.unwrap()),
+            _ => return Ok(None),
+        };
+        if var_id(&held).is_some() {
+            return Ok(None);
+        }
+        let Some(item) = self.item_type(&held)? else { return Ok(None) };
+        let item = if is_named(&item, "_") { self.fresh_var() } else { item };
+        let list = type_value("List", vec![item.clone()]);
+        Ok(Some((of_type(item), of_type(list))))
+    }
+
     // A typed pattern given a value only the run knows, decided by its type:
     // it takes a value of a type within its own, and none of a type apart
     // from it. (None: no such value, or one it may or may not take.)
@@ -284,16 +579,56 @@ impl Engine {
             return Ok(None);
         }
         let held = match self.force(v) {
-            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => e.typed.unwrap(),
+            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => self.decided_type(&e.typed.unwrap()),
             _ => return Ok(None),
         };
+        // (A variable no use has decided may be what any clause takes: the
+        // pattern cannot tell; one of several types is taken if one may be.)
+        if let Some(members) = self.allowed_types(&held) {
+            for m in members {
+                let x = of_type(m);
+                if !matches!(self.typed_member(t, &x)?, Some(None)) {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(None));
+        }
+        if let Some(id) = var_id(&held) {
+            if self.checking.as_ref().is_some_and(|c| c.constraining) {
+                self.bind_var(id, t.clone());
+                return Ok(Some(Some(v.clone())));
+            }
+            return Ok(None);
+        }
         if self.within(&held, t)? {
             return Ok(Some(Some(v.clone())));
         }
-        if !self.within(t, &held)? {
-            return Ok(Some(None));
+        // (Numbers convert by value, (n : UInt) taking an Int that is not
+        // negative: whether this one does is the call's to show.)
+        let number = type_named("Number");
+        let (base, wanted) = (self.base_type(&held)?, self.base_type(t)?);
+        if self.within(&base, &number)? && self.within(&wanted, &number)? {
+            return Ok(None);
         }
-        Ok(None)
+        if self.within(t, &held)? {
+            return Ok(None);
+        }
+        // (A type may convert what it is given, by a to instance a program
+        // adds: only one that converts from nothing else refuses by type
+        // alone. A String takes a list of Chars.)
+        let scalar = ["Bool", "Char", "String"].iter().any(|n| is_named(&wanted, n)) || self.within(&wanted, &number)?;
+        if !scalar {
+            return Ok(None);
+        }
+        if is_named(&wanted, "String") {
+            if let Some(item) = self.item_type(&held)? {
+                let item = self.decided_type(&item);
+                if var_id(&item).is_some() || is_named(&item, "Char") || is_named(&item, "_") {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(None))
     }
 
     // An ascription of a value only the run knows: the value, of a type
@@ -301,6 +636,13 @@ impl Engine {
     pub(super) fn typed_ascription(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         if !matches!(&**t, Value::Type(_)) {
             return Ok(None);
+        }
+        // (An ascription is no choice between clauses: it decides a variable.)
+        if let Err(e) = self.force(v) {
+            if let Some(id) = e.typed.as_ref().map(|t| self.decided_type(t)).as_ref().and_then(var_id) {
+                self.bind_var(id, t.clone());
+                return Ok(Some(v.clone()));
+            }
         }
         match self.typed_member(t, v)? {
             Some(Some(x)) => Ok(Some(x)),
@@ -318,7 +660,7 @@ impl Engine {
             return Ok(None);
         }
         let Err(e) = self.force(v) else { return Ok(None) };
-        let Some(held) = e.typed else { return Ok(None) };
+        let Some(held) = e.typed.map(|t| self.decided_type(&t)) else { return Ok(None) };
         let (held, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
         Ok(Some(format!("cannot use {held} where {wanted} is required")))
     }
@@ -341,19 +683,41 @@ impl Engine {
                     Err(_) => Ok(None),
                 }
             }
-            Err(e) if e.kind == Kind::Unknown => Ok(e.typed),
+            Err(e) if e.kind == Kind::Unknown => Ok(e.typed.map(|t| self.decided_type(&t))),
             Err(e) => Err(e),
         }
     }
 
     // Whether a type fits a signature's, binding its variables.
     fn fits(&mut self, t: &V, s: &Sig, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+        let t = &self.decided_type(t);
         if is_dynamic(t) && !matches!(s, Sig::Var(_)) {
+            return Ok(true);
+        }
+        // (A type variable takes the type a parameter has: upper x makes x a
+        // String.)
+        if let (Some(id), false) = (var_id(t), matches!(s, Sig::Var(_))) {
+            let Some(wanted) = self.instantiate(s, binds) else { return Ok(true) };
+            if let Some(allowed) = self.checking.as_ref().and_then(|c| c.allowed.get(&id).cloned()) {
+                if !self.compatible(&wanted, &allowed)? {
+                    return Ok(false);
+                }
+            }
+            self.bind_var(id, wanted);
             return Ok(true);
         }
         match s {
             Sig::Var(v) => {
                 if let Some((_, bound)) = binds.iter().find(|(n, _)| n == v).cloned() {
+                    let bound = self.decided_type(&bound);
+                    if let Some(id) = var_id(&bound) {
+                        self.bind_var(id, t.clone());
+                        return Ok(true);
+                    }
+                    if let Some(id) = var_id(t) {
+                        self.bind_var(id, bound);
+                        return Ok(true);
+                    }
                     return Ok(self.within(t, &bound)? || self.within(&bound, t)?);
                 }
                 binds.push((v.clone(), t.clone()));
@@ -374,9 +738,27 @@ impl Engine {
             },
             Sig::Name(n, args) if args.is_empty() => {
                 let named = type_named(n);
-                self.within(t, &named)
+                let base = self.base_type(t)?;
+                Ok(self.within(t, &named)? || self.within(&base, &named)?)
             }
             Sig::Name(..) => Ok(false),
+        }
+    }
+
+    // The type a refinement refines (Positive's Int), as far as it goes; any
+    // other type itself.
+    fn base_type(&mut self, t: &V) -> Result<V> {
+        let mut t = self.force(t)?;
+        loop {
+            let next = match &*t {
+                Value::Type(u) if u.refine.is_some() && u.choices.len() == 1 => u.choices[0].clone(),
+                Value::Type(u) => match u.family.as_ref().and_then(|f| f.base.clone()) {
+                    Some(b) => b,
+                    None => return Ok(t),
+                },
+                _ => return Ok(t),
+            };
+            t = self.force(&next)?;
         }
     }
 
@@ -452,7 +834,12 @@ impl Engine {
     // A signature's type with its variables bound; None where one is not.
     fn instantiate(&mut self, s: &Sig, binds: &[(Rc<str>, V)]) -> Option<V> {
         match s {
-            Sig::Var(v) => binds.iter().find(|(n, _)| n == v).map(|(_, t)| t.clone()),
+            Sig::Var(v) => match binds.iter().find(|(n, _)| n == v) {
+                Some((_, t)) => Some(t.clone()),
+                // (One the arguments leave open is a variable of its own.)
+                None if self.checking.is_some() => Some(self.fresh_var()),
+                None => None,
+            },
             Sig::Unit => Some(nil()),
             Sig::Name(n, args) => {
                 let args: Option<Vec<V>> = args.iter().map(|a| self.instantiate(a, binds)).collect();
