@@ -9723,7 +9723,10 @@ impl Engine {
             "intrinsics.append" => {
                 let x = self.force(&args[0])?;
                 // (A static run joining what is no list: the checker's words.)
-                if self.checking.is_some() && matches!(&*x, Value::Num(..) | Value::Bool(_) | Value::Char(_)) {
+                // (Its right is read only if known already: joining stays
+                // lazy, cycle xs = xs ++ cycle xs.)
+                let scalar = |v: &Value| matches!(v, Value::Num(..) | Value::Bool(_) | Value::Char(_));
+                if self.checking.is_some() && (scalar(&x) || known_now(&args[1]) && matches!(&*x, Value::Nil | Value::Cons(..) | Value::Str(..)) && scalar(&*self.force(&args[1])?)) {
                     let y = self.force(&args[1])?;
                     let (a, b) = (self.checker_type(&x)?, self.checker_type(&y)?);
                     return err(format!("cannot append {a} and {b}"));
@@ -11309,7 +11312,21 @@ fn list_family(name: &Rc<str>, step: usize) -> V {
     Rc::new(Value::Type(Rc::new(TypeV { name: shown, arguments: vec![], family: None, choices: vec![], refine: None, counts: Some(step), description: None, read: false })))
 }
 fn known_now(x: &V) -> bool {
-    ready(x, 0) || matches!(&**x, Value::Thunk(c, _) if matches!(&*c.borrow(), Thunk::Pending(e, _) if literal(e)))
+    known_within(x, 0)
+}
+// (A name passes on what it names: an argument naming an item is as known.)
+fn known_within(x: &V, depth: usize) -> bool {
+    ready(x, 0) || match &**x {
+        Value::Thunk(c, _) => match &*c.borrow() {
+            Thunk::Pending(e, _) if literal(e) => true,
+            Thunk::Pending(e, env) if depth < 64 => match &**e {
+                Expr::Var(n) => env.get(n).is_some_and(|y| known_within(&y, depth + 1)),
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => false,
+    }
 }
 fn ready(x: &V, depth: usize) -> bool {
     match &**x {
