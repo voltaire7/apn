@@ -9946,6 +9946,14 @@ impl Engine {
                     // afresh at each run: set c (c + 1) run twice adds 2.)
                     let v = e.force(&fresh(&value))?;
                     // (A static run writes beside the cell, never in it.)
+                    // (A checked run keeps the payload's type, writes inside
+                    // Dynamic too: set cell "bad" on an Int cell fails.)
+                    let v = if e.checked && e.checking.is_none() {
+                        let old = c.borrow().clone();
+                        e.assign_slot(&old, v)?
+                    } else {
+                        v
+                    };
                     match &mut e.checking {
                         Some(c2) => {
                             c2.cells.insert(c as *const _ as usize, (cell.clone(), v));
