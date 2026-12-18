@@ -89,7 +89,9 @@ pub struct Engine {
     program: Env,
     fixities: Fixities,
     depth: usize,
-    do_blocks: HashMap<*const Expr, E>,
+    // Expansions made once per expression (a do-block's, an update's), each
+    // held with its expression, which a freed one's address may come to name.
+    do_blocks: HashMap<*const Expr, (std::rc::Weak<Expr>, E)>,
     // Steps left before a run stops (the corpus runner's bound), if any.
     pub budget: Option<u64>,
     // The prelude's names, the scope a module runs in (never its importer's).
@@ -132,7 +134,8 @@ pub struct Engine {
     bound_fields: HashMap<usize, (std::rc::Weak<Value>, Rc<Vec<Rc<str>>>)>,
     bound_fields_kept: usize,
     // The places of a match's alternatives (see clause_places), by their code.
-    match_places: HashMap<Vec<usize>, Vec<usize>>,
+    // (Each entry holds what its key's addresses name, which so stay theirs.)
+    match_places: HashMap<Vec<usize>, (Vec<E>, Vec<V>, Vec<usize>)>,
     // The list cells a String's type named: a list of Chars that is a
     // String, shown and typed as one (String = List Char).
     strings: HashMap<usize, std::rc::Weak<Value>>,
@@ -800,7 +803,7 @@ impl Engine {
     // A cell's contents, as a static run has written them.
     pub fn cell_value(&self, cell: &std::cell::RefCell<V>) -> V {
         if let Some(c) = &self.checking {
-            if let Some(v) = c.cells.get(&(cell as *const _ as usize)) {
+            if let Some((_, v)) = c.cells.get(&(cell as *const _ as usize)) {
                 return v.clone();
             }
             if c.probing {
@@ -4377,6 +4380,17 @@ impl Engine {
         Ok(Some(self.code_list(&items, &env)?))
     }
 
+    fn expansion(&self, e: &E) -> Option<E> {
+        let (held, done) = self.do_blocks.get(&Rc::as_ptr(e))?;
+        held.upgrade().filter(|h| Rc::ptr_eq(h, e))?;
+        Some(done.clone())
+    }
+    fn remember_expansion(&mut self, e: &E, done: E) {
+        if self.do_blocks.len() >= 64 && self.do_blocks.len().is_power_of_two() {
+            self.do_blocks.retain(|_, (w, _)| w.strong_count() > 0);
+        }
+        self.do_blocks.insert(Rc::as_ptr(e), (Rc::downgrade(e), done));
+    }
     // do-block expansion: { s1; e; rest } is { s1; e >>= _ -> { rest } }.
     fn do_expansion(&mut self, e: &E) -> Option<E> {
         let Expr::Block { stmts, .. } = &**e else { return None };
@@ -4385,8 +4399,8 @@ impl Engine {
             _ => !binds(s) && n < stmts.len() - 1,
         });
         runs(stmts)?;
-        if let Some(done) = self.do_blocks.get(&Rc::as_ptr(e)) {
-            return Some(done.clone());
+        if let Some(done) = self.expansion(e) {
+            return Some(done);
         }
         fn chain(stmts: &[E], runs: &dyn Fn(&[E]) -> Option<usize>) -> E {
             let Some(first) = runs(stmts) else { return rc(Expr::Block { stmts: stmts.to_vec(), style: '{' }) };
@@ -4420,7 +4434,7 @@ impl Engine {
             rc(Expr::Block { stmts: out, style: '{' })
         }
         let done = chain(stmts, &runs);
-        self.do_blocks.insert(Rc::as_ptr(e), done.clone());
+        self.remember_expansion(e, done.clone());
         Some(done)
     }
 
@@ -4428,8 +4442,8 @@ impl Engine {
     // path's records are updated outward: v.a.x = y is v "a" = (v.a "x" = y).
     #[allow(clippy::too_many_arguments)]
     fn update_expansion(&mut self, e: &E, rec: &E, entries: &[String], value: &E, path: &[String], aliases: Option<&[String]>, merge: bool) -> E {
-        if let Some(done) = self.do_blocks.get(&Rc::as_ptr(e)) {
-            return done.clone();
+        if let Some(done) = self.expansion(e) {
+            return done;
         }
         let key = |r: E, name: &str| rc(Expr::App { f: r, a: rc(Expr::Str(name.into())), ascribed: false, types: false, field: true });
         let literal = match (&**value, aliases) {
@@ -4459,7 +4473,7 @@ impl Engine {
         } else {
             rc(Expr::Block { stmts: vec![rc(Expr::StmDef { name: "$assigned".into(), clauses: vec![Clause { params: vec![], body: value.clone(), guard: None }], declared: false }), updated], style: '{' })
         };
-        self.do_blocks.insert(Rc::as_ptr(e), core.clone());
+        self.remember_expansion(e, core.clone());
         core
     }
 
@@ -9703,7 +9717,7 @@ impl Engine {
                     // (A static run writes beside the cell, never in it.)
                     match &mut e.checking {
                         Some(c2) => {
-                            c2.cells.insert(c as *const _ as usize, v);
+                            c2.cells.insert(c as *const _ as usize, (cell.clone(), v));
                         }
                         None => *c.borrow_mut() = v,
                     }
@@ -10294,7 +10308,7 @@ impl Engine {
                         None => Rc::as_ptr(f) as *const u8 as usize,
                     }).collect();
                     let places = match self.match_places.get(&key) {
-                        Some(p) => p.clone(),
+                        Some((_, _, p)) => p.clone(),
                         None => {
                             let clauses: Vec<Clause> = ranked.iter().map(|(_, _, c, _)| match c {
                                 Some((c, _)) => c.clone(),
@@ -10305,7 +10319,9 @@ impl Engine {
                             if self.match_places.len() > 4096 {
                                 self.match_places.clear();
                             }
-                            self.match_places.insert(key, p.clone());
+                            let bodies = ranked.iter().filter_map(|(_, _, c, _)| c.as_ref().map(|(c, _)| c.body.clone())).collect();
+                            let fs = ranked.iter().filter(|(_, _, c, _)| c.is_none()).map(|(_, _, _, f)| f.clone()).collect();
+                            self.match_places.insert(key, (bodies, fs, p.clone()));
                             p
                         }
                     };
@@ -11629,7 +11645,9 @@ pub static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 // What a static run keeps (see check).
 #[derive(Default)]
 struct Checking {
-    cells: HashMap<usize, V>,
+    // What the run wrote in each cell, beside the cell (held, so its address
+    // stays its own).
+    cells: HashMap<usize, (V, V)>,
     // Probing a function the run did not call: a cell it did not write
     // holds what it will when the function runs, not known now.
     probing: bool,

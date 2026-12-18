@@ -565,7 +565,9 @@ impl<'a> D<'a> {
     // A function's clauses: one whose body matches its parameters
     // (x -> y -> [x, y] ~ alternatives) is the alternatives as clauses.
     fn clauses(&mut self, written: &[(Vec<Pattern>, E)], env: &Env, applied: &[V]) -> usize {
-        let builtin = env.get("~").is_some_and(|m| matches!(&*settled(&m), Value::Native(Native { kind: NativeKind::Named(n), .. }, a) if &**n == "intrinsics.match" && a.is_empty()));
+        // (What ~ names is read, as any use reads it first.)
+        let matcher = env.get("~").and_then(|m| self.engine.force(&m).ok());
+        let builtin = matcher.is_some_and(|m| matches!(&*m, Value::Native(Native { kind: NativeKind::Named(n), .. }, a) if &**n == "intrinsics.match" && a.is_empty()));
         let mut all = vec![];
         for (written_params, written_body) in written {
             let mut params = written_params.clone();
