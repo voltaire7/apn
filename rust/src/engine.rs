@@ -417,6 +417,21 @@ impl Engine {
                 for n in pattern_names(p) {
                     here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
                 }
+                // (A parameter of a record type is a record of its fields,
+                // what each holds unknown: (q : Quote) has Quote's fields.)
+                if let Pattern::Constr { tag, args, typed: true, .. } = p {
+                    if let ([Pattern::Var(n)], Some(t)) = (args.as_slice(), at.get(tag)) {
+                        let t = self.force(&t)?;
+                        if let Value::Record(slots) = &*t {
+                            if self.is_type_value(&t)? {
+                                let fields = slots.iter().map(|(k, _)| (k.clone(), deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))))).collect();
+                                let made = Rc::new(Value::Record(fields));
+                                self.remember_type(&made, t.clone());
+                                here.set(n, made);
+                            }
+                        }
+                    }
+                }
             }
             let written = self.checking.as_mut().map(|c| {
                 c.probing = true;
@@ -5242,6 +5257,8 @@ impl Engine {
                     let is_bound = bound.contains(&old);
                     out[n].1 = self.assign_field(&held, pair[1].clone(), is_bound)?;
                 } else {
+                    // (A record its type made keeps that type's fields.)
+                    self.new_field(&c, &key)?;
                     out[n] = (key.as_str().into(), pair[1].clone());
                     bound.retain(|b| *b != old);
                     bound.push(key.as_str().into());
