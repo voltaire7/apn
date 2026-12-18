@@ -238,10 +238,10 @@ What follows from the translation:
 - **How it runs.** The interpreter runs lambdas as closures, a faster way to
   compute the same thing, as it stores numbers as integers rather than as
   `Succ (Succ Zero)`. Whatever it computes must be what the tree computes.
-  `apn --sk` runs the trees instead (`src/sk.ts`, `tests/sk-test.ts` comparing
-  the two): a function of one clause of names becomes its tree, applied by
-  the built-in `S` and `K`, with each part of its body that mentions none of
-  its names a leaf; clauses and matches go through the table above, and a
+  `apn --sk` runs the trees instead (`src/sk.ts` and `rust/src/sk.rs`,
+  `tests/sk-test.ts` comparing the two): a function of one clause of names
+  becomes its tree, applied by the built-in `S` and `K`, with each part of
+  its body that mentions none of its names a leaf; clauses and matches go through the table above, and a
   block of definitions is the lambdas of [bindings](#bindings) over one fixed
   point the host ties as a cycle. A body whose bound names stand in another
   form (a block with an action or a pattern binding, a written record, a

@@ -76,6 +76,10 @@ pub enum Step {
 
 pub struct Engine {
     pub checked: bool,
+    // Whether functions run as their trees of S and K (apn --sk, sk.rs).
+    pub sk: bool,
+    // Each function's tree, by its code (held, so its address stays its own).
+    translations: HashMap<(usize, String), (E, Option<Rc<(crate::sk::Tree, Vec<HostSpec>)>>)>,
     pub stdout: String,
     // What native actions yield, as types (see yields).
     io_types: HashMap<usize, (std::rc::Weak<Value>, V)>,
@@ -205,7 +209,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, sk: false, translations: HashMap::new(), io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -2336,10 +2340,38 @@ impl Engine {
         }
         err(format!("no overload of '{}' makes a {}", cf.name, head))
     }
-    fn try_clauses(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Step>> {
-        if let Some(c) = &mut self.checking {
-            c.called.insert(Rc::as_ptr(cf) as usize);
+    // A function as its tree of S and K (apn --sk; docs/lambda.md), the
+    // leaves evaluated in its scope, each pattern's test the run's own; none
+    // where its body has a form the translation does not reach.
+    fn tree_of(&mut self, code: &E, clauses: &[Clause], arity: usize, name: &str, env: &Env) -> Result<Option<V>> {
+        // (By its first body and its clauses' patterns: clauses added later
+        // make another function, and so does a body shared by another, as a
+        // clause's is by the lambda its tree binds names with.)
+        let patterns = clauses.iter().map(|c| c.params.iter().map(crate::printer::pattern_source).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("; ");
+        let key = (Rc::as_ptr(code) as usize, patterns);
+        let translation = match self.translations.get(&key) {
+            Some((held, t)) if Rc::ptr_eq(held, code) => t.clone(),
+            _ => {
+                let mut host = EngineHost { engine: self, env: env.clone(), specs: vec![] };
+                let tree = crate::sk::clauses_tree(clauses, arity, &format!("no clause of '{name}' matches the given arguments"), &mut host);
+                let specs = host.specs;
+                if std::env::var("APN_SK_TRACE").is_ok() { eprintln!("tree {name}: {}", tree.as_ref().map(|t| crate::sk::tree_text(t, false)).unwrap_or_default()); }
+                let t = tree.map(|t| Rc::new((t, specs)));
+                self.translations.insert(key, (code.clone(), t.clone()));
+                t
+            }
+        };
+        let Some(translation) = translation else { return Ok(None) };
+        let (tree, specs) = &*translation;
+        let here = scope(Some(env), false);
+        for (n, spec) in specs.iter().enumerate() {
+            here.set(&format!("$host{n}"), host_value(spec, env));
         }
+        Ok(Some(tree_value(tree, &here)))
+    }
+    // The order a function's clauses are tried in for these arguments:
+    // literals first, a constructor's rank by the value, then as written.
+    fn clause_sequence(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Vec<usize>> {
         if cf.shape.get().is_none() {
             let names: Vec<Vec<Rc<str>>> = cf.clauses.iter().map(|c| c.params.iter().flat_map(pattern_names).collect()).collect();
             let self_named = names.iter().flatten().any(|n| *n == cf.name);
@@ -2358,7 +2390,7 @@ impl Engine {
             let _ = cf.shape.set(Shape { self_named, fixed_order, places, overloads });
         }
         let shape = cf.shape.get().unwrap();
-        let order = match &shape.fixed_order {
+        Ok(match &shape.fixed_order {
             Some(o) => o.clone(),
             None => {
                 let places = shape.places.clone();
@@ -2372,7 +2404,14 @@ impl Engine {
                     other => other?,
                 }
             }
-        };
+        })
+    }
+    fn try_clauses(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Step>> {
+        if let Some(c) = &mut self.checking {
+            c.called.insert(Rc::as_ptr(cf) as usize);
+        }
+        let order = self.clause_sequence(cf, args)?;
+        let shape = cf.shape.get().unwrap();
         let self_named = shape.self_named;
         // (A parameter named as the function is equal to it: x x = 1.)
         let own = if self_named { cf.env.vars.borrow().get(&cf.name).cloned() } else { None };
@@ -4547,6 +4586,21 @@ impl Engine {
         let f = f.clone();
         match &*f {
             Value::Clauses(cf, _) => {
+                // (As a tree: clauses of one arity, not joined to others nor
+                // extending a meaning, chosen by their arguments, not by the
+                // result's type; a type function gives its type as written.)
+                if self.sk && self.checking.is_none() && cf.fallback.is_none() && !upper(&cf.name) && !self.attachments.contains_key(&FnKey::Clauses(Rc::as_ptr(cf) as usize))
+                    && cf.clauses.iter().all(|c| c.params.len() == cf.arity) && self.result_overloads(cf).iter().all(|o| o.is_empty())
+                {
+                    let (clauses, name, env) = (cf.clauses.clone(), cf.name.clone(), cf.env.clone());
+                    if let Some(tree) = self.tree_of(&clauses[0].body, &clauses, cf.arity, &name, &env)? {
+                        let mut g = tree;
+                        for x in args {
+                            g = self.apply_value(&g, x)?;
+                        }
+                        return Ok(Step::Val(self.force(&g)?));
+                    }
+                }
                 if let Some(step) = self.joined_call(&f, &args)? {
                     return Ok(step);
                 }
@@ -4630,6 +4684,10 @@ impl Engine {
                     NativeKind::Host { target, method, call } => {
                         let (target, method, call) = (target.clone(), method.clone(), *call);
                         Ok(self.action(move |e| Ok(IoStep::Done(crate::p5::ask(e, &target, &method, &args, call)?))))
+                    }
+                    NativeKind::Run(f) => {
+                        let f = f.clone();
+                        Ok(Step::Val(f(self, args)?))
                     }
                     NativeKind::Foreign { symbol, address, parameters, result, owner } => {
                         let (symbol, address, parameters, result, owner) = (symbol.clone(), *address, parameters.clone(), result.clone(), owner.clone());
@@ -4790,6 +4848,23 @@ impl Engine {
             Value::Closure { params, at, body, env, applied } => {
                 if let Some(c) = &mut self.checking {
                     c.called.insert(Rc::as_ptr(body) as usize);
+                }
+                // (Given its last argument, a function runs as its tree, given
+                // all of them: given fewer, it is the run's, as written.)
+                if self.sk && self.checking.is_none() && at + 1 == params.len() {
+                    let mut written = env.clone();
+                    for _ in 0..*at {
+                        written = written.parent.clone().unwrap();
+                    }
+                    let clause = Clause { params: params.iter().map(|n| Pattern::Var(n.clone())).collect(), body: body.clone(), guard: None };
+                    if let Some(tree) = self.tree_of(body, &[clause], params.len(), "<lambda>", &written)? {
+                        let mut g = tree;
+                        for x in applied.iter().cloned().chain(std::iter::once(arg)) {
+                            g = self.apply_value(&g, x)?;
+                        }
+                        // (Its value's outer layer, as a closure's body gives.)
+                        return Ok(Step::Val(self.force(&g)?));
+                    }
                 }
                 let child = parameters(env);
                 child.set(&params[*at], arg.clone());
@@ -8114,7 +8189,13 @@ impl Engine {
                 let h = h.clone();
                 self.is_type_value(&h)?
             }
-            Value::Closure { .. } | Value::Clauses(..) => self.function_type(&v)?.is_some(),
+            // (A function is one if its body on type variables gives a type;
+            // one failing there, now or as its result is read, is none.)
+            Value::Closure { .. } | Value::Clauses(..) => match self.function_type(&v) {
+                Ok(t) => t.is_some(),
+                Err(e) if matches!(e.kind, Kind::Runtime | Kind::Type) => false,
+                Err(e) => return Err(e),
+            },
             Value::Variant { tag, fields, family: Some(f) } => fields.is_empty() && *tag == f.name && f.base.is_none(),
             _ => false,
         })
@@ -12144,5 +12225,189 @@ fn value_noun(v: &Value) -> &'static str {
     match v {
         Value::Num(..) => "number",
         _ => show::kind_name(v),
+    }
+}
+
+// What a tree takes from the run (see sk::Host), by what it is made of.
+#[derive(Clone)]
+enum HostSpec {
+    // Whether a value fits a pattern, given the names bound before it.
+    Fits(Pattern, Vec<Rc<str>>),
+    // What a name the pattern binds is bound to.
+    Binds(Pattern, Vec<Rc<str>>, Rc<str>),
+    // The clauses in the run's order for these arguments.
+    Tries(Vec<Clause>, String),
+    Fix,
+}
+struct EngineHost<'a> {
+    engine: &'a mut Engine,
+    env: Env,
+    specs: Vec<HostSpec>,
+}
+impl EngineHost<'_> {
+    fn add(&mut self, spec: HostSpec) -> Rc<str> {
+        self.specs.push(spec);
+        format!("$host{}", self.specs.len() - 1).into()
+    }
+}
+impl crate::sk::Host for EngineHost<'_> {
+    // (A call may make an undecided value, which its context decides.)
+    fn elaborates(&mut self, e: &E) -> bool {
+        matches!(&**e, Expr::App { .. } | Expr::Binop { .. } | Expr::Ternary { .. } | Expr::Pipe { .. })
+    }
+    fn test(&mut self, p: &Pattern, before: &[Rc<str>]) -> (Rc<str>, Vec<(Rc<str>, Rc<str>)>) {
+        // (It binds its names and the type variables it introduces, not those
+        // bound before it: n in copy n (values : Ints n).)
+        let mut names: Vec<Rc<str>> = pattern_names(p).into_iter().filter(|n| !before.contains(n)).collect();
+        names.dedup();
+        fn types(p: &Pattern, out: &mut Vec<Rc<str>>) {
+            match p {
+                Pattern::Schema { type_, value, .. } => {
+                    type_variables(type_, true, out);
+                    types(value, out);
+                }
+                Pattern::As { left, right } => {
+                    types(left, out);
+                    types(right, out);
+                }
+                Pattern::List(v) => v.iter().for_each(|q| types(q, out)),
+                Pattern::Cons { head, tail, .. } => {
+                    types(head, out);
+                    types(tail, out);
+                }
+                Pattern::Constr { args, .. } => args.iter().for_each(|q| types(q, out)),
+                Pattern::Guarded { value, .. } | Pattern::TypeBind { value, .. } => types(value, out),
+                _ => {}
+            }
+        }
+        let mut free = vec![];
+        types(p, &mut free);
+        for n in free {
+            if !before.contains(&n) && self.env.get(&n).is_none() && !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        let fits = self.add(HostSpec::Fits(p.clone(), before.to_vec()));
+        let binds = names.into_iter().map(|n| {
+            let b = self.add(HostSpec::Binds(p.clone(), before.to_vec(), n.clone()));
+            (n, b)
+        }).collect();
+        (fits, binds)
+    }
+    fn written_match(&mut self, e: &E) -> Option<(E, Vec<Clause>)> {
+        let Expr::App { f, a: alternatives, .. } = &**e else { return None };
+        let Expr::App { f: op, a: value, .. } = &**f else { return None };
+        let Expr::Var(name) = &**op else { return None };
+        let Expr::List { v, .. } = &**alternatives else { return None };
+        if v.is_empty() {
+            return None;
+        }
+        let bound = self.env.get(name)?;
+        let builtin = matches!(&*self.engine.force(&bound).ok()?, Value::Native(Native { kind: NativeKind::Named(n), .. }, a) if &**n == "intrinsics.match" && a.is_empty());
+        if !builtin || !self.engine.prelude_cons(&self.env).ok()? {
+            return None;
+        }
+        let mut clauses = vec![];
+        for x in v {
+            clauses.push(match &**x {
+                Expr::PatternLambda { params, body, guard } if params.len() == 1 => Clause { params: params.clone(), body: body.clone(), guard: guard.clone() },
+                Expr::Lambda { params, body } if params.len() == 1 => {
+                    let p = if &*params[0] == "_" { Pattern::Wildcard } else { Pattern::Var(params[0].clone()) };
+                    Clause { params: vec![p], body: body.clone(), guard: None }
+                }
+                _ => return None,
+            });
+        }
+        Some((value.clone(), clauses))
+    }
+    fn tries(&mut self, clauses: &[Clause], failure: &str) -> Rc<str> {
+        self.add(HostSpec::Tries(clauses.to_vec(), failure.to_string()))
+    }
+    fn visible(&self, name: &str) -> bool {
+        self.env.get(name).is_some()
+    }
+    fn fix(&mut self) -> Rc<str> {
+        self.add(HostSpec::Fix)
+    }
+}
+fn run_native(arity: usize, f: impl Fn(&mut Engine, Vec<V>) -> Result<V> + 'static) -> V {
+    Rc::new(Value::Native(Native { kind: NativeKind::Run(Rc::new(f)), arity }, vec![]))
+}
+// A pattern matched against the last of args, the names before it the others.
+fn host_match(e: &mut Engine, p: &Pattern, before: &[Rc<str>], env: &Env, args: &[V]) -> Result<Option<Vec<(Rc<str>, V)>>> {
+    let here = scope(Some(env), false);
+    for (n, x) in before.iter().zip(args) {
+        here.set(n, x.clone());
+    }
+    let mut binds = vec![];
+    Ok(e.matches(p, args.last().unwrap(), &here, &mut binds)?.then_some(binds))
+}
+fn host_value(spec: &HostSpec, env: &Env) -> V {
+    let env = env.clone();
+    match spec.clone() {
+        HostSpec::Fits(p, before) => run_native(before.len() + 1, move |e, args| Ok(boolean(host_match(e, &p, &before, &env, &args)?.is_some()))),
+        HostSpec::Binds(p, before, name) => run_native(before.len() + 1, move |e, args| {
+            let binds = host_match(e, &p, &before, &env, &args)?.unwrap_or_default();
+            Ok(binds.into_iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v).unwrap_or_else(|| type_named(&name)))
+        }),
+        HostSpec::Tries(clauses, failure) => {
+            let arity = clauses[0].params.len();
+            let cf = Rc::new(ClauseFn { name: "<tree>".into(), clauses, arity, env, fallback: None, shape: Default::default() });
+            run_native(arity + 1, move |e, args| {
+                let (values, tried) = args.split_at(arity);
+                let tried = e.elements(&tried[0])?;
+                let order = e.clause_sequence(&cf, values)?;
+                let message = failure.clone();
+                let failed: V = deferred(move |_| Err(runtime(message)));
+                Ok(order.into_iter().rev().fold(failed, |rest, n| {
+                    let attempt = tried[n].clone();
+                    deferred(move |e| e.apply_value(&attempt, rest))
+                }))
+            })
+        }
+        // (fix f is f (fix f), the one value: a cycle, shared.)
+        HostSpec::Fix => run_native(1, |_, args| {
+            let f = args[0].clone();
+            let cell: Rc<std::cell::RefCell<Option<V>>> = Default::default();
+            let held = cell.clone();
+            let fixed = deferred(move |e| {
+                let me = held.borrow().clone().unwrap();
+                e.apply_value(&f, me)
+            });
+            *cell.borrow_mut() = Some(fixed.clone());
+            Ok(fixed)
+        }),
+    }
+}
+fn tree_value(t: &crate::sk::Tree, here: &Env) -> V {
+    use crate::sk::Tree;
+    match t {
+        Tree::Leaf(e) => thunk(e, here),
+        Tree::Name(n) => thunk(&var(n), here),
+        Tree::S => Rc::new(Value::Native(Native { kind: NativeKind::Named("S".into()), arity: 3 }, vec![])),
+        Tree::K => Rc::new(Value::Native(Native { kind: NativeKind::Named("K".into()), arity: 2 }, vec![])),
+        // (Best effort: a description the tree's scope cannot give decides
+        // nothing.)
+        Tree::Elaborate(e) => {
+            let (e, here) = (e.clone(), here.clone());
+            run_native(1, move |engine, args| {
+                let v = engine.force(&args[0])?;
+                if !matches!(&*v, Value::Pending(_)) {
+                    return Ok(v);
+                }
+                match engine.decided(v.clone(), &e, &here) {
+                    Err(x) if matches!(x.kind, Kind::Runtime | Kind::Type) => Ok(v),
+                    r => r,
+                }
+            })
+        }
+        Tree::App(f, a) => {
+            let (f, a, here) = (f.clone(), a.clone(), here.clone());
+            deferred(move |e| {
+                let g = tree_value(&f, &here);
+                let x = tree_value(&a, &here);
+                e.apply_value(&g, x)
+            })
+        }
     }
 }

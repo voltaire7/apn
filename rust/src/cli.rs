@@ -106,11 +106,8 @@ pub fn main(input: &[String]) -> i32 {
             return 2;
         }
     };
-    if options.trees {
-        eprintln!("error: --sk is not in the Rust interpreter yet");
-        return 2;
-    }
     PRELUDE.store(!options.no_prelude, std::sync::atomic::Ordering::Relaxed);
+    TREES.store(options.trees, std::sync::atomic::Ordering::Relaxed);
     let args = &options.args;
     let first = if options.literal_file { None } else { args.first().map(String::as_str) };
     match first {
@@ -169,8 +166,12 @@ fn read_failure(file: &str, e: &std::io::Error) -> String {
 
 // Whether engines have the prelude (not with --no-prelude).
 pub static PRELUDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+// Whether functions run as their trees of S and K (--sk).
+pub static TREES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn new_engine() -> Result<Engine, Error> {
-    Engine::with_prelude(true, PRELUDE.load(std::sync::atomic::Ordering::Relaxed))
+    let mut engine = Engine::with_prelude(true, PRELUDE.load(std::sync::atomic::Ordering::Relaxed))?;
+    engine.sk = TREES.load(std::sync::atomic::Ordering::Relaxed);
+    Ok(engine)
 }
 
 fn engine_for(file: &str) -> Result<Engine, Error> {

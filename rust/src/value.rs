@@ -192,7 +192,11 @@ pub enum NativeKind {
     // A method of a p5 object the page holds (see p5.rs): its target as the
     // page reads it, its name, and whether it yields p5's answer (call).
     Host { target: Rc<str>, method: Rc<str>, call: bool },
+    // What a function's tree takes from the run (apn --sk, see sk.rs): a
+    // pattern's test, the order clauses are tried in, a fixed point.
+    Run(RunFn),
 }
+pub type RunFn = Rc<dyn Fn(&mut crate::engine::Engine, Vec<V>) -> Result<V>>;
 
 #[derive(Clone)]
 pub struct Native {

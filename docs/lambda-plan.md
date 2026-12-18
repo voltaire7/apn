@@ -607,9 +607,10 @@ green (AGENTS.md, Run / verify):
    definition's parameters, a type). `--types` reports the static check's
    first error, where TypeScript's strict session lists each. `--lsp`
    (`lsp.rs`) answers a session as the TypeScript server does (diagnostics,
-   colors, outline, completion with its import edits, hover). Not yet:
-   `--sk`; tests that drive the
-   WebAssembly pages; and a
+   colors, outline, completion with its import edits, hover). `--sk`
+   (`sk.rs`) runs each function as its tree, printing what closures print on
+   the programs `tests/sk-test.ts` compares, and builds `lambda.md`'s table
+   of trees. Not yet: tests that drive the WebAssembly pages; and a
    block whose statement is a C call giving `[]` binds it in the list
    monad, where TypeScript runs it as a statement.
 
