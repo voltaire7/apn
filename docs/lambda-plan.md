@@ -610,7 +610,9 @@ green (AGENTS.md, Run / verify):
    colors, outline, completion with its import edits, hover). `--sk`
    (`sk.rs`) runs each function as its tree, printing what closures print on
    the programs `tests/sk-test.ts` compares, and builds `lambda.md`'s table
-   of trees. Not yet: tests that drive the WebAssembly pages; and a
+   of trees. `tests/run-rust-pages` builds each Elm and browser example's
+   page with both interpreters, runs them in headless Chrome and compares
+   their text (programs drawing on randomness left out). Not yet: a
    block whose statement is a C call giving `[]` binds it in the list
    monad, where TypeScript runs it as a statement.
 

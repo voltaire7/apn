@@ -76,7 +76,8 @@ Deno 2.8.0 or newer (the first release that loads the interpreter's
   stop passing; commit the list it writes. `tests/bench/` times both. Its
   `--html`/`--site` build the interpreter for WebAssembly
   (`rustup target add wasm32-unknown-unknown` once); after a browser change,
-  build the examples' sites and run their pages in a browser.
+  run `tests/run-rust-pages` (Elm and browser examples against the TypeScript
+  pages) and run the p5.js examples' pages in a browser.
 
 ## Conventions
 

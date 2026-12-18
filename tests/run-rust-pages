@@ -1,0 +1,51 @@
+#!/bin/sh
+# The Rust interpreter's browser pages (apn --html, run as WebAssembly) show
+# what the TypeScript interpreter's do: each Elm and browser example's page is
+# built by both, run in headless Chrome, and its text compared. A program that
+# draws on randomness is left out, its pages differing by design. Needs deno,
+# cargo with the wasm32-unknown-unknown target, and Chrome or Chromium (or
+# CHROME naming one).
+set -eu
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT="$DIR/.."
+CHROME="${CHROME:-}"
+if [ -z "$CHROME" ]; then
+    for candidate in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+        "/Applications/Chromium.app/Contents/MacOS/Chromium" chromium chromium-browser google-chrome; do
+        if [ -x "$candidate" ] || command -v "$candidate" >/dev/null 2>&1; then CHROME="$candidate"; break; fi
+    done
+fi
+if [ -z "$CHROME" ]; then echo "no Chrome found: set CHROME" >&2; exit 1; fi
+BUILD="$(mktemp -d "${TMPDIR:-/tmp}/apn-pages-test.XXXXXX")"
+trap 'rm -rf "$BUILD"' EXIT
+cargo build --release --quiet --manifest-path "$ROOT/rust/Cargo.toml"
+
+# A page's text once its scripts ran, scripts and styles left out.
+text() {
+    "$CHROME" --headless --no-sandbox --disable-gpu --allow-file-access-from-files \
+        --virtual-time-budget=3000 --dump-dom "file://$1" 2>/dev/null |
+        perl -0777 -pe 's/.*<body[^>]*>//s; s/<\/body>.*//s; s/<script\b.*?<\/script>//gs; s/<style\b.*?<\/style>//gs;
+            s/<[^>]*>/ /g; s/&lt;/</g; s/&gt;/>/g; s/&quot;/"/g; s/&#39;/\x27/g; s/&amp;/&/g; s/\s+/ /g; s/^ //; s/ $//'
+}
+
+failed=0
+for source in "$ROOT"/examples/elm/*.apn "$ROOT"/examples/browser/*.apn; do
+    if grep -q random "$source"; then continue; fi
+    "$ROOT/rust/target/release/apn" --html "$source" "$BUILD/rust.html" >/dev/null
+    deno run --allow-all "$ROOT/main.ts" --html "$source" "$BUILD/typescript.html" >/dev/null
+    # (A page read before its scripts finished is read again, twice at most.)
+    for attempt in 1 2 3; do
+        rust="$(text "$BUILD/rust.html")"
+        typescript="$(text "$BUILD/typescript.html")"
+        if [ "$rust" = "$typescript" ]; then break; fi
+    done
+    if [ "$rust" = "$typescript" ]; then
+        echo "ok $source"
+    else
+        echo "differs: $source"
+        echo "  Rust:       $(printf '%s' "$rust" | cut -c1-300)"
+        echo "  TypeScript: $(printf '%s' "$typescript" | cut -c1-300)"
+        failed=1
+    fi
+done
+exit "$failed"
