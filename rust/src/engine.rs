@@ -4870,6 +4870,13 @@ impl Engine {
                         }
                         match self.call_native(name, args.clone()) {
                             Err(e) if e.kind == Kind::Unknown => self.typed_call(name, &args, e),
+                            // (A native refusing values the check knows, of
+                            // types its signature does not take, is the type
+                            // error: length (n -> n) fails before any run.)
+                            Err(e) if e.kind == Kind::Runtime && self.type_error(e.clone()).is_none() => match self.typed_call(name, &args, e.clone()) {
+                                Err(m) if m.kind == Kind::Runtime && m.message != e.message && !m.message.starts_with("cannot show ") => Err(m),
+                                _ => Err(e),
+                            },
                             r => r,
                         }
                     }
