@@ -493,7 +493,8 @@ impl Engine {
                 // (A parameter is of a type its uses decide, one written with a
                 // type of that type: (name : String) is a String.)
                 if let Some((n, t)) = self.parameter_type(p, &at)? {
-                    here.set(&n, typed::of_type(t));
+                    let v = self.of_parameter(t);
+                    here.set(&n, v);
                 }
                 // (A parameter of a record type is a record of its fields,
                 // what each holds unknown: (q : Quote) has Quote's fields.)
@@ -873,7 +874,8 @@ impl Engine {
     // this path takes, if the run is checking and has choices left.
     fn decide(&mut self, count: usize) -> Option<usize> {
         let c = self.checking.as_mut()?;
-        if c.path.len() >= CHOICES {
+        // (A look decides nothing: what it meets undecided is unknown.)
+        if c.path.len() >= CHOICES || c.looking {
             return None;
         }
         let chosen = c.plan.get(c.path.len()).copied().unwrap_or(0).min(count - 1);
@@ -902,11 +904,11 @@ impl Engine {
     }
     fn matches_or_choose_now(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
         match self.matches(p, v, env, binds) {
+            Err(e) if e.kind == Kind::Unknown && matches!(p, Pattern::List(ps) if ps.is_empty()) => match self.decide_empty(&e) {
+                Some(empty) => Ok(empty),
+                None => Err(untyped(e)),
+            },
             Err(e) if e.kind == Kind::Unknown && self.value_pattern(p, env) => match self.decide(2) {
-                Some(k) if matches!(p, Pattern::List(ps) if ps.is_empty()) => {
-                    self.learn_empty(&e, k == 0);
-                    Ok(k == 0)
-                }
                 Some(0) => {
                     for n in pattern_names(p) {
                         binds.push((n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None)))));
@@ -1018,6 +1020,7 @@ impl Engine {
                 c.path.clear();
                 c.unknown = false;
                 c.facts = known.clone();
+                c.entered.clear();
             }
             let r = run(self);
             let path = self.checking.as_mut().map(|c| std::mem::take(&mut c.path)).unwrap_or_default();
@@ -2510,6 +2513,9 @@ impl Engine {
         if let Some(c) = &mut self.checking {
             c.called.insert(Rc::as_ptr(cf) as usize);
         }
+        if let Some(v) = self.repeated_call(Rc::as_ptr(cf) as usize, args)? {
+            return Ok(Some(Step::Val(v)));
+        }
         let order = self.clause_sequence(cf, args)?;
         let shape = cf.shape.get().unwrap();
         let self_named = shape.self_named;
@@ -3858,12 +3864,24 @@ impl Engine {
                 }
                 Thunk::Pending(e, env) => match {
                     let exact = std::mem::replace(&mut self.exact, false);
-                    let r = self.eval(&e, &env).and_then(|x| self.reference(&x));
+                    let r = self.eval(&e, &env).map(|x| (self.reference(&x), x));
                     self.exact = exact;
                     r
                 } {
-                    Ok(x) => x,
-                    Err(error) => {
+                    Ok((Ok(x), _)) => x,
+                    // (One that is a value only the run knows stays that
+                    // value, the same each time it is read: xs read twice is
+                    // one list.)
+                    Ok((Err(error), x)) if error.kind == Kind::Unknown && error.typed.is_some() => {
+                        *cell.borrow_mut() = Thunk::Done(x);
+                        return Err(error);
+                    }
+                    Err(error) if error.kind == Kind::Unknown && error.typed.is_some() => {
+                        let again = error.clone();
+                        *cell.borrow_mut() = Thunk::Deferred(Box::new(move |_| Err(again)));
+                        return Err(error);
+                    }
+                    Ok((Err(error), _)) | Err(error) => {
                         *cell.borrow_mut() = Thunk::Pending(e, env);
                         return Err(error);
                     }
@@ -4016,11 +4034,8 @@ impl Engine {
                         // (One it cannot know is taken both ways; past the
                         // ways it takes, the conditional is not known, of no
                         // type the condition's tells.)
-                        Err(mut e) if e.kind == Kind::Unknown => match self.decide(2) {
-                            Some(k) => {
-                                self.learn(&e, k == 0);
-                                boolean(k == 0)
-                            }
+                        Err(mut e) if e.kind == Kind::Unknown => match self.decide_truth(&e) {
+                            Some(truth) => boolean(truth),
                             None => {
                                 e.typed = None;
                                 return Err(e);
@@ -4824,8 +4839,26 @@ impl Engine {
                 Err(runtime(format!("no clause of '{}' matches the given arguments", cf.name)).hint("the definition's patterns don't cover this input"))
                         }
             Value::Native(n, _) => {
-                if let Some(step) = self.joined_call(&f, &args)? {
-                    return Ok(step);
+                match self.joined_call(&f, &args) {
+                    Ok(Some(step)) => return Ok(step),
+                    Ok(None) => {}
+                    // (Clauses a program adds that cannot decide on a value
+                    // only the run knows leave it to the native's signature:
+                    // what it needs is needed, while a type it does not list
+                    // may be one the clauses take.)
+                    Err(e) if e.kind == Kind::Unknown && self.checking.is_some() => {
+                        if let NativeKind::Named(name) = &n.kind {
+                            let name = name.clone();
+                            if let Some(met) = self.typed_argument(&name, &args)? {
+                                return match self.typed_call(&name, &args, met) {
+                                    Err(r) if r.kind == Kind::Runtime && !r.message.starts_with("cannot show ") => Err(untyped(e)),
+                                    other => other,
+                                };
+                            }
+                        }
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
                 }
                 match &n.kind {
                     // (In a static run, a native given a value only the run
@@ -5012,11 +5045,8 @@ impl Engine {
         let f = match self.force(f) {
             // (A Bool given its handlers is a choice between them, taken each
             // way as a condition is: not x is truthy x [True = False, ...].)
-            Err(e) if e.kind == Kind::Unknown && self.checking.is_some() && e.typed.as_ref().is_some_and(|t| self.is_bool_type(t)) => match self.decide(2) {
-                Some(k) => {
-                    self.learn(&e, k == 0);
-                    boolean(k == 0)
-                }
+            Err(e) if e.kind == Kind::Unknown && self.checking.is_some() && e.typed.as_ref().is_some_and(|t| self.is_bool_type(t)) => match self.decide_truth(&e) {
+                Some(truth) => boolean(truth),
                 None => return Err(untyped(e)),
             },
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && self.checking.is_some() => {
@@ -12312,6 +12342,9 @@ struct Checking {
     // Type variables (a parameter of a function probed, ?0 ?1 ...): the
     // type each turned out to be, once a use decides it.
     vars: Vec<Option<V>>,
+    // Each binding of a variable with what it held before, so a case tried
+    // and refused is undone to a mark instead of the variables copied.
+    trail: Vec<(usize, Option<V>)>,
     // A variable that is one of several types, the call it reaches deciding
     // which (v * 100 for an open v: a number or a list).
     allowed: HashMap<usize, Vec<V>>,
@@ -12323,6 +12356,17 @@ struct Checking {
     facts: Vec<(Rc<typed::Term>, bool)>,
     // The types of the applications of values only the run knows, by term.
     applied: Vec<(Rc<typed::Term>, V)>,
+    // The terms of the parameters of the function probed: what it needs of
+    // them is its calls' to show, each with its own values.
+    parameters: Vec<Rc<typed::Term>>,
+    // The calls this path has made given values only the run knows, by
+    // function and the types it was given: one repeated gives a value of a
+    // type of its own instead of entering again (recursion on an unknown n
+    // would never reach its base case, and each call is typed once).
+    entered: Vec<(usize, Vec<String>)>,
+    // Looking at a value apart (see look): the calls it makes are not the
+    // program's, so none is recorded.
+    looking: bool,
 }
 // How far a static run goes before it gives up deciding.
 const CHECK_STEPS: u64 = 2_000_000;

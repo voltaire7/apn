@@ -55,8 +55,8 @@ reversed xs = foldl (acc, x -> x :: acc) [] xs
     # String stays one, as its type is its parameter's.
     reverse (xs : Vect n a) : Vect n a = reversed xs : Dynamic
 
-    dropWhile predicate xs = head
-        (filter (rest -> null rest || not (holds (predicate (head rest)))) (iterate tail xs))
+    dropWhile predicate xs = null xs ? []
+        : (holds (predicate (head xs)) ? dropWhile predicate (tail xs) : xs)
     takeWhile predicate xs = null xs ? []
         : (holds (predicate (head xs))
             ? prepend (head xs) (takeWhile predicate (tail xs)) : [])

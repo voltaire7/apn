@@ -4,14 +4,14 @@ std <- import "std"
     # AoC 2022 day 12: scalar cell indexes, a height map, and generic BFS.
     solveHill text = {
         [rows] = [nonEmptyLines text]
-        width = length (head rows)
+        width = null rows ? 0 : length (head rows)
         height = length rows
         [cells] = [(zipWithIndex (concat rows) : HashMap _ _)]
         # (A Char is its code point: a letter's height is its place after 'a'.)
         elevation c = c == 'S' ? 0 : (c == 'E' ? 25 : to Int c - to Int 'a')
         start = withDefault (fail "missing start S") (findIndex (=='S') (concat rows))
         goal = withDefault (fail "missing goal E") (findIndex (=='E') (concat rows))
-        neighbors cell = {
+        neighbors cell = width == 0 ? [] : {
             x = cell % width
             y = quotient cell width
             candidates = concat [

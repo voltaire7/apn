@@ -182,7 +182,7 @@ fn measures(t: &Rc<Term>) -> Option<Vec<Constraint>> {
             vec![ge(d.clone()), ge(d.scaled(Q::int(-1))?)]
         }
         ("filter", [_, xs]) => vec![ge(minus(&len(xs), &me)?)],
-        ("$sized", [_, n]) => {
+        ("$sized", [n]) => {
             let d = minus(&me, &linear(n)?)?;
             vec![ge(d.clone()), ge(d.scaled(Q::int(-1))?)]
         }
@@ -201,6 +201,8 @@ fn measures(t: &Rc<Term>) -> Option<Vec<Constraint>> {
 pub(super) enum Goal {
     NotEmpty(Rc<Term>),
     NotZero(Rc<Term>),
+    // A condition taken as true, or as false.
+    Is(Rc<Term>, bool),
 }
 
 // Whether the facts show the goal.
@@ -239,6 +241,10 @@ pub(super) fn proves(facts: &[(Rc<Term>, bool)], goal: &Goal) -> bool {
             let Some(m) = l.scaled(Q::int(-1)) else { return false };
             vec![Constraint { lin: l, strict: false }, Constraint { lin: m, strict: false }]
         }
+        Goal::Is(t, truth) => match constraints(t, !*truth) {
+            Some(c) if !c.is_empty() => c,
+            _ => return false,
+        },
     };
     all.extend(negation);
     infeasible(all)

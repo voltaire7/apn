@@ -13,6 +13,12 @@ const USE: &str = "cannot use {0} where {p} is required";
 // The kind of value each built-in type holds that is no number nor list:
 // types of different kinds share no value (a String is a list of Chars).
 const KINDS: &[(&str, &str)] = &[("Bool", "bool"), ("Char", "char"), ("HashMap", "map"), ("Record", "record"), ("Type", "type"), ("Mutable", "cell"), ("IO", "action")];
+// How many types a one-of variable may be, and how many combinations of
+// its arguments' members a call tries, before the checker types it apart.
+const ONE_OF: usize = 6;
+const COMBINATIONS: usize = 16;
+// How far an argument is computed to see whether only the run knows it.
+const LOOK_STEPS: u64 = 50;
 // How far a value nothing reads is computed to type it.
 const UNFORCED_STEPS: u64 = 20_000;
 pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
@@ -236,7 +242,7 @@ fn of_term(t: V, term: Rc<Term>) -> V {
 // Which value only the run knows a value is: one of its own (a parameter,
 // what an effect gives), or a native given such values (null xs). A value
 // the run knows given there is one of its own too.
-#[derive(PartialEq)]
+#[derive(PartialEq, Debug)]
 pub(crate) enum Term {
     Atom(usize),
     // A number, text or other scalar the run knows, as written.
@@ -301,14 +307,35 @@ impl Engine {
         Ok(false)
     }
 
-    // The variables as they stood: those made since stay theirs, undecided,
-    // so a later variable never takes another's number.
-    fn restore_vars(&mut self, saved: &[Option<V>]) {
+    // Where the bindings of variables stand, to undo to.
+    fn var_mark(&self) -> usize {
+        self.checking.as_ref().map_or(0, |c| c.trail.len())
+    }
+    // The variables as they stood at a mark (those made since stay theirs,
+    // undecided, so a later variable never takes another's number).
+    fn var_undo(&mut self, mark: usize) {
         if let Some(c) = &mut self.checking {
-            for (i, slot) in c.vars.iter_mut().enumerate() {
-                *slot = saved.get(i).cloned().flatten();
+            while c.trail.len() > mark {
+                let (id, old) = c.trail.pop().unwrap();
+                if let Some(slot) = c.vars.get_mut(id) {
+                    *slot = old;
+                }
             }
         }
+    }
+    // The bindings made since a mark, each variable with what it holds now.
+    fn var_changes(&self, mark: usize) -> Vec<(usize, V)> {
+        let Some(c) = &self.checking else { return vec![] };
+        let mut out: Vec<(usize, V)> = vec![];
+        for (id, _) in &c.trail[mark.min(c.trail.len())..] {
+            if out.iter().any(|(i, _)| i == id) {
+                continue;
+            }
+            if let Some(Some(v)) = c.vars.get(*id) {
+                out.push((*id, v.clone()));
+            }
+        }
+        out
     }
 
     // Whether a program's to instance converts to a type (to Int East = 1
@@ -352,7 +379,8 @@ impl Engine {
         }
         if let Some(c) = &mut self.checking {
             if let Some(slot) = c.vars.get_mut(id) {
-                *slot = Some(t);
+                let old = std::mem::replace(slot, Some(t));
+                c.trail.push((id, old));
             }
         }
     }
@@ -408,7 +436,10 @@ impl Engine {
     // takes a value apart.
     pub(super) fn parameter_type(&mut self, p: &Pattern, env: &Env) -> Result<Option<(Rc<str>, V)>> {
         let written = match p {
-            Pattern::Var(n) => return Ok(Some((n.clone(), self.fresh_var()))),
+            Pattern::Var(n) => {
+                let t = self.fresh_var();
+                return Ok(Some((n.clone(), t)));
+            }
             Pattern::Schema { type_, value, .. } => match &**value {
                 Pattern::Var(n) if !matches!(&**type_, Expr::Lambda { .. } | Expr::PatternLambda { .. }) => match self.eval(type_, env) {
                     Ok(t) => Some((n.clone(), t)),
@@ -527,15 +558,15 @@ impl Engine {
                 c.push(m.clone());
                 (c, o || one_of)
             })).collect();
-            if combinations.len() > 64 {
+            if combinations.len() > COMBINATIONS {
                 return Err(untyped(met));
             }
         }
         let mut results: Vec<(bool, V)> = vec![];
         // (Each case is tried on the type variables as they stand; the one
         // case that fits decides them, several leave them open.)
-        let before = self.checking.as_ref().map(|c| c.vars.clone()).unwrap_or_default();
-        let mut decided: Vec<Vec<Option<V>>> = vec![];
+        let mark = self.var_mark();
+        let mut decided: Vec<Vec<(usize, V)>> = vec![];
         let mut refused: Option<Error> = None;
         let mut chosen = false;
         for (combination, one_of) in combinations {
@@ -543,7 +574,9 @@ impl Engine {
             let found = results.len();
             let every = combination.iter().any(|t| t.as_ref().is_some_and(|t| is_dynamic(t) || var_id(&self.decided_type(t)).is_some()));
             for (params, result) in &cases {
-                self.restore_vars(&before);
+                // (Each case tried is work the check's budget counts.)
+                self.tick()?;
+                self.var_undo(mark);
                 let mut binds: Vec<(Rc<str>, V)> = vec![];
                 let mut fits = true;
                 for (i, (p, t)) in params.iter().zip(&combination).enumerate() {
@@ -574,7 +607,7 @@ impl Engine {
                 let Some(made) = made else { return Err(untyped(met)) };
                 let made = self.decided_type(&made);
                 results.push((io, made));
-                decided.push(self.checking.as_ref().map(|c| c.vars.clone()).unwrap_or_default());
+                decided.push(self.var_changes(mark));
                 // (Given a Dynamic, or a variable no use has decided, every
                 // case it may fit gives the result: the run, or the call,
                 // takes one.)
@@ -583,7 +616,7 @@ impl Engine {
                 }
             }
             if results.len() == found {
-                self.restore_vars(&before);
+                self.var_undo(mark);
                 // (No case takes these types: as the run's failure names them.)
                 let mut shown = vec![];
                 for (i, t) in combination.iter().enumerate() {
@@ -614,26 +647,26 @@ impl Engine {
                 return Err(e);
             }
         }
+        self.var_undo(mark);
         match decided.len() {
             1 => {
-                let one = decided.pop().unwrap();
-                self.restore_vars(&one);
+                for (id, v) in decided.pop().unwrap() {
+                    self.bind_var(id, v);
+                }
             }
             _ => {
                 // (Several cases take an open variable: it is one of the types
                 // they took it as, x + 1 a number or a list, so a use taking
                 // it as none of them is the error.)
                 let mut narrowed: Vec<(usize, Vec<V>)> = vec![];
-                for (id, slot) in before.iter().enumerate() {
-                    if slot.is_some() || decided.is_empty() {
-                        continue;
-                    }
-                    let taken: Vec<V> = decided.iter().filter_map(|d| d.get(id).cloned().flatten()).collect();
-                    if taken.len() == decided.len() {
-                        narrowed.push((id, taken));
+                if let Some(first) = decided.first() {
+                    for (id, _) in first {
+                        let taken: Vec<V> = decided.iter().filter_map(|d| d.iter().find(|(i, _)| i == id).map(|(_, v)| v.clone())).collect();
+                        if taken.len() == decided.len() {
+                            narrowed.push((*id, taken));
+                        }
                     }
                 }
-                self.restore_vars(&before);
                 for (id, taken) in narrowed {
                     let kept = match self.checking.as_ref().and_then(|c| c.allowed.get(&id).cloned()) {
                         Some(old) => {
@@ -660,9 +693,8 @@ impl Engine {
         // (The value is the native given these: null xs is a term of its own.)
         let same: Vec<(usize, &str)> = SAME.iter().filter(|(n, ..)| *n == name).map(|(_, i, t)| (*i, *t)).collect();
         let mut terms = vec![];
-        for (i, a) in args.iter().enumerate() {
-            let function = cases.iter().all(|(params, _)| matches!(params.get(i), Some(Sig::Arrow(..))));
-            terms.push(if !function { self.argument_term(a) } else { fresh_term() });
+        for a in args {
+            terms.push(self.argument_term(a));
         }
         let mut term = Rc::new(Term::Call(name.into(), terms.clone()));
         for (i, t) in same {
@@ -673,19 +705,33 @@ impl Engine {
             }
         }
         let io = results[0].0;
-        let made = self.union_of(results.into_iter().map(|(_, t)| t).collect())?;
+        let all: Vec<V> = results.into_iter().map(|(_, t)| t).collect();
         // (Several results an open variable leaves to choose between are one
-        // of them, which the call decides.)
-        let made = match (&*made, open) {
-            (Value::Type(u), true) if !u.choices.is_empty() && u.refine.is_none() => {
-                let members = u.choices.clone();
-                let v = self.fresh_var();
-                if let (Some(id), Some(c)) = (var_id(&v), &mut self.checking) {
-                    c.allowed.insert(id, members);
+        // of them, which the call decides: each kept, an Int not lost in a
+        // Number, as the value may be the Int.)
+        let mut distinct: Vec<V> = vec![];
+        for t in &all {
+            let mut seen = false;
+            for d in &distinct {
+                if self.within(t, d)? && self.within(d, t)? {
+                    seen = true;
+                    break;
                 }
-                v
             }
-            _ => made,
+            if !seen {
+                distinct.push(t.clone());
+            }
+        }
+        let made = if open && distinct.len() > 1 {
+            // (Past a few, the choices constrain too little to be worth
+            // their combinations: any type then.)
+            let v = self.fresh_var();
+            if let (Some(id), Some(c), true) = (var_id(&v), &mut self.checking, distinct.len() <= ONE_OF) {
+                c.allowed.insert(id, distinct);
+            }
+            v
+        } else {
+            self.union_of(all)?
         };
         Ok(if io { self.action(move |_| Ok(IoStep::Done(of_type(made.clone())))) } else { Step::Val(of_term(made, term)) })
     }
@@ -707,10 +753,17 @@ impl Engine {
                     c.unknown = was;
                 }
                 match n {
-                    Ok(Some(n)) => Rc::new(Term::Call("$sized".into(), vec![fresh_term(), Rc::new(Term::Known(n.to_string()))])),
+                    Ok(Some(n)) => Rc::new(Term::Call("$sized".into(), vec![Rc::new(Term::Known(n.to_string()))])),
                     _ => fresh_term(),
                 }
             }
+            // (A function is its code where it was written: x -> x > 1 made
+            // again in the same scope is the same function.)
+            Ok(x) => match &*x {
+                Value::Closure { body, env, .. } => Rc::new(Term::Known(format!("{:p}/{:p}", Rc::as_ptr(body), Rc::as_ptr(env)))),
+                Value::Clauses(cf, applied) if applied.is_empty() => Rc::new(Term::Known(format!("{:p}", Rc::as_ptr(cf)))),
+                _ => fresh_term(),
+            },
             _ => fresh_term(),
         }
     }
@@ -739,15 +792,145 @@ impl Engine {
         is_named(&self.decided_type(t), "Bool")
     }
 
+    // A call given values only the run knows that this path has made
+    // before with the same types: a value of a type of its own (None: enter
+    // it, now recorded, unless only looking).
+    pub(super) fn repeated_call(&mut self, function: usize, args: &[V]) -> Result<Option<V>> {
+        if self.checking.is_none() {
+            return Ok(None);
+        }
+        let mut shapes = vec![];
+        let mut unknown = false;
+        for a in args {
+            // (Looking, not deciding: an argument the function never reads
+            // may fail or never finish, which is no failure here.)
+            let was = self.checking.as_ref().is_some_and(|c| c.unknown);
+            let budget = self.budget;
+            let forced = self.with_steps(LOOK_STEPS, |e| e.look(a));
+            if let (Some(b), Some(after)) = (budget, self.budget) {
+                self.budget = Some(b.min(after));
+            }
+            if let Some(c) = &mut self.checking {
+                c.unknown = was;
+            }
+            match forced {
+                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => {
+                    unknown = true;
+                    let t = self.decided_type(&e.typed.unwrap());
+                    // (A variable is one shape whatever it may be: n and
+                    // n - 1 of an open n repeat the call.)
+                    let shown = if var_id(&t).is_some() { "?".into() } else { show::render(self, &t, false)? };
+                    shapes.push(shown);
+                }
+                Err(e) if e.kind == Kind::Unknown => {
+                    unknown = true;
+                    shapes.push("unknown".into());
+                }
+                _ => shapes.push("=".into()),
+            }
+        }
+        if !unknown {
+            return Ok(None);
+        }
+        let Some(c) = &mut self.checking else { return Ok(None) };
+        if c.entered.iter().any(|(f, s)| *f == function && *s == shapes) {
+            return Ok(Some(of_type(self.fresh_var())));
+        }
+        if !c.looking {
+            c.entered.push((function, shapes));
+        }
+        Ok(None)
+    }
+
+    // A value as forcing it would give, storing nothing: one not computed
+    // yet is computed apart, so what it reads of a cell is still read where
+    // the program reads it (p (c + 0) c, then set c 3 in p).
+    fn look(&mut self, a: &V) -> Result<V> {
+        let pending = match &**a {
+            Value::Thunk(cell, _) => match &*cell.borrow() {
+                Thunk::Pending(e, env) => Some((e.clone(), env.clone())),
+                Thunk::Done(x) => return self.look(&x.clone()),
+                _ => None,
+            },
+            _ => return Ok(a.clone()),
+        };
+        match pending {
+            Some((e, env)) => {
+                let was = self.checking.as_mut().map(|c| std::mem::replace(&mut c.looking, true));
+                let v = self.eval(&e, &env).and_then(|v| self.look(&v));
+                if let (Some(c), Some(was)) = (&mut self.checking, was) {
+                    c.looking = was;
+                }
+                v
+            }
+            None => self.force(a),
+        }
+    }
+
+    // A probed function's parameter: a value of the type, whose term the
+    // probe leaves to the calls.
+    pub(super) fn of_parameter(&mut self, t: V) -> V {
+        let term = fresh_term();
+        if let Some(c) = &mut self.checking {
+            c.parameters.push(term.clone());
+        }
+        of_term(t, term)
+    }
+    fn mentions_parameter(&self, t: &Term) -> bool {
+        let Some(c) = &self.checking else { return false };
+        fn walk(t: &Term, ps: &[Rc<Term>]) -> bool {
+            ps.iter().any(|p| **p == *t) || matches!(t, Term::Call(_, args) if args.iter().any(|a| walk(a, ps)))
+        }
+        c.probing && walk(t, &c.parameters)
+    }
+
+    // A condition only the run knows, as this path takes it: as its facts
+    // show it, else each way in turn, the way taken learned (None: no way
+    // left to take).
+    pub(super) fn decide_truth(&mut self, met: &Error) -> Option<bool> {
+        if let Some(t) = met.term.clone() {
+            if let Some(truth) = self.shown(&t) {
+                return Some(truth);
+            }
+        }
+        let k = self.decide(2)?;
+        self.learn(met, k == 0);
+        Some(k == 0)
+    }
+    // Whether a list only the run knows is empty, as this path takes it.
+    pub(super) fn decide_empty(&mut self, met: &Error) -> Option<bool> {
+        if let Some(t) = met.term.clone() {
+            if let Some(empty) = self.shown(&Rc::new(Term::Call("null".into(), vec![t]))) {
+                return Some(empty);
+            }
+        }
+        let k = self.decide(2)?;
+        self.learn_empty(met, k == 0);
+        Some(k == 0)
+    }
+    // What the path's facts show of a condition: true, false, or neither.
+    fn shown(&self, t: &Rc<Term>) -> Option<bool> {
+        let facts = self.checking.as_ref()?.facts.clone();
+        if let Some((_, b)) = facts.iter().find(|(u, _)| **u == **t) {
+            return Some(*b);
+        }
+        for truth in [true, false] {
+            if super::solve::proves(&facts, &super::solve::Goal::Is(t.clone(), truth)) {
+                return Some(truth);
+            }
+        }
+        None
+    }
+
     // A fact this path learns: a condition only the run knows taken one way.
     pub(super) fn learn(&mut self, met: &Error, truth: bool) {
-        if let (Some(t), Some(c)) = (&met.term, &mut self.checking) {
+        if let (Some(t), Some(c)) = (&met.term, self.checking.as_mut().filter(|c| !c.looking)) {
             c.facts.push((t.clone(), truth));
         }
     }
     // That a list only the run knows is empty, or is not.
     pub(super) fn learn_empty(&mut self, met: &Error, empty: bool) {
-        if let (Some(t), Some(c)) = (&met.term, &mut self.checking) {
+        if let (Some(t), Some(c)) = (&met.term, self.checking.as_mut().filter(|c| !c.looking)) {
             c.facts.push((Rc::new(Term::Call("null".into(), vec![t.clone()])), empty));
         }
     }
@@ -766,6 +949,11 @@ impl Engine {
                 continue;
             }
             let Some(t) = e.term else { continue };
+            // (What a probed function needs of its parameters each call
+            // shows with its own values.)
+            if self.mentions_parameter(&t) {
+                continue;
+            }
             let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
             match *need {
                 "nonempty" => {
@@ -777,8 +965,9 @@ impl Engine {
                 // (Only an exact divisor fails at zero: a Float's is IEEE
                 // division.)
                 _ => {
+                    let exact_type = self.lookup("Exact", &self.prelude.clone())?;
                     let exact = match e.typed.as_ref().map(|t| self.decided_type(t)) {
-                        Some(ty) => self.within(&ty, &type_named("Exact"))?,
+                        Some(ty) => self.within(&ty, &exact_type)?,
                         None => false,
                     };
                     if exact && !super::solve::proves(&facts, &super::solve::Goal::NotZero(t)) {
@@ -795,9 +984,9 @@ impl Engine {
     // native runs: a parameter of a named type is one the native forces.
     pub(super) fn typed_argument(&mut self, name: &str, args: &[V]) -> Result<Option<Error>> {
         let Some(cases) = Engine::signature(name) else { return Ok(None) };
-        let (params, _) = split(&cases[0]);
-        for (p, a) in params.iter().zip(args) {
-            if matches!(p, Sig::Name(..) | Sig::Unit) {
+        let cases: Vec<Vec<Sig>> = cases.iter().map(|c| split(c).0).filter(|p| p.len() == args.len()).collect();
+        for (i, a) in args.iter().enumerate() {
+            if cases.iter().any(|params| matches!(params[i], Sig::Name(..) | Sig::Unit)) {
                 if let Err(e) = self.force(a) {
                     if e.kind == Kind::Unknown && e.typed.is_some() {
                         return Ok(Some(e));

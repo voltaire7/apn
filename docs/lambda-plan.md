@@ -712,8 +712,13 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    terms, lengths by the measures of the natives that make lists, proven by
    Fourier-Motzkin over exact rationals (strict ones over lengths tightened
    by one); exact divisors need showing not zero (a divisor of type Number,
-   which may be exact, does not yet). Left: refinements on unknown values
-   and `Vect` lengths through it, and the rest of the measures.
+   which may be exact, does not yet). What a function needs of its
+   parameters is shown at each call (the documented rule for typed
+   parameters), not in its probe; a path's facts settle a condition before
+   it branches; a look (`look`) evaluates apart and decides nothing; a
+   thunk whose value only the run knows keeps it (one term per value).
+   Left: refinements on unknown values and `Vect` lengths through it, and the
+   rest of the measures.
    Facts come from code that ran: a
    condition's branch, a pattern that matched (`x :: rest`), a parameter's
    refinement (`(n : Positive)`); one is assumed only after what established

@@ -42,17 +42,26 @@ then `upper x`). A function that some arguments make well-typed checks, each
 call checked with its own: `area w h = w * h ++ " m2"` holds for lists, and
 `size r = r.width * r.height` for records with those fields.
 
-What a function needs of its argument beyond its type is shown the same way,
-by what the code has established on the way there: `head` and `tail` take a
-list shown not to be empty. A test shows it (`null xs ? 0 : head xs`, `!(null
-xs) ? head xs : 0`), and so does taking the list apart (`x :: rest`); reading a
-field twice reads one value (`null e.files ? 0 : head e.files`). Where nothing
-shows it (`f xs = head xs`, or the branch where `null xs` holds), the call is a
-static error that says to take the list apart, test it, or mark it `Dynamic`.
-A list the check computes needs nothing shown: `head [1,2]` is 1. Exact
-division and remainder (`/`, `%`, `quotient`, `remainder`, `modulo`) take a
-divisor shown not to be zero (`n == 0 ? 0 : 10 / n`, `n > 0 ? 10 / n : 0`); a
-`Float` divisor needs nothing, a zero one being IEEE division.
+What a native needs of its argument beyond its type is shown by what the code
+has established on the way there: `head` and `tail` take a list shown not to be
+empty. A test shows it (`null xs ? 0 : head xs`, `!(null xs) ? head xs : 0`),
+and so does taking the list apart (`x :: rest`); a value read twice is one value
+(`null e.files ? 0 : head e.files`), and a condition the path has settled is
+taken the way it settled. Where nothing shows it (`head xs` for `xs` counted
+from input, or the branch where `null xs` holds), the call is a static error
+that says to take the list apart, test it, or mark it `Dynamic`. A list the
+check computes needs nothing shown: `head [1,2]` is 1. Exact division and
+remainder (`/`, `%`, `quotient`, `remainder`, `modulo`) take a divisor shown not
+to be zero (`n == 0 ? 0 : 10 / n`, `n > 0 ? 10 / n : 0`); a `Float` divisor needs
+nothing, a zero one being IEEE division.
+
+A function is checked at each of its calls with that call's values, as a typed
+parameter is ([semantics](semantics.md)): what it needs of its parameters each
+call shows, so `f xs = head xs` is no error while nothing calls it, `f [1]`
+checks, and `f xs` for an `xs` counted from input is the error unless `f`
+tests `xs` first. Recursion on a value the check cannot know is followed once
+for each set of argument types; a call that repeats them gives a value of a
+type of its own.
 
 What is shown comes from comparisons as arithmetic: `length xs > 0` shows `xs`
 is not empty, and the lists the natives make have lengths of their own
