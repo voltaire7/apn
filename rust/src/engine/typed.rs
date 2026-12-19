@@ -18,6 +18,8 @@ const KINDS: &[(&str, &str)] = &[("Bool", "bool"), ("Char", "char"), ("HashMap",
 const ONE_OF: usize = 6;
 const COMBINATIONS: usize = 16;
 // How far an argument is computed to see whether only the run knows it.
+// How far a function given to a native is followed to the type it returns.
+const APPLY_STEPS: u64 = 2000;
 const LOOK_STEPS: u64 = 50;
 // How far a value nothing reads is computed to type it.
 const UNFORCED_STEPS: u64 = 20_000;
@@ -668,6 +670,23 @@ impl Engine {
                 if !fits {
                     continue;
                 }
+                // (A function given, applied to values of the types its
+                // parameter takes, gives the type it returns: map f xs of a
+                // List Float is a list of what f gives a Float.)
+                for (i, p) in params.iter().enumerate() {
+                    if !matches!(p, Sig::Arrow(..)) {
+                        continue;
+                    }
+                    if let Some(given) = self.function_result(&args[i], p, &binds)? {
+                        if !matches!(self.fits(&given.0, &given.1, &mut binds), Ok(true)) {
+                            fits = false;
+                            break;
+                        }
+                    }
+                }
+                if !fits {
+                    continue;
+                }
                 let io = matches!(result, Sig::Name(n, r) if &**n == "IO" && r.len() == 1);
                 let made = match result {
                     Sig::Name(_, r) if io => self.instantiate(&r[0], &binds),
@@ -931,6 +950,59 @@ impl Engine {
         c.entered.push((function, shapes, same, None));
         Ok(Call::Entered(c.entered.len() - 1))
     }
+    // What a function argument gives values of the types a signature's
+    // function parameter takes, where they are decided: its result's type,
+    // with the signature's result to fit it to. None where they are open or
+    // what it gives is not known; a type error it makes is the call's.
+    fn function_result(&mut self, f: &V, p: &Sig, binds: &[(Rc<str>, V)]) -> Result<Option<(V, Sig)>> {
+        // (Once, not inside another's: a function given calls that apply
+        // functions in turn.)
+        if self.checking.as_ref().is_none_or(|c| c.applying) || !matches!(self.force(f).as_deref(), Ok(Value::Closure { .. } | Value::Clauses(..) | Value::Native(..))) {
+            return Ok(None);
+        }
+        if let Some(c) = &mut self.checking {
+            c.applying = true;
+        }
+        let r = self.with_steps(APPLY_STEPS, |e| e.function_result_now(f, p, binds));
+        if let Some(c) = &mut self.checking {
+            c.applying = false;
+        }
+        r
+    }
+    fn function_result_now(&mut self, f: &V, p: &Sig, binds: &[(Rc<str>, V)]) -> Result<Option<(V, Sig)>> {
+        let (froms, to) = parts(p);
+        // (Only what the arguments leave open: foldl's accumulator is
+        // already of the type its seed is.)
+        if binds.iter().any(|(v, _)| mentions(to, v)) {
+            return Ok(None);
+        }
+        let mut v = f.clone();
+        for from in froms {
+            let Some(t) = self.instantiate(from, binds) else { return Ok(None) };
+            let t = self.decided_type(&t);
+            if var_id(&t).is_some() || is_open(&t) || is_dynamic(&t) {
+                return Ok(None);
+            }
+            v = match self.apply_value(&v, of_type(t)) {
+                Ok(x) => x,
+                Err(e) => return self.decided_failure(e),
+            };
+        }
+        match self.argument_type(&v) {
+            Ok(Some(t)) if var_id(&self.decided_type(&t)).is_none() => Ok(Some((t, to.clone()))),
+            Ok(_) => Ok(None),
+            Err(e) => self.decided_failure(e),
+        }
+    }
+    // A failure met working out a type: the type error it is, if the check
+    // decides it, else nothing known.
+    fn decided_failure<T>(&mut self, e: Error) -> Result<Option<T>> {
+        if e.kind == Kind::Runtime && !super::value_failure(&e.message) && self.type_error(e.clone()).is_some() {
+            return Err(e);
+        }
+        Ok(None)
+    }
+
     // The value an entered call gives, recorded for the same call again.
     pub(super) fn gives(&mut self, entered: usize, body: &E, env: &Env) -> V {
         let v = thunk(body, env);

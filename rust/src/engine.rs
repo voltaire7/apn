@@ -12598,6 +12598,9 @@ struct Checking {
     unforced: HashSet<usize>,
     // How much of the input this path has read (see input).
     stdin_read: usize,
+    // Whether a function given to a native is being applied to learn the
+    // type it returns (see typed::function_result).
+    applying: bool,
     // The budgets the checker's own small ones were taken from (with_steps),
     // the statement's first.
     outer: Vec<Option<u64>>,
