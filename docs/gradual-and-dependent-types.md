@@ -49,7 +49,18 @@ xs) ? head xs : 0`), and so does taking the list apart (`x :: rest`); reading a
 field twice reads one value (`null e.files ? 0 : head e.files`). Where nothing
 shows it (`f xs = head xs`, or the branch where `null xs` holds), the call is a
 static error that says to take the list apart, test it, or mark it `Dynamic`.
-A list the check computes needs nothing shown: `head [1,2]` is 1.
+A list the check computes needs nothing shown: `head [1,2]` is 1. Exact
+division and remainder (`/`, `%`, `quotient`, `remainder`, `modulo`) take a
+divisor shown not to be zero (`n == 0 ? 0 : 10 / n`, `n > 0 ? 10 / n : 0`); a
+`Float` divisor needs nothing, a zero one being IEEE division.
+
+What is shown comes from comparisons as arithmetic: `length xs > 0` shows `xs`
+is not empty, and the lists the natives make have lengths of their own
+(`tail xs` one less than `xs`, `map f xs` as many, `filter p xs` no more,
+`xs ++ ys` the two's sum, `[1]` one), so `length xs >= 2 ? head (tail xs) : 0`
+checks and `head (xs ++ [1])` needs nothing. Facts are only those the code
+established before the call, never a guess about the values: what the prover
+cannot show is the error.
 
 A choice between values has either type, as a list's items do (`[1, "a"]` is
 `List (Int | String)`): a conditional's branches (`x ? "yes" : False` is

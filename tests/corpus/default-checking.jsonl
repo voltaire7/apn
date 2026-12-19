@@ -972,3 +972,11 @@
 {"test":"head needs a list shown not empty: taking it apart shows it","checked":true,"steps":[{"source":"f (xs : List Int) = xs ~ [\n    [] -> 0\n    (x :: rest) -> x\n]\nprint (f [6])","stdout":"6\n"}]}
 {"test":"head needs a list shown not empty: a field read twice is one list","checked":true,"steps":[{"source":"f e = null e.files ? 0 : head e.files\nprint (f [files = [7]])","stdout":"7\n"}]}
 {"test":"head needs a list shown not empty: nothing shows it","checked":true,"steps":[{"source":"f xs = head xs","stdout":"","error":"type: cannot show the list given to head is not empty"}]}
+{"test":"the prover reads lengths: length xs > 0 shows xs is not empty","checked":true,"steps":[{"source":"f (xs : List Int) = length xs > 0 ? head xs : 0\nprint (f [3])","stdout":"3\n"}]}
+{"test":"the prover reads lengths: tail has one less","checked":true,"steps":[{"source":"f (xs : List Int) = length xs >= 2 ? head (tail xs) : 0\nprint (f [1,2])","stdout":"2\n"}]}
+{"test":"the prover reads lengths: one is not enough for the second","checked":true,"steps":[{"source":"f (xs : List Int) = length xs >= 1 ? head (tail xs) : 0","stdout":"","error":"type: cannot show the list given to head is not empty"}]}
+{"test":"the prover reads lengths: a list joined to one that is not empty","checked":true,"steps":[{"source":"f (xs : List Int) = head (xs ++ [1])\nprint (f [])","stdout":"1\n"}]}
+{"test":"an exact divisor needs showing not zero: nothing shows it","checked":true,"steps":[{"source":"f (n : Int) = 10 / n","stdout":"","error":"type: cannot show the divisor is not zero"}]}
+{"test":"an exact divisor needs showing not zero: a test shows it","checked":true,"steps":[{"source":"f (n : Int) = n == 0 ? 0 : 10 / n\nprint (f 5)","stdout":"2\n"}]}
+{"test":"an exact divisor needs showing not zero: a bound shows it","checked":true,"steps":[{"source":"f (n : Int) = n > 0 ? 10 / n : 0\nprint (f 5)","stdout":"2\n"}]}
+{"test":"an exact divisor needs showing not zero: a Float divides by IEEE","checked":true,"steps":[{"source":"f (x : Float) = 10 / x\nprint (f 4.0)","stdout":"2.5\n"}]}

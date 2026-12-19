@@ -54,7 +54,8 @@ Key files (`rust/src/`):
 - `engine.rs` — the evaluator (eval/apply/force), every native, and the
   static check (a run of the pure code that performs no effect);
   `engine/typed.rs` — what that run holds where it cannot compute a value
-  (the value's type) and the natives' signatures
+  (the value's type) and the natives' signatures; `engine/solve.rs` — the
+  prover the checker asks what the path's facts show
 - `value.rs` — runtime `Value` enum, `Env`; `show.rs` — rendering
 - `numbers.rs`, `bigint.rs` — numeric tower and exact integers
 - `describe.rs` — `typeOf`'s descriptions of functions (natives' from

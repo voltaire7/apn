@@ -250,7 +250,11 @@ fn fresh_term() -> Rc<Term> {
 
 // What a native needs of its arguments that their types do not say: the
 // argument and the condition, which the path's facts must show.
-const NEEDS: &[(&str, usize, &str)] = &[("head", 0, "nonempty"), ("tail", 0, "nonempty")];
+const NEEDS: &[(&str, usize, &str)] = &[
+    ("head", 0, "nonempty"), ("tail", 0, "nonempty"),
+    ("intrinsics.div", 1, "nonzero"), ("intrinsics.mod", 1, "nonzero"),
+    ("quotient", 1, "nonzero"), ("remainder", 1, "nonzero"), ("modulo", 1, "nonzero"),
+];
 // Natives whose value, given an argument of a type, is that argument: a
 // Bool's truth is the Bool.
 const SAME: &[(&str, usize, &str)] = &[("intrinsics.truthy", 0, "Bool")];
@@ -657,7 +661,8 @@ impl Engine {
         let same: Vec<(usize, &str)> = SAME.iter().filter(|(n, ..)| *n == name).map(|(_, i, t)| (*i, *t)).collect();
         let mut terms = vec![];
         for (i, a) in args.iter().enumerate() {
-            terms.push(if types[i].is_some() || same.iter().any(|(j, _)| *j == i) { self.argument_term(a) } else { fresh_term() });
+            let function = cases.iter().all(|(params, _)| matches!(params.get(i), Some(Sig::Arrow(..))));
+            terms.push(if !function { self.argument_term(a) } else { fresh_term() });
         }
         let mut term = Rc::new(Term::Call(name.into(), terms.clone()));
         for (i, t) in same {
@@ -694,6 +699,18 @@ impl Engine {
                 Ok(text) => Rc::new(Term::Known(text)),
                 Err(_) => fresh_term(),
             },
+            // (A list the run knows, of a length it counts, is one that long.)
+            Ok(x) if matches!(&*x, Value::Nil | Value::Cons(..)) => {
+                let was = self.checking.as_ref().is_some_and(|c| c.unknown);
+                let n = self.with_steps(300, |e| e.finite_length(&x));
+                if let Some(c) = &mut self.checking {
+                    c.unknown = was;
+                }
+                match n {
+                    Ok(Some(n)) => Rc::new(Term::Call("$sized".into(), vec![fresh_term(), Rc::new(Term::Known(n.to_string()))])),
+                    _ => fresh_term(),
+                }
+            }
             _ => fresh_term(),
         }
     }
@@ -749,13 +766,26 @@ impl Engine {
                 continue;
             }
             let Some(t) = e.term else { continue };
-            let shown = match *need {
-                "nonempty" => self.holds(&Term::Call("null".into(), vec![t]), false),
-                _ => true,
-            };
-            if !shown {
-                return Err(runtime(format!("cannot show the list given to {name} is not empty"))
-                    .hint(format!("take it apart (x :: rest), test it first (null xs ? ... : {name} xs), or mark it Dynamic")));
+            let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
+            match *need {
+                "nonempty" => {
+                    if !self.holds(&Term::Call("null".into(), vec![t.clone()]), false) && !super::solve::proves(&facts, &super::solve::Goal::NotEmpty(t)) {
+                        return Err(runtime(format!("cannot show the list given to {name} is not empty"))
+                            .hint(format!("take it apart (x :: rest), test it first (null xs ? ... : {name} xs), or mark it Dynamic")));
+                    }
+                }
+                // (Only an exact divisor fails at zero: a Float's is IEEE
+                // division.)
+                _ => {
+                    let exact = match e.typed.as_ref().map(|t| self.decided_type(t)) {
+                        Some(ty) => self.within(&ty, &type_named("Exact"))?,
+                        None => false,
+                    };
+                    if exact && !super::solve::proves(&facts, &super::solve::Goal::NotZero(t)) {
+                        return Err(runtime("cannot show the divisor is not zero")
+                            .hint("test it first (d == 0 ? ... : x / d), or mark it Dynamic"));
+                    }
+                }
             }
         }
         Ok(())

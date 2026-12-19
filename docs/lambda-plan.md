@@ -707,8 +707,13 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    knows have terms (`Term`: an atom, a scalar as written, a native given
    terms, a field read), a path learns a condition's truth and a matched
    `x :: rest`, and `head` and `tail` need their list shown not empty
-   (`NEEDS`); a Bool given handlers is a choice, as `not` is. Left: the
-   arithmetic (`length xs > 0`, divisors, refinements, `Vect` lengths).
+   (`NEEDS`); a Bool given handlers is a choice, as `not` is. The
+   arithmetic (`engine/solve.rs`): comparisons are linear constraints over
+   terms, lengths by the measures of the natives that make lists, proven by
+   Fourier-Motzkin over exact rationals (strict ones over lengths tightened
+   by one); exact divisors need showing not zero (a divisor of type Number,
+   which may be exact, does not yet). Left: refinements on unknown values
+   and `Vect` lengths through it, and the rest of the measures.
    Facts come from code that ran: a
    condition's branch, a pattern that matched (`x :: rest`), a parameter's
    refinement (`(n : Positive)`); one is assumed only after what established

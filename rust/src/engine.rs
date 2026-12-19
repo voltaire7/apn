@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub(crate) mod typed;
+mod solve;
 
 const DO_SOURCE: &str = include_str!("../../lib/std/do.apn");
 const STACK_LIMIT: usize = 20_000;
