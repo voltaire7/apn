@@ -705,12 +705,13 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    `Dynamic` with its computation kept for `[..]`, which reads its names
    (`skipped`); std's `reverse`, `sortBy` and `zipWithIndex` no longer mark
    their bodies `Dynamic` (it hid a length the check could not show, now
-   `Vect n` with `n` a symbol is left). Proposed, not yet confirmed: a
-   parameter used at two types is their union (`m g = [g 1, g "a"]` takes `g :
-   (Int | String) -> b`, so `m (x -> 0)` checks and `m (x -> x + 1)` fails at
-   its call); clauses that cannot cover their argument's type are an error
-   (`f 0 = "zero"` alone, given an `Int` the checker cannot know); the
-   unchecked engine stays for the corpus and embedders only.
+   `Vect n` with `n` a symbol is left). Settled with the user:
+   a parameter used at two types needs nothing more, as each call is checked
+   with its own values (`m g = [g 1, g "a"]`: `m (x -> 0)` checks, `m (x -> x
+   + 1)` fails at its call); clauses that cannot cover their argument's type
+   stay as they are, the call failing when it runs (`f 0 = "zero"` given an
+   `Int` the checker cannot know: the user's decision, do not propose it
+   again); the unchecked engine stays for the corpus and embedders only.
 3. The solver (Liquid Haskell's way: no proofs written by the program). The
    checker hands it the conditions on values it cannot compute; it proves
    them or names a counterexample, and one it cannot prove is a static error
