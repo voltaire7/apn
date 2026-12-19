@@ -55,6 +55,11 @@ remainder (`/`, `%`, `quotient`, `remainder`, `modulo`) take a divisor shown not
 to be zero (`n == 0 ? 0 : 10 / n`, `n > 0 ? 10 / n : 0`); a `Float` divisor needs
 nothing, a zero one being IEEE division.
 
+A refinement given a value only the run knows takes it the same way: `x :
+Positive = t` (with `Positive = (n : Int) | n > 0` and `t` the clock) is an error
+that says to test it first, `t > 0 ? (t : Positive) : 1` checks, and `t > 5 ? f
+t : 0` does for `f (n : Positive)`, `t > 5` showing `t > 0`.
+
 A function is checked at each of its calls with that call's values, as a typed
 parameter is ([semantics](semantics.md)): what it needs of its parameters each
 call shows, so `f xs = head xs` is no error while nothing calls it, `f [1]`

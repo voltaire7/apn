@@ -938,6 +938,21 @@ impl Engine {
         self.checking.as_ref().is_some_and(|c| c.facts.iter().any(|(t, b)| **t == *term && *b == truth))
     }
 
+    // Whether a refinement's condition holds of a value only the run knows:
+    // as the path's facts show it; a probed function's parameter's, as its
+    // calls show; else what nothing shows is the error.
+    pub(super) fn refinement_shown(&mut self, met: &Error, name: &str) -> Result<bool> {
+        let Some(t) = met.term.clone() else { return Err(met.clone()) };
+        if let Some(truth) = self.shown(&t) {
+            return Ok(truth);
+        }
+        if self.mentions_parameter(&t) {
+            return Ok(true);
+        }
+        let name = if name.is_empty() { "the refinement" } else { name };
+        Err(runtime(format!("cannot show the value is in {name}")).hint("test it first (x > 0 ? f x : ...), or mark it Dynamic"))
+    }
+
     // What a native needs of an argument only the run knows (head a list
     // that is not empty), shown by the path's facts, or the error. One the
     // program marked Dynamic is the run's to check.
@@ -1051,6 +1066,11 @@ impl Engine {
             }
             return Ok(None);
         }
+        // (A refinement takes what its condition holds of, which its type
+        // alone does not show: its own check decides.)
+        if self.refines(t)? {
+            return Ok(None);
+        }
         if self.within(&held, t)? {
             return Ok(Some(Some(v.clone())));
         }
@@ -1142,9 +1162,10 @@ impl Engine {
                 None => Ok(None),
             },
             // (One its type may convert, (round x : Int): a value of the type
-            // ascribed, whether this one converts being its value's to show.)
+            // ascribed, whether this one converts being its value's to show.
+            // A refinement's condition is its own to show.)
             None => match self.force(v) {
-                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => Ok(Some(of_type(t.clone()))),
+                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && !self.refines(t)? => Ok(Some(of_type(t.clone()))),
                 _ => Ok(None),
             },
         }
@@ -1274,6 +1295,12 @@ impl Engine {
             }
             Sig::App(..) => Ok(false),
         }
+    }
+
+    // Whether a type is a refinement, or names one (Positive).
+    pub(super) fn refines(&mut self, t: &V) -> Result<bool> {
+        let base = self.base_type(t)?;
+        Ok(!Rc::ptr_eq(&base, &self.force(t)?))
     }
 
     // The type a refinement refines (Positive's Int), as far as it goes; any

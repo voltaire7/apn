@@ -5936,6 +5936,15 @@ impl Engine {
             };
             if let Some((t, inner)) = typed {
                 let t = self.force(&t)?;
+                // (A refinement given a value only the run knows takes it as
+                // its ascription does: where its condition is shown.)
+                if matches!(&*t, Value::Type(_)) && self.refines(&t)? && matches!(self.force(v), Err(ref e) if e.kind == Kind::Unknown && e.term.is_some()) {
+                    return match self.ascribe(&t, v.clone()) {
+                        Ok(x) => self.matches(inner, &x, env, binds),
+                        Err(e) if e.message.contains(" is not in ") => Ok(false),
+                        Err(e) => Err(e),
+                    };
+                }
                 if matches!(&*t, Value::Type(_)) {
                     if let Some(r) = self.typed_member(&t, v)? {
                         return match r {
@@ -8704,7 +8713,12 @@ impl Engine {
 
     // An undecided call given a type: the overload making it.
     fn decided_call(&mut self, t: &V, v: &V) -> Result<Option<V>> {
-        let Value::Pending(p) = &*self.reference(v)? else { return Ok(None) };
+        // (What only the run knows is no call left undecided.)
+        let x = match self.reference(v) {
+            Err(e) if e.kind == Kind::Unknown => return Ok(None),
+            r => r?,
+        };
+        let Value::Pending(p) = &*x else { return Ok(None) };
         let Pending::Call(cf, args, choices) = &**p else { return Ok(None) };
         let head: Rc<str> = match &*self.force(t)? {
             Value::Type(ty) => ty.family.as_ref().map(|f| f.name.clone()).unwrap_or_else(|| ty.name.clone()),
@@ -8734,7 +8748,13 @@ impl Engine {
         if let Value::Type(ty) = &*tf {
             if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
                 let base = self.force(f.base.as_ref().unwrap())?;
-                if matches!(&*base, Value::Type(b) if b.refine.is_some()) && !matches!(&*self.force(&v)?, Value::Variant { family: Some(_), .. }) {
+                // (What only the run knows is no constructed value.)
+                let constructed = match self.force(&v) {
+                    Ok(x) => matches!(&*x, Value::Variant { family: Some(_), .. }),
+                    Err(e) if e.kind == Kind::Unknown => false,
+                    Err(e) => return Err(e),
+                };
+                if matches!(&*base, Value::Type(b) if b.refine.is_some()) && !constructed {
                     if let Err(e) = self.ascribe(&base, v.clone()) {
                         return Err(match e.message.split_once(" is not in ") {
                             Some((shown, _)) => runtime(format!("{shown} is not in {}", f.name)),
@@ -8750,7 +8770,13 @@ impl Engine {
                 let (cond, base, name) = (cond.clone(), base.clone(), ty.name.clone());
                 let made = self.ascribe(&base, v)?;
                 let ok = self.apply_value(&cond, made.clone())?;
-                if self.truthy(&ok)? {
+                // (A value only the run knows is in it where the path's facts
+                // show its condition, as head's list is shown not empty.)
+                let holds = match self.truthy(&ok) {
+                    Err(e) if e.kind == Kind::Unknown && e.term.is_some() && self.checking.is_some() => self.refinement_shown(&e, &name)?,
+                    r => r?,
+                };
+                if holds {
                     return Ok(made);
                 }
                 let shown = show::render(self, &made, false)?;
@@ -10952,7 +10978,12 @@ impl Engine {
                     match clauses {
                         Some(cs) => {
                             for (c, env) in cs {
-                                let score = self.pattern_score(&c.params[0], &value, &env)?;
+                                // (A value only the run knows ranks no clause
+                                // above another: they are tried as written.)
+                                let score = match self.pattern_score(&c.params[0], &value, &env) {
+                                    Err(e) if e.kind == Kind::Unknown && self.checking.is_some() => 0,
+                                    r => r?,
+                                };
                                 let n = ranked.len();
                                 ranked.push((score, n, Some((c, env)), f.clone()));
                             }
