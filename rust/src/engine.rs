@@ -3255,9 +3255,25 @@ impl Engine {
             Value::Record(fields) => {
                 let mut parts = vec![];
                 for (k, x) in fields.clone() {
-                    parts.push(format!("{} = {}", k, self.term_text(&x)?));
+                    let text = self.term_text(&x)?;
+                    // (A function shows a line an alternative, its clauses or
+                    // instances: in a record each is a clause of the field,
+                    // f = x -> ... being one.)
+                    let function = matches!(self.force(&x).as_deref(), Ok(Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)));
+                    if function {
+                        parts.extend(text.lines().map(|line| format!("{} = {}", k, line)));
+                    } else {
+                        parts.push(format!("{} = {}", k, text));
+                    }
                 }
-                Ok(format!("[{}]", parts.join(", ")))
+                let line = format!("[{}]", parts.join(", "));
+                // (What does not fit a line is written as a record is, a
+                // field a line.)
+                if line.len() <= 99 && !line.contains('\n') {
+                    return Ok(line);
+                }
+                let lines: Vec<String> = parts.iter().map(|p| format!("    {}", p.replace('\n', "\n    "))).collect();
+                Ok(format!("[\n{}\n]", lines.join("\n")))
             }
             _ => show::render(self, &value, false),
         }
@@ -10775,7 +10791,12 @@ impl Engine {
             "debug" => {
                 let x = a.clone();
                 return Ok(self.typed_action(nil(), move |e| {
-                    let text = e.layer_text(&x)?;
+                    let mut text = e.layer_text(&x)?;
+                    // (Code, highlighted on a terminal.)
+                    if e.echo && crate::host::colors() {
+                        let mut ternaries = vec![0];
+                        text = text.split('\n').map(|l| crate::highlight::line(l, &mut ternaries)).collect::<Vec<_>>().join("\n");
+                    }
                     if e.checking.is_none() {
                         e.write(&text, true);
                     }

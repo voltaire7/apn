@@ -498,6 +498,11 @@ ys = 1 :: ys
 debug ys                    # 1 :: ys
 ```
 
+A record shows its fields on one line when they fit (99 characters), else one
+a line as a record is written, a function's clauses each a field of its name
+(`map = f, Some x -> Some (f x)`); on a terminal `debug` highlights its text as
+code.
+
 Code that has no value, because evaluating it needs a name it uses that is
 unbound where it was written (a parameter, in the code of a function's body),
 is itself, so it compares as written, names unbound on both sides compared by

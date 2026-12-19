@@ -34,6 +34,16 @@ pub fn entropy() -> i64 {
 }
 
 // Text a program prints.
+// Whether what is printed reaches a terminal, which shows colors.
+pub fn colors() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return false;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::io::IsTerminal;
+        std::io::stdout().is_terminal()
+    }
+}
 pub fn print(text: &str, newline: bool) {
     #[cfg(target_arch = "wasm32")]
     unsafe {
