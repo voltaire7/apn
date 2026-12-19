@@ -18,7 +18,7 @@ continuation-lines.jsonl 1-8
 conversion.jsonl 1-29
 core.jsonl 1-208
 declaration-forms.jsonl 1-14
-default-checking.jsonl 1-99 101 104-106 108-112 114-115 118-120 122-140 142 144-148 150 152-277 279-457 459-570 573-639 641-708 710-872 874-924 926-933 936-952 954-1006
+default-checking.jsonl 1-102 104-106 108-140 142-570 572-872 874-933 935-952 954-1006
 do.jsonl 1-40
 dollar-format.jsonl 1-21
 dotted-pattern.jsonl 1-66
@@ -43,7 +43,7 @@ index-assignment.jsonl 1-13
 indexed-family.jsonl 1-15
 infix-constructor.jsonl 1-12
 intrinsics.jsonl 1-209 211-228 230-242
-io.jsonl 1-18 21-58
+io.jsonl 1-58
 iterate-char-range.jsonl 1-10
 keyed-dot.jsonl 1-46
 lambda.jsonl 1-253
@@ -82,7 +82,7 @@ repl-regressions.jsonl 1-10
 repl-session.jsonl 1
 scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
-semantics.jsonl 1-111 115 117-175
+semantics.jsonl 1-175
 single-field-assignment.jsonl 1-9
 sk.jsonl 1-14
 slot-replacement.jsonl 1-14
@@ -92,7 +92,7 @@ stdlib-length.jsonl 1-6
 strict-checking.jsonl 1
 sugar.jsonl 1-190
 syntax.jsonl 1-120
-tail-call.jsonl 1-10
+tail-call.jsonl 1-11
 template-application.jsonl 1-208
 ternary.jsonl 1-10
 top-level-layout.jsonl 1-5
