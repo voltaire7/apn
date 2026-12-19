@@ -593,6 +593,7 @@ impl Engine {
             || m.starts_with("cannot compare ")
             || m.starts_with("elementwise '")
             || m == UNRESOLVED
+            || m.starts_with("cannot show ")
             || m.starts_with("cannot use ") && m.ends_with(" is required");
         if let Some(rest) = m.strip_prefix("Vect length mismatch: ") {
             e.message = format!("length mismatch: {rest}");
@@ -901,6 +902,10 @@ impl Engine {
     fn matches_or_choose_now(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
         match self.matches(p, v, env, binds) {
             Err(e) if e.kind == Kind::Unknown && self.value_pattern(p, env) => match self.decide(2) {
+                Some(k) if matches!(p, Pattern::List(ps) if ps.is_empty()) => {
+                    self.learn_empty(&e, k == 0);
+                    Ok(k == 0)
+                }
                 Some(0) => {
                     for n in pattern_names(p) {
                         binds.push((n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None)))));
@@ -1005,11 +1010,13 @@ impl Engine {
         // checker decides its failure.)
         let mut paths: Vec<(Result<()>, bool, bool)> = vec![];
         let mut complete = false;
+        let known = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
         for _ in 0..PATHS {
             if let Some(c) = &mut self.checking {
                 c.plan = plan.clone();
                 c.path.clear();
                 c.unknown = false;
+                c.facts = known.clone();
             }
             let r = run(self);
             let path = self.checking.as_mut().map(|c| std::mem::take(&mut c.path)).unwrap_or_default();
@@ -1042,6 +1049,7 @@ impl Engine {
         if let Some(c) = &mut self.checking {
             c.plan.clear();
             c.unknown = unknown;
+            c.facts = known;
         }
         r
     }
@@ -3997,14 +4005,21 @@ impl Engine {
                     // (A static run that cannot decide a condition cannot
                     // establish the types that follow from it.)
                     let t = match t {
+                        // (A failure the checker decides is that failure.)
                         Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && !e.message.starts_with("not known before the run") => {
+                            if !value_failure(&e.message) && self.type_error(e.clone()).is_some() {
+                                return Err(e);
+                            }
                             return err(UNRESOLVED);
                         }
                         // (One it cannot know is taken both ways; past the
                         // ways it takes, the conditional is not known, of no
                         // type the condition's tells.)
                         Err(mut e) if e.kind == Kind::Unknown => match self.decide(2) {
-                            Some(k) => boolean(k == 0),
+                            Some(k) => {
+                                self.learn(&e, k == 0);
+                                boolean(k == 0)
+                            }
                             None => {
                                 e.typed = None;
                                 return Err(e);
@@ -4994,9 +5009,17 @@ impl Engine {
         // record or a function parameter's result, is of a type of its own,
         // not the applied value's.)
         let f = match self.force(f) {
+            // (A Bool given its handlers is a choice between them, taken each
+            // way as a condition is: not x is truthy x [True = False, ...].)
+            Err(e) if e.kind == Kind::Unknown && self.checking.is_some() && e.typed.as_ref().is_some_and(|t| self.is_bool_type(t)) => match self.decide(2) {
+                Some(k) => {
+                    self.learn(&e, k == 0);
+                    boolean(k == 0)
+                }
+                None => return Err(untyped(e)),
+            },
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && self.checking.is_some() => {
-                let t = self.fresh_var();
-                return Ok(Step::Val(typed::of_type(t)));
+                return Ok(Step::Val(self.typed_application(&e, &arg)));
             }
             r => r?,
         };
@@ -12294,6 +12317,11 @@ struct Checking {
     // Matching the parameters of a function of one clause, whose typed
     // patterns choose nothing: they decide what a variable is.
     constraining: bool,
+    // What this path has learned about values only the run knows: a term
+    // and the truth it took (null xs taken as False).
+    facts: Vec<(Rc<typed::Term>, bool)>,
+    // The types of the applications of values only the run knows, by term.
+    applied: Vec<(Rc<typed::Term>, V)>,
 }
 // How far a static run goes before it gives up deciding.
 const CHECK_STEPS: u64 = 2_000_000;
@@ -12528,6 +12556,7 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
 // failure that met a value of a known type while computing another.
 fn untyped(mut error: Error) -> Error {
     error.typed = None;
+    error.term = None;
     error
 }
 // A failure with no place of its own (fail "x", head [], a value a pattern

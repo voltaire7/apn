@@ -703,7 +703,13 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    fragment: linear arithmetic over exact integers and rationals (reusing
    `bigint.rs` and `numbers.rs`; simplex, then a step for integers),
    equalities, booleans, and functions as opaque symbols with a few facts
-   (`null xs` false means `length xs > 0`). Facts come from code that ran: a
+   (`null xs` false means `length xs > 0`). Started: values only the run
+   knows have terms (`Term`: an atom, a scalar as written, a native given
+   terms, a field read), a path learns a condition's truth and a matched
+   `x :: rest`, and `head` and `tail` need their list shown not empty
+   (`NEEDS`); a Bool given handlers is a choice, as `not` is. Left: the
+   arithmetic (`length xs > 0`, divisors, refinements, `Vect` lengths).
+   Facts come from code that ran: a
    condition's branch, a pattern that matched (`x :: rest`), a parameter's
    refinement (`(n : Positive)`); one is assumed only after what established
    it has run, so code that never finishes never lends a false fact and no

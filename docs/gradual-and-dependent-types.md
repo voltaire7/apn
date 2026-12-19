@@ -42,6 +42,15 @@ then `upper x`). A function that some arguments make well-typed checks, each
 call checked with its own: `area w h = w * h ++ " m2"` holds for lists, and
 `size r = r.width * r.height` for records with those fields.
 
+What a function needs of its argument beyond its type is shown the same way,
+by what the code has established on the way there: `head` and `tail` take a
+list shown not to be empty. A test shows it (`null xs ? 0 : head xs`, `!(null
+xs) ? head xs : 0`), and so does taking the list apart (`x :: rest`); reading a
+field twice reads one value (`null e.files ? 0 : head e.files`). Where nothing
+shows it (`f xs = head xs`, or the branch where `null xs` holds), the call is a
+static error that says to take the list apart, test it, or mark it `Dynamic`.
+A list the check computes needs nothing shown: `head [1,2]` is 1.
+
 A choice between values has either type, as a list's items do (`[1, "a"]` is
 `List (Int | String)`): a conditional's branches (`x ? "yes" : False` is
 `String | Bool`), a `match`'s alternatives and a function's clauses. Such a

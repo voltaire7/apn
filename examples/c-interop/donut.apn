@@ -3,8 +3,9 @@ std <- import "std"
 [..] = std.[function,sequence,text,io]
 [ffi] = std
 args <- getArgs
-path = head args
-frames = null (tail args) ? [0..] : take (parseInt (head (tail args))) [0..]
+path = null args ? fail "usage: run-donut LIBRARY [frame-count]" : head args
+rest = drop 1 args
+frames = null rest ? [0..] : take (parseInt (head rest)) [0..]
 ffi.withLibrary path [
     donut_start = ffi.function [Int32,Int32] (IO Bool)
     donut_frame = ffi.function [Float,Float] (IO Bool)

@@ -44,6 +44,9 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("zipWith", &["(a -> b -> c) -> List a -> List b -> List c"], USE),
     ("iterate", &["(a -> a) -> a -> List a"], USE),
     ("format", &["String -> List a -> String"], USE),
+    ("toJson", &["a -> String"], USE),
+    ("prettyJson", &["a -> String"], USE),
+    ("fromJson", &["String -> Dynamic"], USE),
     ("intrinsics.truthy", &["a -> Bool"], USE),
     ("intrinsics.eq", &["a -> b -> Bool"], USE),
     ("intrinsics.ne", &["a -> b -> Bool"], USE),
@@ -219,12 +222,38 @@ fn type_value(name: &str, arguments: Vec<V>) -> V {
 // A value of a type the static run knows and a value it does not: forcing it
 // fails as what only the run knows, carrying the type.
 pub(super) fn of_type(t: V) -> V {
+    of_term(t, Rc::new(Term::Atom(ATOMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))))
+}
+fn of_term(t: V, term: Rc<Term>) -> V {
     deferred(move |_| {
         let mut e = Error::new(Kind::Unknown, "not known before the run", None);
         e.typed = Some(t);
+        e.term = Some(term);
         Err(e)
     })
 }
+
+// Which value only the run knows a value is: one of its own (a parameter,
+// what an effect gives), or a native given such values (null xs). A value
+// the run knows given there is one of its own too.
+#[derive(PartialEq)]
+pub(crate) enum Term {
+    Atom(usize),
+    // A number, text or other scalar the run knows, as written.
+    Known(String),
+    Call(Rc<str>, Vec<Rc<Term>>),
+}
+static ATOMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn fresh_term() -> Rc<Term> {
+    Rc::new(Term::Atom(ATOMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+}
+
+// What a native needs of its arguments that their types do not say: the
+// argument and the condition, which the path's facts must show.
+const NEEDS: &[(&str, usize, &str)] = &[("head", 0, "nonempty"), ("tail", 0, "nonempty")];
+// Natives whose value, given an argument of a type, is that argument: a
+// Bool's truth is the Bool.
+const SAME: &[(&str, usize, &str)] = &[("intrinsics.truthy", 0, "Bool")];
 
 // A native's signature as typeOf shows it: its first case.
 pub(crate) fn shown_signature(name: &str) -> Option<&'static str> {
@@ -623,6 +652,21 @@ impl Engine {
         if results.is_empty() {
             return Err(untyped(met));
         }
+        self.check_needs(name, args)?;
+        // (The value is the native given these: null xs is a term of its own.)
+        let same: Vec<(usize, &str)> = SAME.iter().filter(|(n, ..)| *n == name).map(|(_, i, t)| (*i, *t)).collect();
+        let mut terms = vec![];
+        for (i, a) in args.iter().enumerate() {
+            terms.push(if types[i].is_some() || same.iter().any(|(j, _)| *j == i) { self.argument_term(a) } else { fresh_term() });
+        }
+        let mut term = Rc::new(Term::Call(name.into(), terms.clone()));
+        for (i, t) in same {
+            if let Some(a) = args.get(i) {
+                if self.argument_type(a)?.is_some_and(|a| is_named(&self.decided_type(&a), t)) {
+                    term = terms[i].clone();
+                }
+            }
+        }
         let io = results[0].0;
         let made = self.union_of(results.into_iter().map(|(_, t)| t).collect())?;
         // (Several results an open variable leaves to choose between are one
@@ -638,7 +682,83 @@ impl Engine {
             }
             _ => made,
         };
-        Ok(if io { self.action(move |_| Ok(IoStep::Done(of_type(made.clone())))) } else { Step::Val(of_type(made)) })
+        Ok(if io { self.action(move |_| Ok(IoStep::Done(of_type(made.clone())))) } else { Step::Val(of_term(made, term)) })
+    }
+
+    // The term of a value: its own where only the run knows it, a scalar the
+    // run knows as written, else a new one.
+    fn argument_term(&mut self, a: &V) -> Rc<Term> {
+        match self.force(a) {
+            Err(e) if e.kind == Kind::Unknown => e.term.unwrap_or_else(fresh_term),
+            Ok(x) if matches!(&*x, Value::Num(..) | Value::Str(..) | Value::Char(_) | Value::Bool(_)) => match show::render(self, &x, false) {
+                Ok(text) => Rc::new(Term::Known(text)),
+                Err(_) => fresh_term(),
+            },
+            _ => fresh_term(),
+        }
+    }
+
+    // A value only the run knows applied (a record's field, a function
+    // parameter called): the term of the two, of a type its own, the same
+    // each time (event.files read twice is one list).
+    pub(super) fn typed_application(&mut self, met: &Error, arg: &V) -> V {
+        let Some(f) = met.term.clone() else { return of_type(self.fresh_var()) };
+        let term = Rc::new(Term::Call("$apply".into(), vec![f, self.argument_term(arg)]));
+        let known = self.checking.as_ref().and_then(|c| c.applied.iter().find(|(t, _)| **t == *term).map(|(_, v)| v.clone()));
+        let t = match known {
+            Some(t) => t,
+            None => {
+                let t = self.fresh_var();
+                if let Some(c) = &mut self.checking {
+                    c.applied.push((term.clone(), t.clone()));
+                }
+                t
+            }
+        };
+        of_term(t, term)
+    }
+
+    pub(super) fn is_bool_type(&self, t: &V) -> bool {
+        is_named(&self.decided_type(t), "Bool")
+    }
+
+    // A fact this path learns: a condition only the run knows taken one way.
+    pub(super) fn learn(&mut self, met: &Error, truth: bool) {
+        if let (Some(t), Some(c)) = (&met.term, &mut self.checking) {
+            c.facts.push((t.clone(), truth));
+        }
+    }
+    // That a list only the run knows is empty, or is not.
+    pub(super) fn learn_empty(&mut self, met: &Error, empty: bool) {
+        if let (Some(t), Some(c)) = (&met.term, &mut self.checking) {
+            c.facts.push((Rc::new(Term::Call("null".into(), vec![t.clone()])), empty));
+        }
+    }
+    fn holds(&self, term: &Term, truth: bool) -> bool {
+        self.checking.as_ref().is_some_and(|c| c.facts.iter().any(|(t, b)| **t == *term && *b == truth))
+    }
+
+    // What a native needs of an argument only the run knows (head a list
+    // that is not empty), shown by the path's facts, or the error. One the
+    // program marked Dynamic is the run's to check.
+    fn check_needs(&mut self, name: &str, args: &[V]) -> Result<()> {
+        for (_, i, need) in NEEDS.iter().filter(|(n, ..)| *n == name) {
+            let Some(a) = args.get(*i) else { continue };
+            let Err(e) = self.force(a) else { continue };
+            if e.kind != Kind::Unknown || e.typed.as_ref().is_some_and(is_dynamic) {
+                continue;
+            }
+            let Some(t) = e.term else { continue };
+            let shown = match *need {
+                "nonempty" => self.holds(&Term::Call("null".into(), vec![t]), false),
+                _ => true,
+            };
+            if !shown {
+                return Err(runtime(format!("cannot show the list given to {name} is not empty"))
+                    .hint(format!("take it apart (x :: rest), test it first (null xs ? ... : {name} xs), or mark it Dynamic")));
+            }
+        }
+        Ok(())
     }
 
     // A value only the run knows that a native's signature reads, before the
@@ -677,6 +797,9 @@ impl Engine {
         let Some(item) = self.item_type(&held)? else { return Ok(None) };
         let item = if is_named(&item, "_") { self.fresh_var() } else { item };
         let list = type_value("List", vec![item.clone()]);
+        if let Err(e) = self.force(v) {
+            self.learn_empty(&e, false);
+        }
         Ok(Some((of_type(item), of_type(list))))
     }
 

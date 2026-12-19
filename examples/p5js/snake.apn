@@ -38,7 +38,7 @@ advance (cells : List _) = {
         "left" -> [-1,0]
         "down" -> [0,1]
     ]
-    head cells + step :: take (length cells - 1) cells
+    null cells ? [] : head cells + step :: take (length cells - 1) cells
 }
 grow (cells : List _) = cells ++ [cells (length cells - 1)]
 

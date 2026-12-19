@@ -25,6 +25,9 @@ pub struct Error {
     // An Unknown's type, where the static run knows it: line <- readStdin
     // makes line a String whose text only the run reads.
     pub typed: Option<crate::value::V>,
+    // Which value it is, for the facts the static run learns about it: null
+    // xs is the term of the call given xs's.
+    pub(crate) term: Option<std::rc::Rc<crate::engine::typed::Term>>,
 }
 
 impl fmt::Debug for Error {
@@ -37,7 +40,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub fn new(kind: Kind, message: impl Into<String>, pos: Option<usize>) -> Error {
-        Error { kind, message: message.into(), pos, hint: None, len: None, src: None, typed: None }
+        Error { kind, message: message.into(), pos, hint: None, len: None, src: None, typed: None, term: None }
     }
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(hint.into());
