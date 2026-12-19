@@ -585,6 +585,7 @@ impl Engine {
             || m.starts_with("unbound operator '")
             || m.starts_with("unknown constructor '")
             || m.starts_with("operator '") && m.contains("' cannot combine ")
+            || m.starts_with("cannot combine ")
             || m.contains("] has no field '")
             || m.starts_with("cannot append ")
             || m == "association lookup requires a list of pairs"

@@ -261,6 +261,9 @@ const NEEDS: &[(&str, usize, &str)] = &[
     ("intrinsics.div", 1, "nonzero"), ("intrinsics.mod", 1, "nonzero"),
     ("quotient", 1, "nonzero"), ("remainder", 1, "nonzero"), ("modulo", 1, "nonzero"),
 ];
+// Natives whose number arguments meet as the numeric tower has them meet:
+// two fixed widths do not mix (numbers::widths_mix).
+const TOWER: &[&str] = &["intrinsics.add", "intrinsics.sub", "intrinsics.mul", "intrinsics.div", "intrinsics.mod", "intrinsics.pow"];
 // Natives whose value, given an argument of a type, is that argument: a
 // Bool's truth is the Bool.
 const SAME: &[(&str, usize, &str)] = &[("intrinsics.truthy", 0, "Bool")];
@@ -534,6 +537,17 @@ impl Engine {
                     },
                     Err(_) => true,
                 };
+            }
+        }
+        // (Numbers of two fixed widths do not mix, as the run has it.)
+        if TOWER.contains(&name) {
+            if let [Some(a), Some(b)] = types.as_slice() {
+                let (a, b) = (self.decided_type(a), self.decided_type(b));
+                if let (Value::Type(x), Value::Type(y)) = (&*a, &*b) {
+                    if x.family.is_none() && y.family.is_none() && numbers::numeric_type_name(&x.name) && numbers::numeric_type_name(&y.name) {
+                        numbers::widths_mix(Some(&x.name), Some(&y.name))?;
+                    }
+                }
             }
         }
         // (Each combination of members: a union's, every one of which must

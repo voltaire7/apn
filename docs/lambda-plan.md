@@ -738,11 +738,11 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    examples, `tail` 60 and 14, `/` 24 and 127; most are guarded already
    (`null xs ? ... : head xs`, a literal divisor).
 4. With each stage: the library, examples, corpus sessions and docs it makes
-   wrong, and the `typescriptOnly` sessions re-judged. Done for 18 of the 52:
+   wrong, and the `typescriptOnly` sessions re-judged. Done for 19 of the 52:
    those Rust rejects too now hold its error (it names the failure the
    TypeScript checker counted as an unresolved boundary: a length the static
    run computes, a name a loaded file cannot see), and one passes. Left: 11
-   inference and 5 boundary sessions, of which some the user's decisions
+   inference and 4 boundary sessions, of which some the user's decisions
    accept (a Dynamic checked at its first call: `f (2 : Dynamic)`; a
    parameter used at two types: `f g = [g 1, g "a"]`), some the TypeScript
    checker had wrong (`zp 1 2` is `[]`; open code), and the rest wait on

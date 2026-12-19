@@ -651,15 +651,22 @@ fn implicit_operands(a: &Numeric, b: &Numeric) -> Result<(Numeric, Numeric)> {
     Ok(if exact(a) { (convert(a)?, b.clone()) } else { (a.clone(), convert(b)?) })
 }
 
-// Arithmetic of typed numbers: a sized type with itself or a plain number
-// keeps it (its result checked), two fixed widths do not mix, floats take
-// the fixed precision either has.
-pub fn typed_arithmetic(op: &str, a: &Numeric, an: Option<&str>, b: &Numeric, bn: Option<&str>) -> Result<(Numeric, Option<String>)> {
+// Whether two numeric types' values may meet in arithmetic: two fixed
+// widths do not mix (Float32 and Float64, Int8 and Int16).
+pub fn widths_mix(an: Option<&str>, bn: Option<&str>) -> Result<()> {
     if let (Some(l), Some(r)) = (fixed_width(an), fixed_width(bn)) {
         if l != r {
             return Err(crate::error::runtime(format!("cannot combine {} and {}", l, r)).hint(format!("convert one explicitly, as in `(x : {})`", r)));
         }
     }
+    Ok(())
+}
+
+// Arithmetic of typed numbers: a sized type with itself or a plain number
+// keeps it (its result checked), two fixed widths do not mix, floats take
+// the fixed precision either has.
+pub fn typed_arithmetic(op: &str, a: &Numeric, an: Option<&str>, b: &Numeric, bn: Option<&str>) -> Result<(Numeric, Option<String>)> {
+    widths_mix(an, bn)?;
     let calc = |x: &Numeric, y: &Numeric| -> Result<Numeric> {
         if op == "^" { crate::engine::power(x, y) } else { arithmetic(op, x, y) }
     };
