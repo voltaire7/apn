@@ -208,7 +208,7 @@ impl<'a> D<'a> {
                     None => choices.push(c),
                 }
             }
-            return if choices.len() == 1 { choices[0] } else { self.add(S::Union(choices)) };
+            return if choices.len() == 1 { choices[0] } else { self.widened(a, b, choices) };
         }
         match (self.s[a].clone(), self.s[b].clone()) {
             (S::Arrow(f1, t1), S::Arrow(f2, t2)) => {
@@ -235,8 +235,18 @@ impl<'a> D<'a> {
                 let args = xs.iter().zip(&ys).map(|(x, y)| self.unify(*x, *y)).collect();
                 self.add(S::Name(n, args))
             }
-            _ => self.add(S::Union(vec![a, b])),
+            _ => self.widened(a, b, vec![a, b]),
         }
+    }
+    // Two types met as one: their union, which each now is, so what was
+    // bound to either takes it (g 1 then g "a" give g's parameter Int |
+    // String). Its choices are copies, so it holds no link to itself.
+    fn widened(&mut self, a: usize, b: usize, choices: Vec<usize>) -> usize {
+        let copies: Vec<usize> = choices.iter().map(|c| if *c == a || *c == b { self.add(self.s[*c].clone()) } else { *c }).collect();
+        let u = self.add(S::Union(copies));
+        self.s[a] = S::Var(Some(u));
+        self.s[b] = S::Var(Some(u));
+        u
     }
     // x :: xs onto a list of known items is one item longer; onto any other
     // list a different element makes a mixed list, as in a literal.
