@@ -754,16 +754,16 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    examples, `tail` 60 and 14, `/` 24 and 127; most are guarded already
    (`null xs ? ... : head xs`, a literal divisor).
 4. With each stage: the library, examples, corpus sessions and docs it makes
-   wrong, and the `typescriptOnly` sessions re-judged. Done for 20 of the 52:
-   those Rust rejects too now hold its error (it names the failure the
-   TypeScript checker counted as an unresolved boundary: a length the static
-   run computes, a name a loaded file cannot see), and one passes. Left: 11
-   inference and 4 boundary sessions, of which some the user's decisions
-   accept (a Dynamic checked at its first call: `f (2 : Dynamic)`; a
-   parameter used at two types: `f g = [g 1, g "a"]`), some the TypeScript
-   checker had wrong (`zp 1 2` is `[]`; open code), and the rest wait on
-   work above (fixed precisions not mixing in `+`'s signature, cells written
-   after a REPL input).
+   wrong, and the `typescriptOnly` sessions re-judged. Done for 43 of the 52:
+   where Rust's result is the language's (the user's decisions on first use
+   and on parameters used at two types, the budget rule, failures caught
+   before the run, more precise displays and wording, `zp 1 2` being `[]`),
+   the session holds it and runs. Left marked: a `Vect` length proof (`n + m
+   + 1`, wanting `n` as a symbol), a list template ascribed (`map ([n,t] ->
+   n) (zip ...)` as `List String`), a walk of 10^10 steps the TypeScript
+   checker skipped, code written outside the list it is spliced into (`take
+   1 [x = 1, x + 1] ++ [x + 2]`), the wording TypeScript gave better (two
+   types named `Int`; a `Type (a)` parameter), and two display choices.
 
 ## How to work with this user
 
