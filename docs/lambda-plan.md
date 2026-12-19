@@ -664,11 +664,13 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    Functions given types are evaluated with them, so each call is checked at
    its own argument types (`f g = [g 1, g "a"]; f (x -> 0)` checks).
    Started (`engine/typed.rs`): effects give values of their types, natives
-   with a signature (about 35 so far) give values of their result types, a
+   with a signature (130, the map natives' among them) give values of their result types, a
    typed pattern or an ascription decides by the type, a call given a
    `Dynamic` has its native's result type (each case the `Dynamic` may take
    giving a choice), and an argument of a union type is used as each of its
-   members. Left: the other natives, and merged conditionals (today a
+   members. Left: natives whose types the signature language cannot say
+   (pairs: `enumerate`, `pairs`, `insert`'s entries; the intrinsics typed by
+   their arguments), and merged conditionals (today a
    condition on such a value is still taken each way). A failure carries a
    type only as the value forced: where a value is inspected (a condition
    or a pattern that cannot decide, a native without a signature), the

@@ -40,6 +40,12 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("intToString", &["Int -> String"], USE),
     ("length", &["List a -> Int", "HashMap k v -> Int"], USE),
     ("null", &["List a -> Bool", "HashMap k v -> Bool"], USE),
+    ("lookup", &["a -> HashMap a b -> b"], USE),
+    ("has", &["a -> HashMap a b -> Bool"], USE),
+    ("remove", &["a -> HashMap a b -> HashMap a b"], USE),
+    ("insert", &["c -> HashMap a b -> HashMap a b"], USE),
+    ("keys", &["HashMap a b -> List a"], USE),
+    ("values", &["HashMap a b -> List b"], USE),
     ("head", &["List a -> a"], USE),
     ("tail", &["List a -> List a"], USE),
     ("take", &["Int -> List a -> List a"], USE),
@@ -1189,7 +1195,7 @@ impl Engine {
             (held.clone(), held.clone())
         } else {
             let Some(item) = self.item_type(&held)? else { return Ok(None) };
-            let item = if is_named(&item, "_") { self.fresh_var() } else { item };
+            let item = if is_open(&item) { self.fresh_var() } else { item };
             (item.clone(), type_value("List", vec![item]))
         };
         if let Err(e) = self.force(v) {
@@ -1408,7 +1414,9 @@ impl Engine {
 
     // Whether a type fits a signature's, binding its variables.
     fn fits(&mut self, t: &V, s: &Sig, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
-        let t = &self.decided_type(t);
+        // (A type variable as a type is written, HashMap a b's parts or _,
+        // is what a use decides.)
+        let t = &if is_open(t) { self.fresh_var() } else { self.decided_type(t) };
         if is_dynamic(t) && !matches!(s, Sig::Var(_)) {
             return Ok(true);
         }
@@ -1624,6 +1632,11 @@ impl Engine {
 
 fn is_named(t: &V, name: &str) -> bool {
     matches!(&**t, Value::Type(u) if &*u.name == name && u.family.is_none() && u.arguments.is_empty())
+}
+// A type variable as a type value writes it: _, or a lowercase name nothing
+// binds (List a as typeOf gives it).
+fn is_open(t: &V) -> bool {
+    matches!(&**t, Value::Type(u) if u.family.is_none() && u.arguments.is_empty() && (&*u.name == "_" || u.name.starts_with(char::is_lowercase)))
 }
 fn is_dynamic(t: &V) -> bool {
     is_named(t, "Dynamic")

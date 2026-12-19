@@ -11484,10 +11484,6 @@ impl Engine {
             }
             "keys" | "values" => {
                 let map = self.force(&a)?;
-                if !matches!(&*map, Value::Map(_)) && self.checking.is_some() {
-                    let t = self.checker_type(&map)?;
-                    return err(format!("cannot use {t} where HashMap a b is required"));
-                }
                 let Value::Map(pairs) = &*map else { return err(format!("{name} expects a HashMap")) };
                 list_of(pairs.iter().map(|(k, x)| if name == "keys" { k.clone() } else { x.clone() }).collect())
             }
