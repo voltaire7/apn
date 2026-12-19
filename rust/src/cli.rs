@@ -273,7 +273,12 @@ pub fn format_error(e: &Error, source: Option<&str>, color: bool) -> String {
         let col = pos - start + 1;
         let lines: Vec<&str> = src.split('\n').collect();
         let gutter = (line + 1).min(lines.len()).to_string().len();
-        let show = |n: usize| format!("{}{}", paint(dim, &format!("{:>gutter$} | ", n)), lines[n - 1].trim_end_matches('\r'));
+        // (The code quoted is highlighted as code.)
+        let show = |n: usize| {
+            let text = lines[n - 1].trim_end_matches('\r');
+            let code = if color { crate::highlight::line(text, &mut vec![0]) } else { text.to_string() };
+            format!("{}{}", paint(dim, &format!("{:>gutter$} | ", n)), code)
+        };
         out.push(paint(dim, &format!("  --> line {line}, column {col}")));
         if line >= 2 {
             out.push(show(line - 1));

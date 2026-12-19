@@ -584,8 +584,11 @@ impl Engine {
             || m.starts_with("this call fails whenever it runs: ")
             || m == "this call reaches fail whenever it runs"
             || m.starts_with("a statement in a do-block must be an action")
+            || m.starts_with("a statement in a do-block, or the left of '>>=' or '>>', must be ")
             || m == "this pattern can never match its value"
             || m.starts_with("no clause of '") && m.ends_with("' matches these arguments")
+            || m.starts_with("non-exhaustive match: ")
+            || m.starts_with("indexing a list needs ")
             || m.starts_with("no overload accepts ")
             || m.starts_with("missing field '")
             || m.starts_with("record pattern needs ")
@@ -12624,7 +12627,7 @@ fn value_failure(m: &str) -> bool {
     m.starts_with("length mismatch:") || m.contains(" is not in ") || m.starts_with("value out of range for ")
         || m.ends_with(" cannot represent a negative integer") || m.starts_with("lossy conversion to Int")
         || m.ends_with(" of empty list") || m.starts_with("this call fails whenever it runs") || m == "this call reaches fail whenever it runs"
-        || m.starts_with("no clause of '")
+        || m.starts_with("no clause of '") || m.starts_with("non-exhaustive match: ")
 }
 // How many choices a path takes, and how many paths a statement runs.
 const CHOICES: usize = 8;
