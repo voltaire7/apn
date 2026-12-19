@@ -47,7 +47,7 @@ const MODELED: &[(&str, &str)] = &[
 ];
 // The natives a module sees beside the prelude.
 pub const STANDARD_NATIVES: &[(&str, usize)] = &[
-    ("readFile", 1), ("bracket", 3), ("withFile", 2), ("readStdin", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
+    ("readFile", 1), ("bracket", 3), ("withFile", 2), ("readStdin", 0), ("readLine", 0), ("getArgs", 0), ("chars", 1), ("fromChars", 1), ("upper", 1), ("lower", 1),
     ("entropy", 0), ("currentTime", 0), ("zoneOffset", 0), ("toJson", 1), ("prettyJson", 1), ("fromJson", 1),
     ("sendRequest", 5), ("p5Object", 2), ("p5SketchType", 0), ("withLibrary", 3), ("allocate", 2), ("peek", 2), ("poke", 3), ("offset", 2), ("nullPointer", 1),
 ];
@@ -955,20 +955,25 @@ impl Engine {
         }
         runtime("not known before the run")
     }
-    // What readStdin gives: the input not read yet, as a stream is read in
-    // other languages. A file's or a pipe's is read whole once, where it is
-    // first asked for, and a static run reads that copy where the run will,
-    // keeping its own place; a terminal's is what is typed until the end of
-    // input (Ctrl+D), which a static run does not read (None).
-    fn rest_of_input(&mut self) -> Option<String> {
-        use std::io::IsTerminal;
+    // What readStdin gives, the input not read yet, or readLine, its next
+    // line with its newline ("" at the end), as a stream is read in other
+    // languages. A file's or a pipe's is read whole once, where it is first
+    // asked for, and a static run reads that copy where the run will, keeping
+    // its own place; a terminal's is what is typed next, which a static run
+    // does not read (None).
+    fn input(&mut self, line: bool) -> Option<String> {
+        use std::io::{BufRead, IsTerminal};
         if self.stdin.is_none() {
             let terminal = std::io::stdin().is_terminal();
             if terminal && self.checking.is_some() {
                 return None;
             }
             let mut text = String::new();
-            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
+            let _ = if terminal && line {
+                std::io::stdin().lock().read_line(&mut text)
+            } else {
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+            };
             if terminal {
                 return Some(text);
             }
@@ -979,9 +984,13 @@ impl Engine {
             Some(c) => &mut c.stdin_read,
             None => &mut self.stdin_read,
         };
-        let rest = all.get(*read..).unwrap_or_default().to_string();
-        *read = all.len();
-        Some(rest)
+        let rest = all.get(*read..).unwrap_or_default();
+        let taken = match rest.find('\n') {
+            Some(end) if line => &rest[..=end],
+            _ => rest,
+        };
+        *read += taken.len();
+        Some(taken.to_string())
     }
     // A cell's contents, as a static run has written them.
     pub fn cell_value(&self, cell: &std::cell::RefCell<V>) -> V {
@@ -10836,7 +10845,7 @@ impl Engine {
                     Ok(IoStep::Done(nil()))
                 }));
             }
-            "currentTime" | "zoneOffset" | "entropy" | "getArgs" | "readStdin" => {
+            "currentTime" | "zoneOffset" | "entropy" | "getArgs" | "readStdin" | "readLine" => {
                 let which = name.to_string();
                 return Ok(self.action(move |e| {
                     // (A static run knows no clock, no chance, no terminal.)
@@ -10848,7 +10857,7 @@ impl Engine {
                         "zoneOffset" => int(0),
                         "entropy" => int(crate::host::entropy()),
                         "getArgs" => list_of(e.args.iter().map(|a| string(a)).collect()),
-                        _ => match e.rest_of_input() {
+                        _ => match e.input(which == "readLine") {
                             Some(text) => string(&text),
                             None => return e.typed_effect(&which),
                         },
@@ -12559,7 +12568,7 @@ struct Checking {
     // The bindings nothing read that this path has checked apart, by their
     // code (typed::check_unforced).
     unforced: HashSet<usize>,
-    // How much of the input this path has read (see rest_of_input).
+    // How much of the input this path has read (see input).
     stdin_read: usize,
     // The values marked Dynamic the static run did not compute, by their
     // terms, each with its computation, for the names [..] reads of it.

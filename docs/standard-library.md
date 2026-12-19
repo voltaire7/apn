@@ -354,7 +354,7 @@ it evaluates the evaluator's source, then runs the program with that evaluator.
 See [the proof, supported subset and primitive boundary](metacircular-evaluator.md).
 
 The standard-library native boundary is the conversion between a String's
-text and its characters, `upper`, `lower`, and the I/O primitives `readFile`, `readStdin`, `getArgs`. Sequence search, scans, merge sort, and text splitting,
+text and its characters, `upper`, `lower`, and the I/O primitives `readFile`, `readStdin`, `readLine`, `getArgs`. Sequence search, scans, merge sort, and text splitting,
 joining, replacement and trimming are implemented in APN.
 
 
@@ -369,8 +369,8 @@ and Haskell's type distinction](combinators.md).
 ## Input and puzzle utilities — `io`, `search`
 
 `readFile path` is the action reading UTF-8 text, `readStdin` reads to EOF
-(once: every run yields the same text), and `getArgs` yields the script
-arguments. `readInput` chooses the first file argument or stdin (absent
+the input not read yet, `readLine` its next line (newline included, `""` at
+the end), and `getArgs` yields the script arguments. `readInput` chooses the first file argument or stdin (absent
 argument or `"-"`). Run one with `<-`: `input <- readInput`.
 
 `bfsDistances neighbors starts` returns shortest unweighted distances for all

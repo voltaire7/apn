@@ -50,6 +50,7 @@ APN can also evaluate its own core. See the
 ```sh
 apn examples/metacircular.apn
 apn examples/metacircular-self.apn  # the evaluator evaluating itself
+apn examples/repl.apn               # a read-eval-print loop, written in APN
 ```
 
 Try the [Advent of Code examples](docs/advent-of-code.md) with a file or stdin:

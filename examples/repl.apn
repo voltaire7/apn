@@ -1,0 +1,17 @@
+# A read-eval-print loop, as Scheme's. Code is data: the session is the code
+# read so far, so a line sees the definitions before it. Ctrl+D ends it.
+std <- import "std"
+[..] = std.io
+
+read = readLine
+evaluate session line = session ++ parse line
+display code = print (code (length code - 1))
+loop session = {
+    line <- read
+    null line ? return [] : {
+        code = evaluate session line
+        display code
+        loop code
+    }
+}
+loop []

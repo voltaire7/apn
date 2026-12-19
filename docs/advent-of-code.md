@@ -44,7 +44,9 @@ input <- readInput
 argument or the first argument is `"-"`. `readStdin` explicitly reads stdin
 to EOF, giving what is left, as a stream is read in other languages: a second
 call on a pipe or a file gives `""`, and on a terminal what is typed next, up to
-Ctrl+D. File paths resolve against the process working directory. Text input is
+Ctrl+D. `readLine` reads the next line, newline included, and `""` at the end
+of input (a blank line is `"\n"`), from the same input: `examples/repl.apn`
+reads its lines so. File paths resolve against the process working directory. Text input is
 UTF-8; stdin decoding handles multibyte characters spanning read buffers.
 
 Input calls are IO actions: `x <- action` runs one and binds what it read,

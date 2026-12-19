@@ -19,6 +19,7 @@ if [ ! -x "$BIN" ] || [ -n "$(find "$DIR/rust/src" "$DIR/rust/web" "$DIR/rust/Ca
         echo "error: APN builds with Rust's cargo (https://rustup.rs)" >&2
         exit 1
     fi
+    echo "apn: building the interpreter (cargo build --release)..." >&2
     cargo build --release --quiet --manifest-path "$DIR/rust/Cargo.toml" >&2 || exit 1
 fi
 exec "$BIN" "$@"

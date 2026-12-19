@@ -364,7 +364,7 @@ reasons:
 - **Effects** act on the `World`, whose operations are the interpreter's:
   `print`, `debug`, `emit`, `exit`, `repl`, `set`, `while`, `for`, `compile`,
   `intrinsics.import`, `intrinsics.readFileFrom`, and the standard library's
-  `readFile`, `readStdin`, `getArgs`, `sendRequest` (behind `http`'s
+  `readFile`, `readStdin`, `readLine`, `getArgs`, `sendRequest` (behind `http`'s
   `fetch`, which reads its options in APN), `bracket`, `withFile`,
   `entropy`, `currentTime`, `zoneOffset` and the C interface's `withLibrary`,
   `poke` and calls declared `IO T` (`docs/c-interop.md`). Each is an action, a

@@ -55,3 +55,4 @@
 {"test":"showing an action is a runtime error past a Dynamic boundary","checked":false,"steps":[{"source":"xs : Dynamic = [print \"hi\"]\nprint xs","stdout":"","error":"runtime: an action has no value to show until it runs"}]}
 {"test":"IO: an action is not a condition","checked":false,"steps":[{"source":"x = print 1\nprint (x ? 1 : 2)","stdout":"","error":"runtime: an action is not a condition"}]}
 {"test":"IO: an iteration action reruns from the start","checked":false,"steps":[{"source":"a = [1,2] * print\na\na","stdout":"1\n2\n1\n2\n"}]}
+{"test":"readLine gives \"\" at the end of input","checked":true,"steps":[{"source":"std <- import \"std\"\n[..] = std.io\nline <- readLine\nprint (null line ? \"end of input\" : line)","stdout":"end of input\n"}]}

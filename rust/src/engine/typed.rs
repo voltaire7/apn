@@ -23,6 +23,7 @@ const LOOK_STEPS: u64 = 50;
 const UNFORCED_STEPS: u64 = 20_000;
 pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("readStdin", &["IO String"], USE),
+    ("readLine", &["IO String"], USE),
     ("getArgs", &["IO (List String)"], USE),
     ("currentTime", &["IO Int"], USE),
     ("zoneOffset", &["IO Int"], USE),
