@@ -984,7 +984,9 @@ impl Engine {
             // (A static run goes on past what it cannot know: the statement's
             // names are unknown, and the statements after it are checked.)
             if let Err(e) = r {
-                let unknown = self.checking.as_ref().is_some_and(|c| c.unknown) && e.message == "not known before the run" || e.kind == Kind::Unknown;
+                // (Whatever the path's flag says: a look met it and put the
+                // flag back.)
+                let unknown = e.message == "not known before the run" || e.kind == Kind::Unknown;
                 if !(top && self.checking.is_some() && unknown) {
                     return Err(e);
                 }
@@ -1098,9 +1100,13 @@ impl Engine {
                     // (A static run reads a typed value where it is defined:
                     // x : Int8 = 300 fails there.)
                     if self.checking.is_some() && clauses.len() == 1 && clauses[0].params.is_empty() && matches!(&*clauses[0].body, Expr::App { ascribed: true, .. }) {
-                        let v = self.reference(&last)?;
-                        if !matches!(&*v, Value::Io(_) | Value::Pending(_)) {
-                            show::render(self, &v, false)?;
+                        // (One only the run knows is of its type already.)
+                        match self.reference(&last) {
+                            Ok(v) if !matches!(&*v, Value::Io(_) | Value::Pending(_)) => {
+                                show::render(self, &v, false)?;
+                            }
+                            Err(e) if !(e.kind == Kind::Unknown && e.typed.is_some()) => return Err(e),
+                            _ => {}
                         }
                     }
                 }
@@ -3593,6 +3599,21 @@ impl Engine {
         // v.x = .2 for an Int field fails there.)
         let mut v = if eager || matches!(pattern, Pattern::Var(_)) { self.eval(value, &here)? } else { thunk(value, &here) };
         if eager {
+            // (A Dynamic action a static run skipped gives a value it skips
+            // too, run where [..] reads its names.)
+            let met = if self.checking.is_some() { self.force(&v).err() } else { None };
+            if let Some(real) = met.and_then(|e| self.skipped_real(&e)) {
+                let ran = deferred(move |e: &mut Engine| {
+                    e.force(&real)?;
+                    e.run_stmt(real)
+                });
+                v = self.skipped(ran);
+                if let Pattern::Var(name) = pattern {
+                    self.bind_names(env, vec![(name.clone(), v.clone())]);
+                    return Ok(v);
+                }
+                return Err(self.unknown());
+            }
             // (The result's outer value is evaluated now: x <- return (x + 1)
             // reads the old x, and a cell made there is one cell.)
             let action = self.force(&v)?;
@@ -3632,7 +3653,7 @@ impl Engine {
     fn open(&mut self, opened: &E, env: &mut Env) -> Result<()> {
         let here = env.clone();
         let v = self.eval(opened, &here)?;
-        let v = self.force(&v)?;
+        let v = self.force_names(&v)?;
         // (Code is spliced where [..] stands: its statements run here.)
         if matches!(&*v, Value::Cons(..)) {
             let items = self.elements(&v)?;
@@ -3650,7 +3671,7 @@ impl Engine {
         let records = if self.is_list(&v)? { self.elements(&v)? } else { vec![v] };
         let mut binds = vec![];
         for r in records {
-            let r = self.force(&r)?;
+            let r = self.force_names(&r)?;
             let Value::Record(fields) = &*r else {
                 // (A static run words it as the checker does.)
                 if self.checking.is_some() {
@@ -4114,16 +4135,23 @@ impl Engine {
                     if *ascribed {
                         // (What a static run computes for Dynamic is the run's
                         // to judge: its failure there is not known before it.)
+                        // (It is not computed: a value of type Dynamic, whose
+                        // names [..] still reads, scope being known before the
+                        // run.)
                         let dynamic = self.checking.is_some() && matches!(&*self.force(&head)?, Value::Type(t) if &*t.name == "Dynamic" && t.family.is_none());
-                        match self.ascribe(&head, arg) {
-                            Ok(v) if dynamic => match self.force(&v) {
-                                Ok(_) => Step::Val(v),
-                                Err(e) if e.kind == Kind::Runtime => return Err(self.unknown()),
-                                Err(e) => return Err(e),
-                            },
-                            Err(e) if dynamic && e.kind == Kind::Runtime => return Err(self.unknown()),
-                            r => Step::Val(r?),
+                        if dynamic {
+                            let real = deferred(move |e: &mut Engine| match e.ascribe(&head, arg) {
+                                Ok(v) => match e.force(&v) {
+                                    Ok(_) => Ok(v),
+                                    Err(failure) if failure.kind == Kind::Runtime => Err(e.unknown()),
+                                    Err(failure) => Err(failure),
+                                },
+                                Err(failure) if failure.kind == Kind::Runtime => Err(e.unknown()),
+                                Err(failure) => Err(failure),
+                            });
+                            return Ok(self.skipped(real));
                         }
+                        Step::Val(self.ascribe(&head, arg)?)
                     } else {
                         self.apply(&head, arg)?
                     }
@@ -7816,8 +7844,9 @@ impl Engine {
                         let items = self.elements(&x);
                         match items {
                             Ok(items) => {
+                                // (An item only the run knows is not refused.)
                                 for i in &items {
-                                    if self.force(i).is_err() {
+                                    if matches!(self.force(i), Err(e) if e.kind != Kind::Unknown) {
                                         return Ok(None);
                                     }
                                 }
@@ -12484,6 +12513,9 @@ struct Checking {
     // The bindings nothing read that this path has checked apart, by their
     // code (typed::check_unforced).
     unforced: HashSet<usize>,
+    // The values marked Dynamic the static run did not compute, by their
+    // terms, each with its computation, for the names [..] reads of it.
+    skipped: HashMap<usize, V>,
 }
 // What a static run spending its budget fails with, until the value being
 // computed takes it (see force).

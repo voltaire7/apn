@@ -698,10 +698,12 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    an allowance of a tenth; a condition, a pattern or a native meeting the
    spent budget passes it up to that value rather than taking it as a
    choice. Approximations to replace: field reads give no record
-   constraint; recursion does not settle a result variable yet; the static
-   run is slow where a `Dynamic` meets natives (`typed_call` types every
-   item of the known lists beside it: `metaEval` takes 7.6M steps statically
-   against 36k run). Proposed, not yet confirmed: a
+   constraint; recursion does not settle a result variable yet; code marked
+   `Dynamic` is not computed (the user's decision): a value of type
+   `Dynamic` with its computation kept for `[..]`, which reads its names
+   (`skipped`); std's `reverse`, `sortBy` and `zipWithIndex` no longer mark
+   their bodies `Dynamic` (it hid a length the check could not show, now
+   `Vect n` with `n` a symbol is left). Proposed, not yet confirmed: a
    parameter used at two types is their union (`m g = [g 1, g "a"]` takes `g :
    (Int | String) -> b`, so `m (x -> 0)` checks and `m (x -> x + 1)` fails at
    its call); clauses that cannot cover their argument's type are an error

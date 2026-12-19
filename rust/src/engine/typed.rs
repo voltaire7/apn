@@ -984,6 +984,31 @@ impl Engine {
         }
     }
 
+    // A value marked Dynamic, not computed: of type Dynamic, with the
+    // computation real that [..] runs for its names.
+    pub(super) fn skipped(&mut self, real: V) -> V {
+        let id = ATOMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(c) = &mut self.checking {
+            c.skipped.insert(id, real);
+        }
+        of_term(type_named("Dynamic"), Rc::new(Term::Atom(id)))
+    }
+    // The computation of the skipped value a failure is forcing, if it is one.
+    pub(super) fn skipped_real(&self, met: &Error) -> Option<V> {
+        let Some(Term::Atom(id)) = met.term.as_deref() else { return None };
+        self.checking.as_ref()?.skipped.get(id).cloned()
+    }
+    // A value as forced where names are read of it: a skipped one computed.
+    pub(super) fn force_names(&mut self, v: &V) -> Result<V> {
+        match self.force(v) {
+            Err(e) if e.kind == Kind::Unknown => match self.skipped_real(&e) {
+                Some(real) => self.force_names(&real),
+                None => Err(e),
+            },
+            r => r,
+        }
+    }
+
     // Whether a value began computing with most of its statement's budget
     // left: one that spent it spent most of it, so it is the one that did.
     pub(super) fn took_most(&self, started: Option<u64>) -> bool {
@@ -1158,9 +1183,14 @@ impl Engine {
         if var_id(&held).is_some() {
             return Ok(None);
         }
-        let Some(item) = self.item_type(&held)? else { return Ok(None) };
-        let item = if is_named(&item, "_") { self.fresh_var() } else { item };
-        let list = type_value("List", vec![item.clone()]);
+        // (A Dynamic taken apart is two: what the run finds is its to check.)
+        let (item, list) = if is_dynamic(&held) {
+            (held.clone(), held.clone())
+        } else {
+            let Some(item) = self.item_type(&held)? else { return Ok(None) };
+            let item = if is_named(&item, "_") { self.fresh_var() } else { item };
+            (item.clone(), type_value("List", vec![item]))
+        };
         if let Err(e) = self.force(v) {
             self.learn_empty(&e, false);
         }
@@ -1178,6 +1208,11 @@ impl Engine {
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => self.decided_type(&e.typed.unwrap()),
             _ => return Ok(None),
         };
+        // (A Dynamic is checked where it is first used, by the run: given a
+        // type, it is a value of that type.)
+        if is_dynamic(&held) {
+            return Ok(Some(Some(of_type(t.clone()))));
+        }
         // (A variable no use has decided may be what any clause takes: the
         // pattern cannot tell; one of several types is taken if one may be.)
         if let Some(members) = self.allowed_types(&held) {

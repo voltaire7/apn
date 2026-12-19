@@ -24,3 +24,4 @@
 {"test":"a Dynamic is checked at its first use: an inferred parameter takes one","checked":true,"steps":[{"source":"square x = x == 0 ? 0 : x * x\nprint (square (2 : Dynamic))","stdout":"4\n"}]}
 {"test":"a Dynamic is checked at its first use: a native's result has its type","checked":true,"steps":[{"source":"d = (\"abc\" : Dynamic)\nprint (length d ++ \"!\")","stdout":"","error":"type: cannot append Int and String"}]}
 {"test":"a Dynamic passes on through what takes any value","checked":true,"steps":[{"source":"d = (\"abc\" : Dynamic)\nprint (head [d] ++ \"!\")","stdout":"abc!\n"}]}
+{"test":"code marked Dynamic is not computed by the check: the type it meets is its type","checked":true,"steps":[{"source":"slow n = n == 0 ? 0 : slow (n - 1)\nx = (slow 100000000 : Dynamic) : Int\nprint (x ++ \"!\")","stdout":"","error":"type: cannot append Int and String"}]}

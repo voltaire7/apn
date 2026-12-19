@@ -177,7 +177,11 @@ creates a lambda. See [typed definitions and function contracts](pattern-functio
 
 `(expression : Dynamic)` explicitly opts that expression out of static checking.
 Parsing still applies; unknown names and invalid operations inside it fail if
-execution reaches them. Its result has static type `Dynamic`. Unmarked unknowns
+execution reaches them. Its result has static type `Dynamic`, and the check does
+not compute it: what uses it is checked at its first use (below), and a type it
+meets is its type from then on (`(d : Int)`, or a function's declared result).
+Only `[..]` computes it, for the names it opens, as scope is known before the
+run (`[..] <- (load "parser" : Dynamic)`). Unmarked unknowns
 elsewhere still fail ordinary execution and `--check`; a boundary does not disable
 checking for the rest of the file.
 
@@ -593,8 +597,7 @@ error unless marked `Dynamic`.
 Static checking follows literal `import` and `load` dependencies and infers their
 values, each file checked in a scope of its own. Nothing opens a record but
 the `[..]` pattern (which `r.(e)` is), which opens statically known records
-or lists of records; opening a `Dynamic` one leaves the names not found in
-that scope `Dynamic`, checked when it runs. A file
+or lists of records; a `Dynamic` one is computed for its names (above). A file
 loading itself is typed as recursion is, its own load giving the value the file
 turns out to have; computed loads need an explicit `Dynamic` boundary. The checker never runs a file or performs an action to discover types.
 
