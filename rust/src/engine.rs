@@ -176,8 +176,11 @@ pub struct Engine {
     describing: HashSet<Rc<str>>,
     // The standard natives a module sees beside the prelude.
     standard: Env,
-    // What readStdin gives, where the host's stdin is not read (the corpus).
+    // The input readStdin reads, all of it, once read (or given: the corpus);
+    // a terminal's is not kept, as each read takes what is typed next.
     pub stdin: Option<String>,
+    // How much of it the run has read: readStdin gives the rest.
+    stdin_read: usize,
     // What getArgs gives: the command line's arguments after the program.
     pub args: Vec<String>,
     // Whether a run follows the check: only then is its input (arguments,
@@ -218,7 +221,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, sk: false, exact: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, sk: false, exact: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, stdin_read: 0, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -952,6 +955,34 @@ impl Engine {
         }
         runtime("not known before the run")
     }
+    // What readStdin gives: the input not read yet, as a stream is read in
+    // other languages. A file's or a pipe's is read whole once, where it is
+    // first asked for, and a static run reads that copy where the run will,
+    // keeping its own place; a terminal's is what is typed until the end of
+    // input (Ctrl+D), which a static run does not read (None).
+    fn rest_of_input(&mut self) -> Option<String> {
+        use std::io::IsTerminal;
+        if self.stdin.is_none() {
+            let terminal = std::io::stdin().is_terminal();
+            if terminal && self.checking.is_some() {
+                return None;
+            }
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
+            if terminal {
+                return Some(text);
+            }
+            self.stdin = Some(text);
+        }
+        let all = self.stdin.clone().unwrap_or_default();
+        let read = match &mut self.checking {
+            Some(c) => &mut c.stdin_read,
+            None => &mut self.stdin_read,
+        };
+        let rest = all.get(*read..).unwrap_or_default().to_string();
+        *read = all.len();
+        Some(rest)
+    }
     // A cell's contents, as a static run has written them.
     pub fn cell_value(&self, cell: &std::cell::RefCell<V>) -> V {
         if let Some(c) = &self.checking {
@@ -1036,6 +1067,7 @@ impl Engine {
         let mut paths: Vec<(Result<()>, bool, bool)> = vec![];
         let mut complete = false;
         let known = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
+        let read = self.checking.as_ref().map_or(0, |c| c.stdin_read);
         for _ in 0..PATHS {
             if let Some(c) = &mut self.checking {
                 c.plan = plan.clone();
@@ -1044,6 +1076,7 @@ impl Engine {
                 c.facts = known.clone();
                 c.entered.clear();
                 c.unforced.clear();
+                c.stdin_read = read;
                 c.spent = false;
                 c.statement_budget = self.budget.unwrap_or(u64::MAX);
             }
@@ -10810,23 +10843,15 @@ impl Engine {
                     if e.checking.is_some() && (matches!(which.as_str(), "currentTime" | "zoneOffset" | "entropy") || !e.run_follows) {
                         return e.typed_effect(&which);
                     }
-                    // (Input is read once, where it is first asked for: a static
-                    // run reads what the run will, unless it is a terminal.)
-                    if which == "readStdin" && e.stdin.is_none() {
-                        use std::io::IsTerminal;
-                        if e.checking.is_some() && std::io::stdin().is_terminal() {
-                            return e.typed_effect(&which);
-                        }
-                        let mut text = String::new();
-                        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
-                        e.stdin = Some(text);
-                    }
                     Ok(IoStep::Done(match which.as_str() {
                         "currentTime" => int(crate::host::now_ms()),
                         "zoneOffset" => int(0),
                         "entropy" => int(crate::host::entropy()),
                         "getArgs" => list_of(e.args.iter().map(|a| string(a)).collect()),
-                        _ => string(e.stdin.as_deref().unwrap_or_default()),
+                        _ => match e.rest_of_input() {
+                            Some(text) => string(&text),
+                            None => return e.typed_effect(&which),
+                        },
                     }))
                 }));
             }
@@ -12534,6 +12559,8 @@ struct Checking {
     // The bindings nothing read that this path has checked apart, by their
     // code (typed::check_unforced).
     unforced: HashSet<usize>,
+    // How much of the input this path has read (see rest_of_input).
+    stdin_read: usize,
     // The values marked Dynamic the static run did not compute, by their
     // terms, each with its computation, for the names [..] reads of it.
     skipped: HashMap<usize, V>,

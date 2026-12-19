@@ -797,7 +797,8 @@ reach it runs statically too, so it is forced, once, where the program forces
 it: after `set box [set counter 3]; print box`, `counter` is 3. When the interpreter checks a
 program right before running it (the CLI and the REPL), `readFile`, `getArgs`
 (and so `readInput`) and `readStdin` see the program's actual input, and the run
-reads the same text the checker saw. Stdin is read ahead only when it is not a
+reads the same text the checker saw (`readStdin` gives what is left of it each
+time, in the order the run reads it). Stdin is read ahead only when it is not a
 terminal (a pipe or a redirected file), so interactive programs are unaffected;
 at a terminal it stays unknown. Lint and editor checks never read input. What
 the check cannot read (input it does not see, the clock, entropy) is a value of

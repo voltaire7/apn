@@ -42,7 +42,9 @@ input <- readInput
 `apn program.apn first second` makes `getArgs` return `["first","second"]`.
 `readInput` reads the first argument as a file, or all stdin when there is no
 argument or the first argument is `"-"`. `readStdin` explicitly reads stdin
-to EOF; stdin is read once, and every run of it yields the same text. File paths resolve against the process working directory. Text input is
+to EOF, giving what is left, as a stream is read in other languages: a second
+call on a pipe or a file gives `""`, and on a terminal what is typed next, up to
+Ctrl+D. File paths resolve against the process working directory. Text input is
 UTF-8; stdin decoding handles multibyte characters spanning read buffers.
 
 Input calls are IO actions: `x <- action` runs one and binds what it read,

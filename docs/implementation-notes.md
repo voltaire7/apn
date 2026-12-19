@@ -957,8 +957,10 @@ Behavior: `docs/gradual-and-dependent-types.md`.
   `CheckOptions.inputs` is set only by `Interpreter.enableChecking`:
   `readFile` and `getArgs` read through `Interpreter.inputFile`, a snapshot
   cleared at each top-level checked run and shared with the runtime
-  `readFile`; `readStdin` reads `Interpreter.inputStdin` (all of stdin, once,
-  also for the runtime) unless stdin is a terminal. A block gives each
+  `readFile`; `readStdin` reads `Engine::rest_of_input`: a pipe's or a file's
+  stdin is read whole once, the check and the run each keeping how much they
+  have read (the check per path); a terminal's is read anew at each call,
+  and not by the check. A block gives each
   name new to it one slot (`Known.slot`, read through `lookup`), and a
   rebinding a new version of its known values, as at runtime: lazy
   definitions store a memoized thunk (`once`, which reports a value that
