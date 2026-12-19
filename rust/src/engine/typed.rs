@@ -1148,6 +1148,9 @@ impl Engine {
         if !matches!(&**t, Value::Type(_)) {
             return Ok(None);
         }
+        if let Some(x) = self.counted_ascription(t, v)? {
+            return Ok(Some(x));
+        }
         // (An ascription is no choice between clauses: it decides a variable.)
         if let Err(e) = self.force(v) {
             if let Some(id) = e.typed.as_ref().map(|t| self.decided_type(t)).as_ref().and_then(var_id) {
@@ -1169,6 +1172,38 @@ impl Engine {
                 _ => Ok(None),
             },
         }
+    }
+
+    // A list only the run knows ascribed a Vect of a length written: of
+    // that many items where the path's facts show it (length xs == 3), a
+    // probed function's parameter's as its calls show, else the error.
+    fn counted_ascription(&mut self, t: &V, v: &V) -> Result<Option<V>> {
+        let Value::Type(u) = &**t else { return Ok(None) };
+        let (Some(step), [n, item]) = (u.counts, u.arguments.as_slice()) else { return Ok(None) };
+        let Err(e) = self.force(v) else { return Ok(None) };
+        let (Some(held), Some(term)) = (e.typed.clone().map(|h| self.decided_type(&h)), e.term.clone()) else { return Ok(None) };
+        let Some(items) = self.item_type(&held)? else { return Ok(None) };
+        if !self.overlaps(&items, item)? {
+            let (shown, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
+            return err(format!("cannot use {shown} where {wanted} is required"));
+        }
+        let count = match &*self.force(n)? {
+            Value::Num(Numeric::Int(k), _) => k.to_string(),
+            _ => return Ok(None),
+        };
+        let wanted: i128 = match count.parse::<i128>() {
+            Ok(k) => k * step as i128,
+            Err(_) => return Ok(None),
+        };
+        let length = Rc::new(Term::Call("length".into(), vec![term.clone()]));
+        let goal = Rc::new(Term::Call("intrinsics.eq".into(), vec![length, Rc::new(Term::Known(wanted.to_string()))]));
+        let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
+        let shown = self.holds(&goal, true) || super::solve::proves(&facts, &super::solve::Goal::Is(goal, true));
+        if !shown && !self.mentions_parameter(&term) {
+            return Err(runtime(format!("cannot show the list has {wanted} items"))
+                .hint(format!("test its length first (length xs == {wanted} ? ... : ...), or mark it Dynamic")));
+        }
+        Ok(Some(of_term(t.clone(), term)))
     }
 
     // Why a type refuses a value only the run knows: its type is apart.

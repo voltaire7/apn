@@ -60,6 +60,10 @@ Positive = t` (with `Positive = (n : Int) | n > 0` and `t` the clock) is an erro
 that says to test it first, `t > 0 ? (t : Positive) : 1` checks, and `t > 5 ? f
 t : 0` does for `f (n : Positive)`, `t > 5` showing `t > 0`.
 
+A `Vect` given a list only the run knows takes it where its length is shown:
+`xs : Vect 3 Int` for an `xs` counted from input is an error that says to test
+its length first, and `length xs == 3 ? (xs : Vect 3 Int) : [1,2,3]` checks.
+
 A function is checked at each of its calls with that call's values, as a typed
 parameter is ([semantics](semantics.md)): what it needs of its parameters each
 call shows, so `f xs = head xs` is no error while nothing calls it, `f [1]`

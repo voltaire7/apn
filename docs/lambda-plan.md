@@ -719,8 +719,10 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    thunk whose value only the run knows keeps it (one term per value).
    Refinements on unknown values: a typed pattern or ascription to one needs
    its condition shown, as `head` does (overloads that choose by refinement
-   take it as an obligation too, not a choice yet). Left: `Vect` lengths
-   through the prover, and the rest of the measures.
+   take it as an obligation too, not a choice yet). A `Vect` of a written
+   length given a list only the run knows needs the length shown. Left: a
+   `Vect n` whose `n` is a variable bound from such a list (a symbol), and
+   the rest of the measures.
    Facts come from code that ran: a
    condition's branch, a pattern that matched (`x :: rest`), a parameter's
    refinement (`(n : Positive)`); one is assumed only after what established
