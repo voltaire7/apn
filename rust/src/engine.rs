@@ -392,7 +392,13 @@ impl Engine {
     pub fn with_steps<T>(&mut self, steps: u64, f: impl FnOnce(&mut Engine) -> T) -> T {
         let saved = self.budget;
         self.budget = Some(saved.map_or(steps, |b| b.min(steps)));
+        if let Some(c) = &mut self.checking {
+            c.bounded += 1;
+        }
         let r = f(self);
+        if let Some(c) = &mut self.checking {
+            c.bounded -= 1;
+        }
         self.budget = saved;
         r
     }
@@ -404,7 +410,9 @@ impl Engine {
     fn check(&mut self, program: &parser::Program) -> Result<()> {
         let saved = (self.instances.clone(), self.attachments.clone(), self.fixities.clone(), self.modules.clone(), self.budget);
         self.checking = Some(Checking::default());
-        self.budget = Some(self.budget.map_or(CHECK_STEPS, |b| b.min(CHECK_STEPS)));
+        if let Some(n) = check_steps() {
+            self.budget = Some(self.budget.map_or(n, |b| b.min(n)));
+        }
         let outer = self.program.clone();
         let mut env = scope(Some(&outer), false);
         self.program = env.clone();
@@ -909,7 +917,7 @@ impl Engine {
                 Some(empty) => Ok(empty),
                 None => Err(untyped(e)),
             },
-            Err(e) if e.kind == Kind::Unknown && self.value_pattern(p, env) => match self.decide(2) {
+            Err(e) if e.kind == Kind::Unknown && !spent(&e) && self.value_pattern(p, env) => match self.decide(2) {
                 Some(0) => {
                     for n in pattern_names(p) {
                         binds.push((n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None)))));
@@ -1002,7 +1010,18 @@ impl Engine {
     // may go: the first path's failure the checker decides is its error.
     #[allow(clippy::too_many_arguments)]
     fn run_each_path(&mut self, s: &TopLevel, n: usize, count: usize, ran: &mut bool, env: &mut Env, last: &mut V) -> Result<()> {
-        self.explore(&mut |e: &mut Engine| e.run_statement_at(s, n, count, true, ran, env, last))
+        let outermost = self.checking.as_ref().is_some_and(|c| c.statements == 0);
+        if let (true, Some(steps)) = (outermost, check_steps()) {
+            self.budget = Some(steps);
+        }
+        if let Some(c) = &mut self.checking {
+            c.statements += 1;
+        }
+        let r = self.explore(&mut |e: &mut Engine| e.run_statement_at(s, n, count, true, ran, env, last));
+        if let Some(c) = &mut self.checking {
+            c.statements -= 1;
+        }
+        r
     }
     // Code a static run runs once for each way the choices it meets may go.
     // A choice is used as every type it may be: a type's failure on any path
@@ -1022,6 +1041,9 @@ impl Engine {
                 c.unknown = false;
                 c.facts = known.clone();
                 c.entered.clear();
+                c.unforced.clear();
+                c.spent = false;
+                c.statement_budget = self.budget.unwrap_or(u64::MAX);
             }
             let r = run(self);
             let path = self.checking.as_mut().map(|c| std::mem::take(&mut c.path)).unwrap_or_default();
@@ -2514,9 +2536,11 @@ impl Engine {
         if let Some(c) = &mut self.checking {
             c.called.insert(Rc::as_ptr(cf) as usize);
         }
-        if let Some(v) = self.repeated_call(Rc::as_ptr(cf) as usize, args)? {
-            return Ok(Some(Step::Val(v)));
-        }
+        let entered = match self.repeated_call(Rc::as_ptr(cf) as usize, args)? {
+            typed::Call::Known(v) => return Ok(Some(Step::Val(v))),
+            typed::Call::Entered(i) => Some(i),
+            typed::Call::Plain => None,
+        };
         let order = self.clause_sequence(cf, args)?;
         let shape = cf.shape.get().unwrap();
         let self_named = shape.self_named;
@@ -2580,6 +2604,9 @@ impl Engine {
                     Ok(text) => err(format!("this call fails whenever it runs: {text}")),
                     Err(_) => err("this call reaches fail whenever it runs"),
                 };
+            }
+            if let Some(i) = entered {
+                return Ok(Some(Step::Val(self.gives(i, &c.body, &child))));
             }
             return Ok(Some(Step::Tail(c.body.clone(), child)));
         }
@@ -3864,25 +3891,35 @@ impl Engine {
                     }
                 }
                 Thunk::Pending(e, env) => match {
+                    let started = self.budget;
                     let exact = std::mem::replace(&mut self.exact, false);
                     let r = self.eval(&e, &env).map(|x| (self.reference(&x), x));
                     self.exact = exact;
-                    r
+                    (r, started)
                 } {
-                    Ok((Ok(x), _)) => x,
+                    (Ok((Ok(x), _)), _) => x,
                     // (One that is a value only the run knows stays that
                     // value, the same each time it is read: xs read twice is
                     // one list.)
-                    Ok((Err(error), x)) if error.kind == Kind::Unknown && error.typed.is_some() => {
+                    (Ok((Err(error), x)), _) if error.kind == Kind::Unknown && error.typed.is_some() => {
                         *cell.borrow_mut() = Thunk::Done(x);
                         return Err(error);
                     }
-                    Err(error) if error.kind == Kind::Unknown && error.typed.is_some() => {
+                    (Err(error), _) if error.kind == Kind::Unknown && error.typed.is_some() => {
                         let again = error.clone();
                         *cell.borrow_mut() = Thunk::Deferred(Box::new(move |_| Err(again)));
                         return Err(error);
                     }
-                    Ok((Err(error), _)) | Err(error) => {
+                    // (The value whose computing spent the check's budget is
+                    // one only the run knows, of a type of its own.)
+                    (Err(error), started) if spent(&error) && self.took_most(started) => {
+                        let t = self.fresh_var();
+                        let error = typed::unknown_of(t);
+                        let again = error.clone();
+                        *cell.borrow_mut() = Thunk::Deferred(Box::new(move |_| Err(again)));
+                        return Err(error);
+                    }
+                    (Ok((Err(error), _)) | Err(error), _) => {
                         *cell.borrow_mut() = Thunk::Pending(e, env);
                         return Err(error);
                     }
@@ -4492,8 +4529,25 @@ impl Engine {
     // Char, remembered as text's, and the name that text had (see text_name).
     fn text_char(&mut self, text: &V) -> Result<V> {
         let name = self.subtype_name(text)?;
-        let t = Rc::new(Value::Type(Rc::new(TypeV { name: "Char".into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None, read: true })));
         self.text_chars.retain(|(w, _)| w.strong_count() > 0);
+        // (Text of one name shares its Char: what a static run keeps of
+        // many texts' types is as many as their names.)
+        let same = |n: &Option<V>| match (n, &name) {
+            (None, None) => true,
+            (Some(a), Some(b)) => match (&**a, &**b) {
+                (Value::Type(x), Value::Type(y)) => x.name == y.name && match (&x.family, &y.family) {
+                    (Some(f), Some(g)) => Rc::ptr_eq(f, g),
+                    (None, None) => true,
+                    _ => false,
+                },
+                _ => Rc::ptr_eq(a, b),
+            },
+            _ => false,
+        };
+        if let Some(t) = self.text_chars.iter().find(|(_, n)| same(n)).and_then(|(w, _)| w.upgrade()) {
+            return Ok(t);
+        }
+        let t = Rc::new(Value::Type(Rc::new(TypeV { name: "Char".into(), arguments: vec![], family: None, choices: vec![], refine: None, counts: None, description: None, read: true })));
         self.text_chars.push((Rc::downgrade(&t), name));
         Ok(t)
     }
@@ -4847,7 +4901,7 @@ impl Engine {
                     // only the run knows leave it to the native's signature:
                     // what it needs is needed, while a type it does not list
                     // may be one the clauses take.)
-                    Err(e) if e.kind == Kind::Unknown && self.checking.is_some() => {
+                    Err(e) if e.kind == Kind::Unknown && !spent(&e) && self.checking.is_some() => {
                         if let NativeKind::Named(name) = &n.kind {
                             let name = name.clone();
                             if let Some(met) = self.typed_argument(&name, &args)? {
@@ -4869,7 +4923,7 @@ impl Engine {
                             return self.typed_call(name, &args, e);
                         }
                         match self.call_native(name, args.clone()) {
-                            Err(e) if e.kind == Kind::Unknown => self.typed_call(name, &args, e),
+                            Err(e) if e.kind == Kind::Unknown && !spent(&e) => self.typed_call(name, &args, e),
                             // (A native refusing values the check knows, of
                             // types its signature does not take, is the type
                             // error: length (n -> n) fails before any run.)
@@ -5746,7 +5800,15 @@ impl Engine {
         }
         if let Some(b) = &mut self.budget {
             if *b == 0 || self.stdout.len() > 1 << 22 {
-                if self.checking.is_some() {
+                // (Past the check's budget, the value being computed is one
+                // only the run knows, of a type of its own: what uses it is
+                // checked on, once a statement; past that, it is not known.)
+                if let Some(c) = &mut self.checking {
+                    if c.bounded == 0 && !c.spent && *b == 0 {
+                        c.spent = true;
+                        *b = check_steps().unwrap_or(0) / 10;
+                        return Err(Error::new(Kind::Unknown, SPENT, None));
+                    }
                     return Err(self.unknown());
                 }
                 return err("the run's step budget is spent");
@@ -12398,17 +12460,46 @@ struct Checking {
     // The terms of the parameters of the function probed: what it needs of
     // them is its calls' to show, each with its own values.
     parameters: Vec<Rc<typed::Term>>,
-    // The calls this path has made given values only the run knows, by
-    // function and the types it was given: one repeated gives a value of a
-    // type of its own instead of entering again (recursion on an unknown n
-    // would never reach its base case, and each call is typed once).
-    entered: Vec<(usize, Vec<String>)>,
+    // The calls this path has made given values only the run knows: the
+    // function, the types and arguments it was given, and the value it gave
+    // (typed::repeated_call).
+    entered: Vec<(usize, Vec<String>, Vec<typed::Identity>, Option<V>)>,
     // Looking at a value apart (see look): the calls it makes are not the
     // program's, so none is recorded.
     looking: bool,
+    // Inside one of the checker's own small budgets (see with_steps): what
+    // runs out there is only unknown.
+    bounded: usize,
+    // Whether this statement's path has spent the check's budget once: the
+    // value it was computing became one of a type of its own, the rest given
+    // an allowance to go on with it in place.
+    spent: bool,
+    // The budget this statement's path started with: a value whose computing
+    // took most of it is the one that spent it.
+    statement_budget: u64,
+    // How many statements deep the static run is: a statement of the
+    // program it checks (not one of a module it imports) has the budget
+    // anew.
+    statements: usize,
+    // The bindings nothing read that this path has checked apart, by their
+    // code (typed::check_unforced).
+    unforced: HashSet<usize>,
 }
-// How far a static run goes before it gives up deciding.
-const CHECK_STEPS: u64 = 2_000_000;
+// What a static run spending its budget fails with, until the value being
+// computed takes it (see force).
+const SPENT: &str = "the check's budget is spent here";
+// (Where the budget ran out is no condition to take both ways: the value
+// whose computation spent it is the one the run alone knows.)
+fn spent(e: &Error) -> bool {
+    e.message == SPENT
+}
+// How far a static run goes in each statement before what it computes is
+// left to the run (--check-budget=N; u64::MAX, from none, for no limit).
+pub static CHECK_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2_000_000);
+fn check_steps() -> Option<u64> {
+    let n = CHECK_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
+    (n != u64::MAX).then_some(n)
+}
 const PROBE_STEPS: u64 = 100_000;
 // A failure of a value (its length, its range, a call that fails on it),
 // which one path's choices may cause, as opposed to a type's.

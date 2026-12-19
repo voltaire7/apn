@@ -547,7 +547,7 @@ dependencies; it was built in this order, each part committed when
    free symbols. Started: a checked program first runs statically in the
    same engine (`Engine::check`), cells written beside themselves and
    nothing printed; what it cannot know (a clock, entropy, input when no
-   run follows, a spent budget) leaves the names its statement binds
+   run follows) leaves the names its statement binds
    unknown, and the statements after it are checked (`t <- currentTime`
    then `5 ++ "!"` fails); a condition on what it cannot know, or a
    literal's pattern (`g 0 = "zero"`, not a constructor's, which may be an
@@ -689,8 +689,19 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    their scope (`check_unforced`); a typed pattern refuses by type what
    shares no value with its type (`overlaps`, by the kinds of value built-in
    types hold, `KINDS`) and no conversion reaches (numbers, a program's `to`
-   instance). Approximations to replace: field reads give no record
-   constraint; recursion does not settle a result variable yet. Proposed, not yet confirmed: a
+   instance). A call made again with the same arguments, once the first
+   is no longer computing, is the value the first gave (one term, so
+   `h n > 0 ? 5 / h n : 0` checks); arguments are the same when they are
+   one value, through the names that pass it on. The value whose computing
+   spends a statement's budget (2000000 steps, `--check-budget`; the
+   user's decision) is one of a fresh type, and the statement goes on with
+   an allowance of a tenth; a condition, a pattern or a native meeting the
+   spent budget passes it up to that value rather than taking it as a
+   choice. Approximations to replace: field reads give no record
+   constraint; recursion does not settle a result variable yet; the static
+   run is slow where a `Dynamic` meets natives (`typed_call` types every
+   item of the known lists beside it: `metaEval` takes 7.6M steps statically
+   against 36k run). Proposed, not yet confirmed: a
    parameter used at two types is their union (`m g = [g 1, g "a"]` takes `g :
    (Int | String) -> b`, so `m (x -> 0)` checks and `m (x -> x + 1)` fails at
    its call); clauses that cannot cover their argument's type are an error
@@ -711,8 +722,8 @@ compute one and the type alone where it cannot. `line <- readStdin` makes
    arithmetic (`engine/solve.rs`): comparisons are linear constraints over
    terms, lengths by the measures of the natives that make lists, proven by
    Fourier-Motzkin over exact rationals (strict ones over lengths tightened
-   by one); exact divisors need showing not zero (a divisor of type Number,
-   which may be exact, does not yet). What a function needs of its
+   by one); a divisor needs showing not zero unless it is inexact (a
+   `Number` may be an `Int`). What a function needs of its
    parameters is shown at each call (the documented rule for typed
    parameters), not in its probe; a path's facts settle a condition before
    it branches; a look (`look`) evaluates apart and decides nothing; a

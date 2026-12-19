@@ -104,7 +104,7 @@ The linter also reports the house style (`x = 1`, `[1,2,3]`, `[x = 1, y = 2]`, `
 most 99 characters) as warnings; the parser reads any spacing it can. `apn --no-prelude file.apn` runs (and
 checks) a file without the prelude: only `intrinsics.*` and what it defines, so even `+`
 is the program's to bind. `apn --check-budget=N` (or `none`) sets how many steps the
-checker evaluates a value before leaving it to the run. `apn --sk file.apn` runs each function
+checker evaluates each statement before leaving a value to the run. `apn --sk file.apn` runs each function
 as its tree of `S` and `K` ([lambda calculus](docs/lambda.md)). `apn --version` prints the
 version.
 Try live diagnostics, completion, hover, and an outline in a temporary Neovim

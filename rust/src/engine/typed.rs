@@ -203,13 +203,40 @@ fn atom(w: &[String], at: &mut usize) -> Option<Sig> {
 }
 // A signature's parameters and its result.
 fn split(s: &Sig) -> (Vec<Sig>, Sig) {
+    let (params, result) = parts(s);
+    (params.into_iter().cloned().collect(), result.clone())
+}
+// A signature's parameters and result, borrowed.
+fn parts(mut s: &Sig) -> (Vec<&Sig>, &Sig) {
     let mut params = vec![];
-    let mut s = s.clone();
     while let Sig::Arrow(p, r) = s {
-        params.push(*p);
-        s = *r;
+        params.push(&**p);
+        s = r;
     }
     (params, s)
+}
+// What a call given values only the run knows is to a static run.
+pub(super) enum Call {
+    // A value without entering it.
+    Known(V),
+    // Entered, as this entry of the path's calls.
+    Entered(usize),
+    // An ordinary call.
+    Plain,
+}
+// An argument a call is given: a value the check shows, or one it holds.
+pub(super) enum Identity {
+    Shown(String),
+    Held(V),
+}
+impl PartialEq for Identity {
+    fn eq(&self, other: &Identity) -> bool {
+        match (self, other) {
+            (Identity::Shown(a), Identity::Shown(b)) => a == b,
+            (Identity::Held(a), Identity::Held(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 fn mentions(s: &Sig, v: &str) -> bool {
     match s {
@@ -229,6 +256,13 @@ fn type_value(name: &str, arguments: Vec<V>) -> V {
 // fails as what only the run knows, carrying the type.
 pub(super) fn of_type(t: V) -> V {
     of_term(t, Rc::new(Term::Atom(ATOMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))))
+}
+// What forcing a value only the run knows, of a type, fails with.
+pub(super) fn unknown_of(t: V) -> Error {
+    let mut e = Error::new(Kind::Unknown, "not known before the run", None);
+    e.typed = Some(t);
+    e.term = Some(fresh_term());
+    e
 }
 fn of_term(t: V, term: Rc<Term>) -> V {
     deferred(move |_| {
@@ -408,7 +442,11 @@ impl Engine {
             for v in sc.vars.borrow().values() {
                 if let Value::Thunk(cell, _) = &**v {
                     if let Thunk::Pending(e, env) = &*cell.borrow() {
-                        waiting.push((e.clone(), env.clone()));
+                        // (Once a path: a block run again computes what it
+                        // computed, of the same types.)
+                        if self.checking.as_mut().is_some_and(|c| c.unforced.insert(Rc::as_ptr(e) as usize)) {
+                            waiting.push((e.clone(), env.clone()));
+                        }
                     }
                 }
             }
@@ -483,10 +521,20 @@ impl Engine {
         Ok(matches!(&*t, Value::Type(_)).then_some((n, t)))
     }
 
-    fn signature(name: &str) -> Option<Vec<Sig>> {
-        let (_, cases, _) = SIGNATURES.iter().find(|(n, ..)| *n == name)?;
-        let parsed: Vec<Sig> = cases.iter().filter_map(|c| parse_sig(c)).collect();
-        (parsed.len() == cases.len()).then_some(parsed)
+    // (Read once: a native's every call asks it.)
+    fn signature(name: &str) -> Option<Rc<Vec<Sig>>> {
+        thread_local! {
+            static READ: std::cell::RefCell<HashMap<String, Option<Rc<Vec<Sig>>>>> = Default::default();
+        }
+        if let Some(known) = READ.with(|r| r.borrow().get(name).cloned()) {
+            return known;
+        }
+        let read = SIGNATURES.iter().find(|(n, ..)| *n == name).and_then(|(_, cases, _)| {
+            let parsed: Vec<Sig> = cases.iter().filter_map(|c| parse_sig(c)).collect();
+            (parsed.len() == cases.len()).then(|| Rc::new(parsed))
+        });
+        READ.with(|r| r.borrow_mut().insert(name.to_string(), read.clone()));
+        read
     }
 
     // What an effect gives a static run: a value of its result's type.
@@ -806,15 +854,19 @@ impl Engine {
         is_named(&self.decided_type(t), "Bool")
     }
 
-    // A call given values only the run knows that this path has made
-    // before with the same types: a value of a type of its own (None: enter
-    // it, now recorded, unless only looking).
-    pub(super) fn repeated_call(&mut self, function: usize, args: &[V]) -> Result<Option<V>> {
+    // A call given values only the run knows. Made again with the same types
+    // while that call is computing, it is a value of a type of its own:
+    // recursion on what the run alone knows would never reach its base case.
+    // Made again with the same arguments after, it is the value that call
+    // gave (mag v > 1 ? 1 / mag v : 0 divides by the Float it compared).
+    // Otherwise it is entered, and recorded unless only looking.
+    pub(super) fn repeated_call(&mut self, function: usize, args: &[V]) -> Result<Call> {
         if self.checking.is_none() {
-            return Ok(None);
+            return Ok(Call::Plain);
         }
         let mut shapes = vec![];
         let mut unknown = false;
+        let same: Vec<Identity> = args.iter().map(|a| self.identity(a)).collect();
         for a in args {
             // (Looking, not deciding: an argument the function never reads
             // may fail or never finish, which is no failure here.)
@@ -844,16 +896,67 @@ impl Engine {
             }
         }
         if !unknown {
-            return Ok(None);
+            return Ok(Call::Plain);
         }
-        let Some(c) = &mut self.checking else { return Ok(None) };
-        if c.entered.iter().any(|(f, s)| *f == function && *s == shapes) {
-            return Ok(Some(of_type(self.fresh_var())));
+        let Some(c) = &mut self.checking else { return Ok(Call::Plain) };
+        let mut gave = None;
+        for (f, s, given, value) in &c.entered {
+            if *f != function || *s != shapes {
+                continue;
+            }
+            let computing = match value {
+                Some(v) => matches!(&**v, Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Busy)),
+                None => true,
+            };
+            if computing {
+                return Ok(Call::Known(of_type(self.fresh_var())));
+            }
+            if *given == same {
+                gave = value.clone();
+            }
         }
-        if !c.looking {
-            c.entered.push((function, shapes));
+        if let Some(v) = gave {
+            return Ok(Call::Known(v));
         }
-        Ok(None)
+        if c.looking {
+            return Ok(Call::Plain);
+        }
+        c.entered.push((function, shapes, same, None));
+        Ok(Call::Entered(c.entered.len() - 1))
+    }
+    // The value an entered call gives, recorded for the same call again.
+    pub(super) fn gives(&mut self, entered: usize, body: &E, env: &Env) -> V {
+        let v = thunk(body, env);
+        if let Some(entry) = self.checking.as_mut().and_then(|c| c.entered.get_mut(entered)) {
+            entry.3 = Some(v.clone());
+        }
+        v
+    }
+
+    // What an argument is, through the names that pass it on: x given as
+    // v, and v given again, is one argument.
+    fn identity(&self, a: &V) -> Identity {
+        let mut v = a.clone();
+        for _ in 0..64 {
+            let next = match &*v {
+                Value::Thunk(_, Some(w)) => match &*w.expr {
+                    Expr::Var(n) => w.env.get(n),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match next {
+                Some(x) => v = x,
+                None => break,
+            }
+        }
+        match &*v {
+            Value::Num(n, width) => Identity::Shown(format!("{n:?} {width:?}")),
+            Value::Str(text, at) => Identity::Shown(format!("{text:?} {at}")),
+            Value::Char(c) => Identity::Shown(format!("{c:?}")),
+            Value::Bool(b) => Identity::Shown(b.to_string()),
+            _ => Identity::Held(v),
+        }
     }
 
     // A value as forcing it would give, storing nothing: one not computed
@@ -881,6 +984,13 @@ impl Engine {
         }
     }
 
+    // Whether a value began computing with most of its statement's budget
+    // left: one that spent it spent most of it, so it is the one that did.
+    pub(super) fn took_most(&self, started: Option<u64>) -> bool {
+        let (Some(c), Some(started)) = (&self.checking, started) else { return false };
+        started.saturating_mul(2) >= c.statement_budget
+    }
+
     // A probed function's parameter: a value of the type, whose term the
     // probe leaves to the calls.
     pub(super) fn of_parameter(&mut self, t: V) -> V {
@@ -902,6 +1012,9 @@ impl Engine {
     // show it, else each way in turn, the way taken learned (None: no way
     // left to take).
     pub(super) fn decide_truth(&mut self, met: &Error) -> Option<bool> {
+        if super::spent(met) {
+            return None;
+        }
         if let Some(t) = met.term.clone() {
             if let Some(truth) = self.shown(&t) {
                 return Some(truth);
@@ -913,6 +1026,9 @@ impl Engine {
     }
     // Whether a list only the run knows is empty, as this path takes it.
     pub(super) fn decide_empty(&mut self, met: &Error) -> Option<bool> {
+        if super::spent(met) {
+            return None;
+        }
         if let Some(t) = met.term.clone() {
             if let Some(empty) = self.shown(&Rc::new(Term::Call("null".into(), vec![t]))) {
                 return Some(empty);
@@ -991,15 +1107,15 @@ impl Engine {
                             .hint(format!("take it apart (x :: rest), test it first (null xs ? ... : {name} xs), or mark it Dynamic")));
                     }
                 }
-                // (Only an exact divisor fails at zero: a Float's is IEEE
-                // division.)
+                // (A divisor that may be exact may fail at zero: a Float's
+                // is IEEE division, while a Number may be an Int.)
                 _ => {
-                    let exact_type = self.lookup("Exact", &self.prelude.clone())?;
-                    let exact = match e.typed.as_ref().map(|t| self.decided_type(t)) {
-                        Some(ty) => self.within(&ty, &exact_type)?,
+                    let inexact_type = self.lookup("Inexact", &self.prelude.clone())?;
+                    let inexact = match e.typed.as_ref().map(|t| self.decided_type(t)) {
+                        Some(ty) => self.within(&ty, &inexact_type)?,
                         None => false,
                     };
-                    if exact && !super::solve::proves(&facts, &super::solve::Goal::NotZero(t)) {
+                    if !inexact && !super::solve::proves(&facts, &super::solve::Goal::NotZero(t)) {
                         return Err(runtime("cannot show the divisor is not zero")
                             .hint("test it first (d == 0 ? ... : x / d), or mark it Dynamic"));
                     }
@@ -1013,7 +1129,7 @@ impl Engine {
     // native runs: a parameter of a named type is one the native forces.
     pub(super) fn typed_argument(&mut self, name: &str, args: &[V]) -> Result<Option<Error>> {
         let Some(cases) = Engine::signature(name) else { return Ok(None) };
-        let cases: Vec<Vec<Sig>> = cases.iter().map(|c| split(c).0).filter(|p| p.len() == args.len()).collect();
+        let cases: Vec<Vec<&Sig>> = cases.iter().map(|c| parts(c).0).filter(|p| p.len() == args.len()).collect();
         for (i, a) in args.iter().enumerate() {
             if cases.iter().any(|params| matches!(params[i], Sig::Name(..) | Sig::Unit)) {
                 if let Err(e) = self.force(a) {

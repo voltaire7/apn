@@ -24,9 +24,9 @@ pub const HELP: &str = "Usage:
                                   intrinsics.* and what the program defines
   apn --sk ...                    Any of the above running each function as its tree
                                   of S and K (docs/lambda.md) rather than a closure
-  apn --check-budget=N ...        Let the checker evaluate N steps per value (default
-                                  300000) before leaving it to the run; none lifts
-                                  the limit (checking then may not finish)
+  apn --check-budget=N ...        Let the checker evaluate N steps per statement
+                                  (default 2000000) before leaving a value to the run;
+                                  none lifts the limit (checking then may not finish)
 
 Files and REPL submissions are statically checked by default.
 Use -- before a filename beginning with '-'. Options after FILE.apn are
@@ -107,6 +107,9 @@ pub fn main(input: &[String]) -> i32 {
     };
     PRELUDE.store(!options.no_prelude, std::sync::atomic::Ordering::Relaxed);
     TREES.store(options.trees, std::sync::atomic::Ordering::Relaxed);
+    if let Some(steps) = options.check_budget {
+        crate::engine::CHECK_BUDGET.store(steps.unwrap_or(u64::MAX), std::sync::atomic::Ordering::Relaxed);
+    }
     let args = &options.args;
     let first = if options.literal_file { None } else { args.first().map(String::as_str) };
     match first {

@@ -214,8 +214,9 @@ mode when the binary is missing or older than its sources. From the repo root:
   step-bounded evaluator, and never performs effects; lint/LSP never evaluate
   user code beyond that checker. Typing is static: outside `Dynamic`, no type
   is checked at run time. What it cannot decide (a type that needs input, a
-  cell's contents out of run order, a value past the budget) is a static error
-  that says to mark the code `Dynamic`, never a guess and never a runtime check. It reads program input only when the interpreter checks
+  cell's contents out of run order) is a static error that says to mark the
+  code `Dynamic`, never a guess and never a runtime check; a value past the
+  budget is one of a type of its own, which what uses it must take. It reads program input only when the interpreter checks
   right before a run, through the snapshot that run uses (stdin only when it is
   not a terminal).
 - **File mode never auto-prints**; the REPL echoes expression results but

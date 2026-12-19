@@ -46,14 +46,16 @@ What a native needs of its argument beyond its type is shown by what the code
 has established on the way there: `head` and `tail` take a list shown not to be
 empty. A test shows it (`null xs ? 0 : head xs`, `!(null xs) ? head xs : 0`),
 and so does taking the list apart (`x :: rest`); a value read twice is one value
-(`null e.files ? 0 : head e.files`), and a condition the path has settled is
+(`null e.files ? 0 : head e.files`), and so is a call made again with the same
+arguments (`h n > 0 ? 5 / h n : 0`), and a condition the path has settled is
 taken the way it settled. Where nothing shows it (`head xs` for `xs` counted
 from input, or the branch where `null xs` holds), the call is a static error
 that says to take the list apart, test it, or mark it `Dynamic`. A list the
-check computes needs nothing shown: `head [1,2]` is 1. Exact division and
+check computes needs nothing shown: `head [1,2]` is 1. Division and
 remainder (`/`, `%`, `quotient`, `remainder`, `modulo`) take a divisor shown not
-to be zero (`n == 0 ? 0 : 10 / n`, `n > 0 ? 10 / n : 0`); a `Float` divisor needs
-nothing, a zero one being IEEE division.
+to be zero (`n == 0 ? 0 : 10 / n`, `n > 0 ? 10 / n : 0`) unless it is inexact: a
+`Float` divisor needs nothing, a zero one being IEEE division, while a `Number`
+may be an `Int` (`10 / sqrt t` needs a test, `10.0 / (sqrt t : Float)` none).
 
 A refinement given a value only the run knows takes it the same way: `x :
 Positive = t` (with `Positive = (n : Int) | n > 0` and `t` the clock) is an error
@@ -361,7 +363,7 @@ alias chooses its type by), through a name as written in place, that does not
 finish within the step budget, or nests calls deeper than the checker follows,
 is an error, as typing a call past its bound is: past it nothing tells whether
 it finishes at all (`loopy n = loopy (n + 1)` in a type never does). The budget
-is 300000 steps per value; `apn --check-budget=N` sets it, and
+is 2000000 steps per top-level statement; `apn --check-budget=N` sets it, and
 `--check-budget=none` lifts it, so the checker decides what takes longer, and
 runs forever on what never finishes. A list's length that only sharpens a
 call's type (the list a function taking lists apart by length is given) is
@@ -749,9 +751,11 @@ block defines more than once is one binding, so lazy definitions and closures
 see its latest value and eager ones (`<-`) the value where they stand. Integer
 ranges are cut and indexed arithmetically (`length [1..1000000]`,
 `drop 1000000 [0..]`), and other long lists are walked as far as the work
-budget allows; computations past the budget (such as summing a million
-elements) stay unknown where only a value is evaluated to know more of it
-(`print (s + 1)`), and are an error where a type needs them (above).
+budget allows. The value whose computing spends a statement's budget (summing
+ten million elements) is one only the run knows, of a type of its own, and the
+check goes on with it as with input: what uses it must take it, so `s + 1`
+checks, `head` of a list past the budget needs a test, and so does a divisor;
+a type that needs the value itself is an error (above).
 
 Effects are never performed while checking, but their results are known:
 `print x` and `emit x` are `x`, `set` and `debug` give `[]`, and `assert c x` gives `x`. A
@@ -824,11 +828,12 @@ types. They do not make arbitrary user code silently unchecked.
 Successful checking does not prove termination, exhaustive matching, index bounds,
 or freedom from all runtime errors. Heterogeneous lists remain legal, but using
 an unknown element in a constrained operation may require additional information.
-Analysis budget/depth exhaustion is a diagnostic, never successful checking or
-a silent Dynamic fallback, wherever it happens: a check that tries something (a
-clause, an overload, code a known condition passes over) and reads a type error
-as its not fitting reads running out as none. The inference budget is per
-top-level statement, so a long program or module is not limited by its length.
+Running out of the budget is never a silent Dynamic fallback: the value whose
+computing spent it is of a type of its own, which what uses it must take (above),
+and a check that tries something (a clause, an overload, code a known condition
+passes over) and reads a type error as its not fitting reads running out as
+none. The budget is per top-level statement, so a long program or module is not
+limited by its length. Depth exhaustion is a diagnostic.
 Operators over values not known yet (`g x = x + 1 + 1 ...`, `x` a parameter)
 wait on one another, each on the one before it, at most 96 deep: a longer chain
 is that error too, and a type pattern (`g (x : Int) = ...`) decides them. An
