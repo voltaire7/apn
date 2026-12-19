@@ -615,11 +615,18 @@ impl Engine {
             || m.starts_with("elementwise '")
             || m == UNRESOLVED
             || m.starts_with("cannot show ")
-            || m.starts_with("cannot use ") && m.ends_with(" is required");
+            || m.starts_with("cannot use ") && (m.ends_with(" is required") || m.ends_with(")"));
         if let Some(rest) = m.strip_prefix("Vect length mismatch: ") {
             e.message = format!("length mismatch: {rest}");
         } else if !decided {
             return None;
+        }
+        // (A type refused where one of the same name is required is another
+        // type of that name: a program's Int is not the built-in one.)
+        if let Some((given, wanted)) = m.strip_prefix("cannot use ").and_then(|r| r.strip_suffix(" is required")).and_then(|r| r.split_once(" where ")) {
+            if given == wanted {
+                e.message = format!("{m} (two different types are named {given})");
+            }
         }
         e.kind = Kind::Type;
         Some(e)
