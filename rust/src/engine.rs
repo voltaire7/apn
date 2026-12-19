@@ -397,12 +397,16 @@ impl Engine {
         self.budget = Some(saved.map_or(steps, |b| b.min(steps)));
         if let Some(c) = &mut self.checking {
             c.bounded += 1;
+            c.outer.push(saved);
         }
         let r = f(self);
-        if let Some(c) = &mut self.checking {
-            c.bounded -= 1;
-        }
-        self.budget = saved;
+        self.budget = match &mut self.checking {
+            Some(c) => {
+                c.bounded -= 1;
+                c.outer.pop().unwrap_or(saved)
+            }
+            None => saved,
+        };
         r
     }
 
@@ -4010,7 +4014,32 @@ impl Engine {
                         return Err(error);
                     }
                 },
-                Thunk::Deferred(f) => match { self.depth += 1; let r = f(self).and_then(|x| self.reference(&x)); self.depth -= 1; r } {
+                Thunk::Deferred(f) => match {
+                    // (A value computed once is no part of the look that asks
+                    // for it: it is computed on the statement's budget, as
+                    // reading it would, so a small budget running out cannot
+                    // leave it failing for good.)
+                    let lifted = self.checking.as_mut().filter(|c| !c.outer.is_empty()).map(|c| {
+                        let held = (c.bounded, c.looking, c.outer[0]);
+                        c.bounded = 0;
+                        c.looking = false;
+                        held
+                    });
+                    let inner = self.budget;
+                    if let Some((_, _, outer)) = lifted {
+                        self.budget = outer;
+                    }
+                    self.depth += 1;
+                    let r = f(self).and_then(|x| self.reference(&x));
+                    self.depth -= 1;
+                    if let (Some((bounded, looking, _)), Some(c)) = (lifted, &mut self.checking) {
+                        c.bounded = bounded;
+                        c.looking = looking;
+                        c.outer[0] = self.budget;
+                        self.budget = inner;
+                    }
+                    r
+                } {
                     Ok(x) => x,
                     Err(error) => {
                         // (A failed deferred value fails again where it is read.)
@@ -12570,6 +12599,9 @@ struct Checking {
     unforced: HashSet<usize>,
     // How much of the input this path has read (see input).
     stdin_read: usize,
+    // The budgets the checker's own small ones were taken from (with_steps),
+    // the statement's first.
+    outer: Vec<Option<u64>>,
     // The values marked Dynamic the static run did not compute, by their
     // terms, each with its computation, for the names [..] reads of it.
     skipped: HashMap<usize, V>,
