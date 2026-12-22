@@ -69,7 +69,11 @@ impl<'a> D<'a> {
     fn fresh(&mut self) -> usize {
         self.add(S::Var(None))
     }
+    // A type of this name given these arguments, a list's being a list.
     fn named(&mut self, name: &str, args: Vec<usize>) -> usize {
+        if name == "List" && args.len() == 1 {
+            return self.list(args[0]);
+        }
         self.add(S::Name(name.into(), args))
     }
     fn arrow(&mut self, from: usize, to: usize) -> usize {
@@ -105,11 +109,8 @@ impl<'a> D<'a> {
     }
     // A known constructor applied to its first parameters: List x, Result x e.
     fn applied(&mut self, name: &Rc<str>, head_args: &[usize], args: &[usize]) -> usize {
-        if &**name == "List" && head_args.is_empty() && args.len() == 1 {
-            return self.list(args[0]);
-        }
         let all = args.iter().chain(head_args).cloned().collect();
-        self.add(S::Name(name.clone(), all))
+        self.named(name, all)
     }
     fn resolve(&self, mut t: usize) -> usize {
         while let S::Var(Some(l)) = self.s[t] {
@@ -198,12 +199,13 @@ impl<'a> D<'a> {
             };
             for choice in others {
                 let c = self.resolve(choice);
-                let same = choices.iter().position(|x| {
-                    let y = self.resolve(*x);
-                    match (&self.s[y], &self.s[c]) {
+                let same = (0..choices.len()).find(|i| {
+                    let y = self.resolve(choices[*i]);
+                    match (self.s[y].clone(), self.s[c].clone()) {
                         (S::Name(n, xs), S::Name(m, ys)) => n == m && xs.len() == ys.len(),
+                        (S::Name(n, xs), S::List { .. }) | (S::List { .. }, S::Name(n, xs)) => self.counted(&n, &xs),
                         (S::Name(..), _) | (_, S::Name(..)) => false,
-                        (p, q) => std::mem::discriminant(p) == std::mem::discriminant(q),
+                        (p, q) => std::mem::discriminant(&p) == std::mem::discriminant(&q),
                     }
                 });
                 match same {
@@ -234,12 +236,30 @@ impl<'a> D<'a> {
                 let e = self.unify(p, q);
                 self.list(e)
             }
+            (S::Name(n, xs), S::List { .. }) if self.counted(&n, &xs) => {
+                let e = self.element_of(b);
+                self.unify(xs[1], e);
+                a
+            }
+            (S::List { .. }, S::Name(m, ys)) if self.counted(&m, &ys) => {
+                let e = self.element_of(a);
+                self.unify(ys[1], e);
+                b
+            }
             (S::Name(n, xs), S::Name(m, ys)) if n == m && xs.len() == ys.len() => {
                 let args = xs.iter().zip(&ys).map(|(x, y)| self.unify(*x, *y)).collect();
                 self.add(S::Name(n, args))
             }
             _ => self.widened(a, b, vec![a, b]),
         }
+    }
+    // A list's type by its length: a Vect n a is a list of a.
+    fn counted(&mut self, name: &str, args: &[usize]) -> bool {
+        if args.len() != 2 {
+            return false;
+        }
+        let Some(v) = self.engine.program.get(name) else { return false };
+        self.engine.force(&v).is_ok_and(|v| matches!(&*v, Value::Type(t) if t.counts.is_some()))
     }
     // Two types met as one: their union, which each now is, so what was
     // bound to either takes it (g 1 then g "a" give g's parameter Int |
@@ -327,17 +347,13 @@ impl<'a> D<'a> {
                     }
                     S::Name(n, mut args) => {
                         args.push(self.declared(a, parameters));
-                        self.typed(&n, args)
+                        self.named(&n, args)
                     }
                     _ => self.fresh(),
                 }
             }
             _ => self.fresh(),
         }
-    }
-    // A type of this name given these arguments, a list's being a list.
-    fn typed(&mut self, name: &str, args: Vec<usize>) -> usize {
-        if name == "List" && args.len() == 1 { self.list(args[0]) } else { self.named(name, args) }
     }
     // What a typed pattern writes, its type variables the ones the function's
     // other types name (List a -> a), each a Type where the body reads it.
@@ -387,7 +403,7 @@ impl<'a> D<'a> {
     fn constructor(&mut self, family: &Rc<Family>, tag: &str) -> (usize, Vec<usize>) {
         let args: Vec<usize> = family.def.parameters.iter().map(|_| self.fresh()).collect();
         let mut parameters: Locals = family.def.parameters.iter().cloned().zip(args.iter().cloned()).collect();
-        let result = self.add(S::Name(family.name.clone(), args));
+        let result = self.named(&family.name, args);
         let fields = family.def.variants.iter().find(|v| &*v.tag == tag).map(|v| v.fields.clone()).unwrap_or_default();
         let fields = fields.iter().map(|e| self.declared(e, &mut parameters)).collect();
         (result, fields)
@@ -450,7 +466,7 @@ impl<'a> D<'a> {
                 let (types, value) = args.split_at(args.len() - 1);
                 let r = self.with_types(locals, |d, variables| {
                     let xs = types.iter().map(|t| d.written(t, variables)).collect();
-                    d.typed(tag, xs)
+                    d.named(tag, xs)
                 });
                 self.pattern(&value[0], env, locals, Some(r));
                 r
@@ -1232,7 +1248,6 @@ pub fn expr_item_type(engine: &mut Engine, e: &E, env: &Env) -> Option<Rc<str>> 
                 _ => None,
             };
         }
-        S::Name(name, args) if &*name == "List" && args.len() == 1 => args[0],
         // (map's f b, f read as List.)
         S::Apply(h, args) if args.len() == 1 => {
             let h = d.resolve(h);

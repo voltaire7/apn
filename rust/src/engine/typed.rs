@@ -7,9 +7,9 @@ use super::*;
 
 // The natives' signatures, in APN's type syntax: a native with several lists
 // each case, tried in order, the first that fits giving the result. Then how
-// the run words arguments no case fits, {0} and {1} their types, {p} the
-// first case's first parameter.
-const USE: &str = "cannot use {0} where {p} is required";
+// the run words arguments no case fits, {0} and {1} their types, {x} that of
+// the first the first case does not take, {p} its parameter there.
+const USE: &str = "cannot use {x} where {p} is required";
 const ONE_TYPE: &str = "cannot compare {0} and {1}: they are never equal, as no value is of both types";
 // The kind of value each built-in type holds that is no number nor list:
 // types of different kinds share no value (a String is a list of Chars).
@@ -697,13 +697,16 @@ impl Engine {
             open |= one_of;
             let found = results.len();
             let every = combination.iter().any(|t| t.as_ref().is_some_and(|t| is_dynamic(t) || var_id(&self.decided_type(t)).is_some()));
-            for (params, result) in &cases {
+            let mut refuses = 0;
+            for (n, (params, result)) in cases.iter().enumerate() {
                 // (Each case tried is work the check's budget counts.)
                 self.tick()?;
                 self.var_undo(mark);
                 let mut binds: Vec<(Rc<str>, V)> = vec![];
                 let mut fits = true;
+                let mut at = 0;
                 for (i, (p, t)) in params.iter().zip(&combination).enumerate() {
+                    at = i;
                     if matches!(p, Sig::Arrow(..)) {
                         if !functional[i] {
                             fits = false;
@@ -732,6 +735,7 @@ impl Engine {
                     }
                 }
                 if !fits {
+                    refuses = if n == 0 { at } else { refuses };
                     continue;
                 }
                 // (A function given, applied to values of the types its
@@ -743,6 +747,7 @@ impl Engine {
                     }
                     if let Some(given) = self.function_result(&args[i], p, &binds)? {
                         if !matches!(self.fits(&given.0, &given.1, &mut binds), Ok(true)) {
+                            refuses = if n == 0 { i } else { refuses };
                             fits = false;
                             break;
                         }
@@ -781,9 +786,9 @@ impl Engine {
                     };
                     shown.push(show::render(self, &t, false)?);
                 }
-                let wanted = cases.first().and_then(|(p, _)| p.first()).map(sig_text).unwrap_or_default();
+                let wanted = cases.first().and_then(|(p, _)| p.get(refuses)).map(sig_text).unwrap_or_default();
                 let wording = SIGNATURES.iter().find(|(n, ..)| *n == name).map_or(USE, |(_, _, w)| *w);
-                let e = runtime(wording.replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted));
+                let e = runtime(wording.replace("{x}", shown.get(refuses).map_or("", |s| s.as_str())).replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted));
                 // (A one-of member the call cannot take is one it does not
                 // choose; a union's member it cannot take is the error.)
                 if !one_of {

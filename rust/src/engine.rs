@@ -102,7 +102,7 @@ pub struct Engine {
     checking: Option<Checking>,
     // Whether printing writes out at once (a program run from the command line).
     pub echo: bool,
-    program: Env,
+    pub program: Env,
     fixities: Fixities,
     depth: usize,
     // Expansions made once per expression (a do-block's, an update's), each
@@ -853,6 +853,16 @@ impl Engine {
         // later value may reuse once it is freed.)
         let marked = |c: &Checking, v: &V| c.dynamic.get(&(Rc::as_ptr(v) as *const u8 as usize)).is_some_and(|w| w.upgrade().is_some_and(|m| Rc::ptr_eq(&m, v)));
         Ok(self.checking.as_ref().is_some_and(|c| marked(c, &r) || marked(c, &x)))
+    }
+    // What a value is, said in a message: its type, or its kind where that
+    // cannot be told.
+    fn type_name(&mut self, v: &V) -> String {
+        let was = self.checking.as_ref().is_some_and(|c| c.unknown);
+        let named = self.type_of(v).and_then(|t| show::render(self, &t, false));
+        if let Some(c) = &mut self.checking {
+            c.unknown = was;
+        }
+        named.unwrap_or_else(|_| show::kind_name(v).into())
     }
     // A value's type as the checker names it: a list of one item type by
     // its length (Vect 3 Int), any other as typeOf shows it.
@@ -3833,7 +3843,7 @@ impl Engine {
             // reads the old x, and a cell made there is one cell.)
             let action = self.force(&v)?;
             if !matches!(&*action, Value::Io(_) | Value::Pending(_)) {
-                return Err(runtime(format!("<- runs an action, not a {}", show::kind_name(&action))).hint("bind a value with `=`"));
+                return Err(runtime(format!("<- runs an action, not {}", self.type_name(&action))).hint("bind a value with `=`"));
             }
             v = self.run_stmt(v)?;
             // (A value only the run knows, of a type the static run does,
@@ -5712,7 +5722,7 @@ impl Engine {
                 let tag = if *b { "True" } else { "False" };
                 Err(runtime(format!("{tag} takes a record of functions by constructor, not {a}")).hint(format!("write [{tag} = ...] with a function for each constructor")))
             }
-            _ => err(format!("cannot call a non-function ({})", show::kind_name(v))),
+            _ => err(format!("cannot call a non-function ({})", self.type_name(v))),
         }
     }
 
@@ -6178,7 +6188,7 @@ impl Engine {
             // (A record is the list of its [key, value] pairs, as a HashMap is.)
             Value::Record(fields) => fields.split_first().map(|((k, x), rest)| (list_of(vec![string(k), x.clone()]), Rc::new(Value::Record(rest.to_vec())))),
             Value::Map(pairs) => pairs.split_first().map(|((k, x), rest)| (list_of(vec![k.clone(), x.clone()]), Rc::new(Value::Map(rest.to_vec())))),
-            _ => return err(format!("expected a list, got {}", show::kind_name(&v))),
+            _ => return err(format!("expected a list, got {}", self.type_name(&v))),
         })
     }
     // A cons's tail: a list (a String, a record, a HashMap, a named one), or
@@ -6188,7 +6198,7 @@ impl Engine {
         if matches!(&*v, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) | Value::Record(_) | Value::Map(_) | Value::Type(_)) || self.is_list(&v)? {
             return Ok(v);
         }
-        err(format!("cons tail expected a list, got {}", show::kind_name(&v)))
+        err(format!("cons tail expected a list, got {}", self.type_name(&v)))
     }
     // Whether :: here is the list's own constructor (or not bound yet), so a
     // written list is the list it writes rather than its expansion.
@@ -9787,7 +9797,7 @@ impl Engine {
                     }
                 }
             }
-            _ => err(format!("cannot compare {} and {}", show::kind_name(&a), show::kind_name(&b))),
+            _ => err(format!("cannot compare {} and {}", self.type_name(&a), self.type_name(&b))),
         }
     }
 
@@ -9795,7 +9805,7 @@ impl Engine {
         let v = self.base_value(v)?;
         match &*v {
             Value::Num(n, _) => Ok(n.clone()),
-            _ => err(format!("expected a number, not a {}", show::kind_name(&v))),
+            _ => err(format!("expected a number, not {}", self.type_name(&v))),
         }
     }
 
@@ -9940,13 +9950,13 @@ impl Engine {
             }
         }
         if listy(&l) || listy(&r) || matches!(&*l, Value::Record(_)) || matches!(&*r, Value::Record(_)) {
-            return err(format!("array arithmetic '{}' expects numeric leaves and matching shapes (got {} and {})", op, show::kind_name(&l), show::kind_name(&r)));
+            return err(format!("array arithmetic '{}' expects numeric leaves and matching shapes (got {} and {})", op, self.type_name(&l), self.type_name(&r)));
         }
         if self.checking.is_some() {
             let (a, b) = (self.checker_type(&l)?, self.checker_type(&r)?);
             return err(format!("operator '{op}' cannot combine {a} and {b}"));
         }
-        err(format!("cannot apply '{}' to {} and {}", op, show::kind_name(&l), show::kind_name(&r)))
+        err(format!("cannot apply '{}' to {} and {}", op, self.type_name(&l), self.type_name(&r)))
     }
 
     // f applied to each item of a list (a string's characters), each field of
@@ -9990,7 +10000,7 @@ impl Engine {
                     out.push(self.apply_value(f, int(if n.is_negative() { -i } else { i }))?);
                 }
             }
-            _ => return Err(runtime(format!("cannot iterate a {}", show::kind_name(&seq))).hint("expected a list, a string, a record, a HashMap, or an int count")),
+            _ => return Err(runtime(format!("cannot iterate {}", self.type_name(&seq))).hint("expected a list, a string, a record, a HashMap, or an int count")),
         }
         if let Some(first) = out.first() {
             let first = self.force(first)?;
@@ -10701,7 +10711,7 @@ impl Engine {
                 // (A type is no list to join: String ++ "hi".)
                 if let Value::Type(_) = &*x {
                     let y = self.force(&args[1])?;
-                    return err(format!("cannot apply '++' to {} and {}", show::kind_name(&x), show::kind_name(&y)));
+                    return err(format!("cannot apply '++' to {} and {}", self.type_name(&x), self.type_name(&y)));
                 }
                 // (Text before what is still to come joins lazily, as text:
                 // cycle "ab" is xs ++ cycle xs.)
@@ -11612,7 +11622,7 @@ impl Engine {
                     }
                     _ => {
                         if self.monad_head(&m).is_none() {
-                            return err(format!("map needs an action, a list or a functor, not a {}", show::kind_name(&m)));
+                            return err(format!("map needs an action, a list or a functor, not {}", self.type_name(&m)));
                         }
                         match self.instance("map", &[f.clone(), m.clone()])? {
                             Some(v) => v,

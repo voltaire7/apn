@@ -41,7 +41,7 @@
 {"test":"equality compares list representations and stops at a mismatch","checked":false,"steps":[{"source":"\nprint (1::2::[] == [1,2])\nprint ([1..3] == [1,2,3])\nprint (1::missing == 2::missing)\n","stdout":"True\nTrue\nFalse\n"}]}
 {"test":"partial applications do not mutate other uses of a function","checked":false,"steps":[{"source":"\nadd a b = a + b\nplusOne = add 1\nplusTwo = add 2\nprint (plusOne 10)\nprint (plusTwo 10)\nprint (zipWith add [1,2] [10,20])\n","stdout":"11\n12\n[11,22]\n"}]}
 {"test":"finite formatting still resolves nested list data","checked":false,"steps":[{"source":"\nprint (enumerate [10,20])\nproto = [x = 0, y = 0]\nprint (proto [x = 1, y = 2])\nprint (to String [[1 + 1], [3]])\nprint (format \"% %\" [1 + 2, [4 + 5]])\n","stdout":"[[0,10],[1,20]]\n[x = 1, y = 2]\n[[2],[3]]\n3 [9]\n"}]}
-{"test":"a demanded invalid tail reports a list error","checked":false,"steps":[{"source":"print (take 2 (1::2))","stdout":"","error":"runtime: cons tail expected a list, got int"}]}
+{"test":"a demanded invalid tail reports a list error","checked":false,"steps":[{"source":"print (take 2 (1::2))","stdout":"","error":"runtime: cons tail expected a list, got Int"}]}
 {"test":"cons patterns bind at statement level","checked":false,"steps":[{"source":"\nx::xs = [1,2,3,4]\nprint [x,xs]\na::b::rest = [5,6,7]\nprint [a,b,rest]\nh::t <- return [8,9]\nprint t\n","stdout":"[1, [2,3,4]]\n[5, 6, [7]]\n[9]\n"}]}
 {"test":"take rejects negative counts","checked":false,"steps":[{"source":"print (take -1 [])","stdout":"","error":"runtime: take expects a non-negative int count"}]}
 {"test":"drop rejects non-integer counts","checked":false,"steps":[{"source":"print (drop 1.0 [])","stdout":"","error":"runtime: drop expects a non-negative int count"}]}
@@ -55,8 +55,8 @@
 {"test":"a wildcard match does not evaluate its scrutinee","checked":false,"steps":[{"source":"print (missing ~ [_ -> 7])","stdout":"7\n"}]}
 {"test":"cached partial applications can be interleaved and reused","checked":false,"steps":[{"source":"\nadd a b = a + b\npartials = [add 1, add 2]\nprint (partials 0 10)\nprint (partials 1 10)\nprint (partials 0 20)\n","stdout":"11\n12\n21\n"}]}
 {"test":"a recursive function can construct an infinite list","checked":false,"steps":[{"source":"\nnumbers n = n :: numbers (n + 1)\nprint (take 5 (numbers 10))\n","stdout":"[10,11,12,13,14]\n"}]}
-{"test":"a recursive head cannot hide a literal non-list tail","checked":false,"steps":[{"source":"x = x::1\nx","stdout":"","error":"runtime: cons tail expected a list, got int"}]}
-{"test":"computed non-list tails are rejected when consumed","checked":false,"steps":[{"source":"x = 1::1 + 1\ntail x","stdout":"","error":"runtime: cons tail expected a list, got int"}]}
+{"test":"a recursive head cannot hide a literal non-list tail","checked":false,"steps":[{"source":"x = x::1\nx","stdout":"","error":"runtime: cons tail expected a list, got Int"}]}
+{"test":"computed non-list tails are rejected when consumed","checked":false,"steps":[{"source":"x = 1::1 + 1\ntail x","stdout":"","error":"runtime: cons tail expected a list, got Int"}]}
 {"test":"nested recursive heads report a rendering error","checked":false,"steps":[{"source":"x = x::1 + 1\nprint x","stdout":"","error":"runtime: cannot display a cyclic nested value"}]}
 {"test":"self-containing list literals report a rendering error","checked":false,"steps":[{"source":"x = [x]\nprint x","stdout":"","error":"runtime: cannot display a cyclic nested value"}]}
 {"test":"sharing a finite list between siblings is not a rendering cycle","checked":false,"steps":[{"source":"x = [1,2]\nprint [x,x]","stdout":"[[1,2],[1,2]]\n"}]}

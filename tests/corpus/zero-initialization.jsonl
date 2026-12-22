@@ -57,13 +57,13 @@
 {"test":"omitted Record slot initializes","checked":false,"steps":[{"source":"([] : [value = Record])","stdout":"","value":"[value = []]"}]}
 {"test":"omitted HashMap slot initializes","checked":false,"steps":[{"source":"([] : [value = HashMap])","stdout":"","value":"[value = []]"}]}
 {"test":"omitted Pointer slot initializes","checked":false,"steps":[{"source":"([] : [value = Pointer])","stdout":"","value":"[value = Pointer 0x0]"}]}
-{"test":"reject invalid construction or bare-type data: Int + 1","checked":false,"steps":[{"source":"Int + 1","stdout":"","error":"runtime: cannot apply '+' to type and int"}]}
+{"test":"reject invalid construction or bare-type data: Int + 1","checked":false,"steps":[{"source":"Int + 1","stdout":"","error":"runtime: cannot apply '+' to Type and Int"}]}
 {"test":"reject invalid construction or bare-type data: sqrt Float","checked":false,"steps":[{"source":"sqrt Float","stdout":"","error":"runtime: sqrt expects numbers"}]}
 {"test":"reject invalid construction or bare-type data: -Int","checked":false,"steps":[{"source":"-Int","stdout":"","error":"runtime: negation expects numbers or numeric collections"}]}
-{"test":"reject invalid construction or bare-type data: Int ^ 2","checked":false,"steps":[{"source":"Int ^ 2","stdout":"","error":"runtime: cannot apply '^' to type and int"}]}
+{"test":"reject invalid construction or bare-type data: Int ^ 2","checked":false,"steps":[{"source":"Int ^ 2","stdout":"","error":"runtime: cannot apply '^' to Type and Int"}]}
 {"test":"reject invalid construction or bare-type data: Int < 1","checked":false,"steps":[{"source":"Int < 1","stdout":"","error":"runtime: cannot compare Int and 1"}]}
-{"test":"reject invalid construction or bare-type data: String ++ \"hi\"","checked":false,"steps":[{"source":"String ++ \"hi\"","stdout":"","error":"runtime: cannot apply '++' to type and string"}]}
-{"test":"reject invalid construction or bare-type data: length List","checked":false,"steps":[{"source":"length List","stdout":"","error":"runtime: expected a list, got type"}]}
+{"test":"reject invalid construction or bare-type data: String ++ \"hi\"","checked":false,"steps":[{"source":"String ++ \"hi\"","stdout":"","error":"runtime: cannot apply '++' to Type and String"}]}
+{"test":"reject invalid construction or bare-type data: length List","checked":false,"steps":[{"source":"length List","stdout":"","error":"runtime: expected a list, got Type"}]}
 {"test":"reject invalid construction or bare-type data: [Int,Float] + [1,2]","checked":false,"steps":[{"source":"[Int,Float] + [1,2]","stdout":""}]}
 {"test":"reject invalid construction or bare-type data: f (x : Int) = x + 1\nf Int","checked":false,"steps":[{"source":"f (x : Int) = x + 1\nf Int","stdout":"","error":"runtime: no clause of 'f' matches the given arguments"}]}
 {"test":"reject invalid construction or bare-type data: f (x : Bool) = x\nf Bool","checked":false,"steps":[{"source":"f (x : Bool) = x\nf Bool","stdout":"","error":"runtime: no clause of 'f' matches the given arguments"}]}

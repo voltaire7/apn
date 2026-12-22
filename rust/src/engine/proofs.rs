@@ -976,9 +976,12 @@ impl Engine {
                     }
                     let when = if o.world.cases.is_empty() { String::new() } else { format!("when {}, ", o.world.cases.join(" and ")) };
                     let source = claim.args.get(at).map(text).unwrap_or_default();
+                    let (want, have) = (o.world.text(&want), o.world.text(&have));
+                    // (2 is 2 would say nothing.)
+                    let differs = if want == source { format!("the body's index is {have}, not {want}") } else { format!("{source} is {want} but the body's index is {have}") };
                     let shown: Vec<String> = claim.args.iter().map(|a| wrap(&text(a))).collect();
                     errors.push((n, o.world.assumed.clone(), ClaimFailure {
-                        message: format!("the claim {} {} does not hold: {when}{source} is {} but the body's index is {}", claim.family, shown.join(" "), o.world.text(&want), o.world.text(&have)),
+                        message: format!("the claim {} {} does not hold: {when}{differs}", claim.family, shown.join(" ")),
                         at: c.body.clone(),
                     }));
                 }

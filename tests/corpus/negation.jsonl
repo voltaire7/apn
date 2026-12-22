@@ -19,4 +19,4 @@
 {"test":"negation: (-) 5 1","checked":false,"steps":[{"source":"(-) 5 1","stdout":"","value":"4"}]}
 {"test":"negation: (10 -) 3","checked":false,"steps":[{"source":"(10 -) 3","stdout":"","value":"7"}]}
 {"test":"negation rejects: x = 5\nx -1","checked":false,"steps":[{"source":"x = 5\nx -1","stdout":"","error":"runtime: cannot apply a number"}]}
-{"test":"negation rejects: sqrt - 1","checked":false,"steps":[{"source":"sqrt - 1","stdout":"","error":"runtime: cannot apply '-' to native and int"}]}
+{"test":"negation rejects: sqrt - 1","checked":false,"steps":[{"source":"sqrt - 1","stdout":"","error":"runtime: cannot apply '-' to Number -> Number and Int"}]}

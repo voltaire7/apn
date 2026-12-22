@@ -22,8 +22,8 @@
 {"test":"do is its block: do [print \"hi\", return 42]","checked":false,"steps":[{"source":"{ print \"hi\"; return 42 }","stdout":"hi\n","value":"42"}]}
 {"test":"do is its block: do [print \"hi\", return 42]","checked":false,"steps":[{"source":"do [print \"hi\", return 42]","stdout":"hi\n","value":"42"}]}
 {"test":"do is its block: do [print \"hi\", return 42]","checked":false,"steps":[{"source":"{ print \"hi\"; return 42 }","stdout":"hi\n","value":"42"}]}
-{"test":"do is its block: x <- do []","checked":false,"steps":[{"source":"x <- do []","stdout":"","error":"runtime: <- runs an action, not a list"}]}
-{"test":"do is its block: x <- do []","checked":false,"steps":[{"source":"x <- {}","stdout":"","error":"runtime: <- runs an action, not a list"}]}
+{"test":"do is its block: x <- do []","checked":false,"steps":[{"source":"x <- do []","stdout":"","error":"runtime: <- runs an action, not []"}]}
+{"test":"do is its block: x <- do []","checked":false,"steps":[{"source":"x <- {}","stdout":"","error":"runtime: <- runs an action, not []"}]}
 {"test":"do is its block: x = do [print 1, 2]","checked":false,"steps":[{"source":"x = do [print 1, 2]","stdout":""}]}
 {"test":"do is its block: x = do [print 1, 2]","checked":false,"steps":[{"source":"x = { print 1; 2 }","stdout":""}]}
 {"test":"do is its block: std <- import \"std\"; [..] = std.option; do [Some 1, Some 2]","checked":false,"steps":[{"source":"std <- import \"std\"; [..] = std.option; do [Some 1, Some 2]","stdout":"","value":"Some 2"}]}

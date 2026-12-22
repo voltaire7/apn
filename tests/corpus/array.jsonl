@@ -38,7 +38,7 @@
 {"test":"array arithmetic rejects: [[1,2]] + [[3]]","checked":false,"steps":[{"source":"[[1,2]] + [[3]]","stdout":""}]}
 {"test":"array arithmetic rejects: [[1,2],[3,4]] + [10,20]","checked":false,"steps":[{"source":"[[1,2],[3,4]] + [10,20]","stdout":""}]}
 {"test":"array arithmetic rejects: [x = 1] + [y = 2]","checked":false,"steps":[{"source":"[x = 1] + [y = 2]","stdout":"","error":"runtime: array shape mismatch: record keys differ"}]}
-{"test":"array arithmetic rejects: [1] + [x = 1]","checked":false,"steps":[{"source":"[1] + [x = 1]","stdout":"","error":"runtime: array arithmetic '+' expects numeric leaves and matching shapes (got list and record)"}]}
+{"test":"array arithmetic rejects: [1] + [x = 1]","checked":false,"steps":[{"source":"[1] + [x = 1]","stdout":"","error":"runtime: array arithmetic '+' expects numeric leaves and matching shapes (got [Int] and [x : Int])"}]}
 {"test":"array arithmetic rejects: [True] + [False]","checked":false,"steps":[{"source":"[True] + [False]","stdout":""}]}
 {"test":"array arithmetic rejects: [(127 : Int8)] + 1","checked":false,"steps":[{"source":"[(127 : Int8)] + 1","stdout":""}]}
 {"test":"array arithmetic rejects: [1] / 0","checked":false,"steps":[{"source":"[1] / 0","stdout":""}]}
