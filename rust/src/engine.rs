@@ -13451,14 +13451,14 @@ const TAKEN_APART: [&str; 5] = ["intrinsics.successor", "intrinsics.lambda", "in
 // Nothing named the type an undecided value should have.
 fn ambiguous(p: &Pending) -> crate::error::Error {
     match p {
-        Pending::Bind(..) => runtime("ambiguous: nothing decides which monad this is").hint("name it, as in `Option Int { ... }` or `IO [] { ... }`"),
+        Pending::Bind(..) => runtime("ambiguous: nothing decides which monad this is").hint("name it, as in `({ ... } : Option Int)` or `({ ... } : IO [])`"),
         Pending::Return(_) | Pending::Throw(_) | Pending::Call(..) => {
-            let name: &str = match p {
-                Pending::Return(_) => "return",
-                Pending::Call(cf, ..) => &cf.name,
-                _ => "throw",
+            let (name, ty): (&str, _) = match p {
+                Pending::Return(_) => ("return", "Option Int"),
+                Pending::Call(cf, ..) => (&cf.name, "Int"),
+                _ => ("throw", "Option Int"),
             };
-            runtime(format!("ambiguous: nothing decides which {name}")).hint(format!("name the type it should have, as in `Int ({name} ...)`"))
+            runtime(format!("ambiguous: nothing decides which {name}")).hint(format!("name the type it should have, as in `({name} ... : {ty})`"))
         }
     }
 }

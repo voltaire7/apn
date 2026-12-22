@@ -18,12 +18,6 @@ run then refuses:
 - A signature whose constructor's own body has other indices, written by
   another name for `::`.
 
-One rule that a more general one could replace, which changes meaning and so
-needs the user's yes: clauses with equivalent patterns and different result
-types overload on the result, chosen by the type its context infers, where the
-checker could pick the clause and pass it on (Haskell's type classes). It is a
-large change for programs nobody has needed it in; the advice is to leave it.
-
 ### An option: functions as SK terms
 
 `S` and `K` are what a program means ([combinators](lambda.md)) and `apn --sk`
@@ -54,6 +48,10 @@ unless the source is kept for printing and errors.
   a record of handlers takes it apart**: both stay.
 - **A name with no definition is inert data** ([code](semantics.md#code)); a
   misspelled one is the checker's and the linter's to report.
+- **Overloads on the result type** ([semantics](semantics.md#overloading-on-the-result-type))
+  stay values undecided until a context names a type. Rejected: the checker
+  picking the clause and passing it on, as Haskell's type classes do. It gives
+  `g y = blank y` a hidden parameter, which no definition may have.
 - **Data is nominal**: a constructed value is made only by its constructor,
   and `==` between unrelated types is a static error. Rejected: Scott equality
   (equal values of different types) and tagged pairs (tags collide).

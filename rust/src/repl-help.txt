@@ -55,13 +55,13 @@ Language:
   repl opens a session on the names where it runs
   x <- action        run it now and bind its result (outer value only); x <- return v is strict
   f n = { print n; return n }   a block running an action is an action; it ends with one
-  IO [] is the type of an action yielding []; IO [] { print "hi" } checks one; return x
+  IO [] is the type of an action yielding []; ({ print "hi" } : IO []) checks one; return x
   map/<$>, return, <*>, >>=, >>, =<<, sequence, mapM, when, unless (IO, lists, Option)
   while [n < 3] (set n (n + 1)) runs its code anew each pass; loop action runs forever
   for [i = 0, i < 3, i = i + 1] { print i }: the step rebinds i (or set a cell)
   throw e (None, Err e, [], an IO failure), guard c: a False guard throws "guard failed"; so does a discarded None/Err
   map f (Leaf x) = ...; Box x >>= f = ...; return = Box   instances (beside the type)
-  Option Int { return 42 } => Some 42; List Int { a <- [1,2]; return a }   any monad
+  ({ return 42 } : Option Int) => Some 42; ({ a <- [1,2]; return a } : List Int)   any monad
   indentation: strict 4-space layout (exactly +4 per level); lines are at most 99 characters
   a deeper line continues an application, an operator chain, a list item or a record field
   [1,2,3] * x -> print x      (seq * fn iterates; int * fn counts)
