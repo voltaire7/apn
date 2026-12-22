@@ -1110,8 +1110,26 @@ pub fn result_head(engine: &mut Engine, v: &V, n: usize) -> Option<Rc<str>> {
 // The head of the type an expression is inferred to have (Result for
 // c ? return x : Err e), as described, evaluating nothing.
 pub fn expr_head(engine: &mut Engine, e: &E, env: &Env) -> Option<Rc<str>> {
+    head_of(engine, e, env, false)
+}
+// The same, the names a function takes being of any type.
+pub fn written_head(engine: &mut Engine, e: &E, env: &Env) -> Option<Rc<str>> {
+    head_of(engine, e, env, true)
+}
+fn head_of(engine: &mut Engine, e: &E, env: &Env, open: bool) -> Option<Rc<str>> {
     let mut d = D { engine, s: vec![], budget: 1024, active: HashMap::new() };
-    let t = d.expr(e, env, &HashMap::new());
+    let mut locals = HashMap::new();
+    let mut at = Some(env.clone()).filter(|_| open);
+    while let Some(scope) = at {
+        if scope.parameters {
+            for n in scope.vars.borrow().keys() {
+                let t = d.fresh();
+                locals.entry(n.clone()).or_insert(t);
+            }
+        }
+        at = scope.parent.clone();
+    }
+    let t = d.expr(e, env, &locals);
     let r = d.resolve(t);
     match &d.s[r] {
         S::Name(name, _) => Some(name.clone()),

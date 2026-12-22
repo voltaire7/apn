@@ -4170,8 +4170,10 @@ impl Engine {
                             fixities.get(o).or_else(|| parser::prelude_fixities().get(o)).copied().unwrap_or(parser::DEFAULT_FIXITY)
                         })?;
                         let Expr::Binop { op, l, r, .. } = &*regrouped else { e = regrouped; continue };
+                        self.one_type(op, l, r, &env)?;
                         self.call2(op, l, r, &env)?
                     } else {
+                        self.one_type(op, l, r, &env)?;
                         self.call2(op, l, r, &env)?
                     }
                 }
@@ -12617,6 +12619,9 @@ struct Checking {
     // The bindings nothing read that this path has checked apart, by their
     // code (typed::check_unforced).
     unforced: HashSet<usize>,
+    // The operands compared whose types are shown to agree (typed::one_type),
+    // by their code.
+    agreeing: HashSet<(usize, usize)>,
     // How much of the input this path has read (see input).
     stdin_read: usize,
     // Whether a function given to a native is being applied to learn the

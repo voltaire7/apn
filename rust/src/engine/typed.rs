@@ -10,6 +10,7 @@ use super::*;
 // the run words arguments no case fits, {0} and {1} their types, {p} the
 // first case's first parameter.
 const USE: &str = "cannot use {0} where {p} is required";
+const ONE_TYPE: &str = "cannot compare {0} and {1}: they are never equal, as no value is of both types";
 // The kind of value each built-in type holds that is no number nor list:
 // types of different kinds share no value (a String is a list of Chars).
 const KINDS: &[(&str, &str)] = &[("Bool", "bool"), ("Char", "char"), ("HashMap", "map"), ("Record", "record"), ("Type", "type"), ("Mutable", "cell"), ("IO", "action")];
@@ -63,8 +64,8 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("prettyJson", &["a -> String"], USE),
     ("fromJson", &["String -> Dynamic"], USE),
     ("intrinsics.truthy", &["a -> Bool"], USE),
-    ("intrinsics.eq", &["a -> b -> Bool"], USE),
-    ("intrinsics.ne", &["a -> b -> Bool"], USE),
+    ("intrinsics.eq", &["a -> a -> Bool"], ONE_TYPE),
+    ("intrinsics.ne", &["a -> a -> Bool"], ONE_TYPE),
     ("intrinsics.negate", &["Int -> Int", "Number -> Number", "List Int -> List Int", "List Number -> List Number"], USE),
     ("intrinsics.add", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '+' cannot combine {0} and {1}"),
     ("intrinsics.sub", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '-' cannot combine {0} and {1}"),
@@ -1313,7 +1314,7 @@ impl Engine {
                 let Some(made) = env.get(tag) else { return Ok(false) };
                 match self.force(&made).as_deref() {
                     Ok(Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), .. }, .. }, _)) => {
-                        Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })))
+                        family_type(f)
                     }
                     _ => return Ok(false),
                 }
@@ -1415,6 +1416,48 @@ impl Engine {
             ("list", "map") | ("map", "list") | ("list", "record") | ("record", "list") => true,
             (x, y) => x == y,
         })
+    }
+
+    // An operator whose signature gives both operands one type (a -> a ->
+    // Bool, ==) given two that share no value, by what is written: 1 == "a".
+    // A name a function takes may be of either (lists mix types, so contains
+    // meets 1 with "a"), and so may what only the run knows.
+    pub(super) fn one_type(&mut self, op: &str, l: &E, r: &E, env: &Env) -> Result<()> {
+        let site = (Rc::as_ptr(l) as *const u8 as usize, Rc::as_ptr(r) as *const u8 as usize);
+        if self.checking.as_ref().is_none_or(|c| c.agreeing.contains(&site)) {
+            return Ok(());
+        }
+        let Some(f) = env.get(op) else { return Ok(()) };
+        let f = self.force(&f)?;
+        let Value::Native(Native { kind: NativeKind::Named(name), .. }, applied) = &*f else { return Ok(()) };
+        let one = applied.is_empty() && Engine::signature(name).is_some_and(|cases| matches!(cases.as_slice(), [case] if matches!(parts(case).0.as_slice(), [Sig::Var(a), Sig::Var(b)] if a == b)));
+        if one {
+            let types = [self.written_as(l, env), self.written_as(r, env)];
+            if let [Some(a), Some(b)] = &types {
+                if !self.overlaps(a, b)? {
+                    let (a, b) = (show::render(self, a, false)?, show::render(self, b, false)?);
+                    return err(ONE_TYPE.replace("{0}", &a).replace("{1}", &b));
+                }
+            }
+        }
+        if let Some(c) = &mut self.checking {
+            c.agreeing.insert(site);
+        }
+        Ok(())
+    }
+    // The type an expression is written to have, evaluating nothing, where
+    // that is one named type.
+    fn written_as(&mut self, e: &E, env: &Env) -> Option<V> {
+        let head = crate::describe::written_head(self, e, env)?;
+        match env.get(&head).map(|t| self.force(&t)) {
+            Some(Ok(t)) if matches!(&*t, Value::Type(_)) => Some(t),
+            // (A constructor's own type: Box 1 is a Box.)
+            Some(Ok(t)) => match &*t {
+                Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), .. }, .. }, _) => Some(family_type(f)),
+                _ => Some(type_named(&head)),
+            },
+            _ => Some(type_named(&head)),
+        }
     }
 
     // The kind of value a type holds (see KINDS), a declared type's its own
@@ -1569,7 +1612,7 @@ impl Engine {
                         self.bind_var(id, bound);
                         return Ok(true);
                     }
-                    return Ok(self.within(t, &bound)? || self.within(&bound, t)?);
+                    return self.overlaps(t, &bound);
                 }
                 binds.push((v.clone(), t.clone()));
                 Ok(true)
@@ -1757,6 +1800,10 @@ impl Engine {
 
 fn is_named(t: &V, name: &str) -> bool {
     matches!(&**t, Value::Type(u) if &*u.name == name && u.family.is_none() && u.arguments.is_empty())
+}
+// The type a family's values are of, its arguments open.
+fn family_type(f: &Rc<Family>) -> V {
+    Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })))
 }
 // A type variable as a type value writes it: _, or a lowercase name nothing
 // binds (List a as typeOf gives it).
