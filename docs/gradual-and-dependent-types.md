@@ -376,7 +376,9 @@ alias chooses its type by), through a name as written in place, that does not
 finish within the step budget, or nests calls deeper than the checker follows,
 is an error, as typing a call past its bound is: past it nothing tells whether
 it finishes at all (`loopy n = loopy (n + 1)` in a type never does). The budget
-is 2000000 steps per top-level statement; `apn --check-budget=N` sets it, and
+is 2000000 steps per top-level statement, an action run taking 100 of them, so
+a program that never ends (`loop (print "hi")`) starts at once;
+`apn --check-budget=N` sets it, and
 `--check-budget=none` lifts it, so the checker decides what takes longer, and
 runs forever on what never finishes. A list's length that only sharpens a
 call's type (the list a function taking lists apart by length is given) is

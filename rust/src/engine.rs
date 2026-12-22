@@ -141,6 +141,10 @@ pub struct Engine {
     // record, which ++ reads: [x = 1] ++ [x + 1] is the code [x = 1, x + 1].
     record_code: HashMap<usize, (std::rc::Weak<Value>, Vec<E>, Env)>,
     record_code_kept: usize,
+    // The heads of types inferred, by the code, with what its names held.
+    heads: HashMap<usize, (E, Vec<(Rc<str>, Option<V>)>, Rc<str>)>,
+    // The natives' signatures, parsed, by their text.
+    pub signatures: HashMap<&'static str, Option<E>>,
     // The type a value was made as by ascription, which typeOf gives
     // (([1,2] : Vect 2 Int) is a Vect 2 Int), by the value.
     declared: HashMap<usize, (std::rc::Weak<Value>, V)>,
@@ -224,7 +228,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, sk: false, exact: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), io_types_kept: 64, implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, stdin_read: 0, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, sk: false, exact: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), io_types_kept: 64, implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, heads: HashMap::new(), signatures: HashMap::new(), declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, stdin_read: 0, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -402,14 +406,18 @@ impl Engine {
             c.bounded += 1;
             c.outer.push(saved);
         }
+        let given = self.budget.unwrap_or(0);
         let r = f(self);
-        self.budget = match &mut self.checking {
+        // (What it spent is spent of the budget around it.)
+        let used = given.saturating_sub(self.budget.unwrap_or(0));
+        let around = match &mut self.checking {
             Some(c) => {
                 c.bounded -= 1;
                 c.outer.pop().unwrap_or(saved)
             }
             None => saved,
         };
+        self.budget = around.map(|b| b.saturating_sub(used));
         r
     }
 
@@ -1375,6 +1383,11 @@ impl Engine {
                 current = self.realize(&current, "IO")?;
             }
             let Value::Io(f) = &*current else { return Ok(current) };
+            // (The check learns little from an action run again and again: an
+            // endless loop's take its budget soon, and the program starts.)
+            if let (Some(_), Some(b)) = (&self.checking, &mut self.budget) {
+                *b = b.saturating_sub(ACTION_STEPS);
+            }
             let f = f.clone();
             match f(self)? {
                 IoStep::Done(v) => return Ok(v),
@@ -4159,13 +4172,37 @@ impl Engine {
             r => r,
         }
     }
+    // The head of an expression's inferred type, kept by its code while the
+    // names it reads hold the same values: a loop's when (c == 9) (print c)
+    // is inferred once, not at each turn.
+    fn inferred_head(&mut self, e: &E, env: &Env) -> Option<Rc<str>> {
+        let site = Rc::as_ptr(e) as *const u8 as usize;
+        if let Some((_, reads, head)) = self.heads.get(&site) {
+            if reads.iter().all(|(n, v)| match (env.get(n), v) {
+                (Some(x), Some(v)) => Rc::ptr_eq(&x, v),
+                (x, v) => x.is_none() && v.is_none(),
+            }) {
+                return Some(head.clone());
+            }
+        }
+        let head = crate::describe::expr_head(self, e, env)?;
+        let mut names = vec![];
+        names_read(e, &mut names);
+        // (One it binds itself is bound nowhere here.)
+        let reads = names.into_iter().map(|n| { let v = env.get(&n); (n, v) }).collect();
+        if self.heads.len() >= 1024 {
+            self.heads.clear();
+        }
+        self.heads.insert(site, (e.clone(), reads, head.clone()));
+        Some(head)
+    }
     // An undecided value made in the monad its expression is inferred to be
     // in, where that is one with instances (or IO or a list); else as it is.
     fn decided(&mut self, v: V, e: &E, env: &Env) -> Result<V> {
         if matches!(&*v, Value::Pending(p) if matches!(&**p, Pending::Call(..))) {
             return Ok(v);
         }
-        let Some(head) = crate::describe::expr_head(self, e, env) else { return Ok(v) };
+        let Some(head) = self.inferred_head(e, env) else { return Ok(v) };
         let known = matches!(&*head, "IO" | "List") || {
             let fns: Vec<V> = ["return", "throw"].iter().flat_map(|m| self.instances.get(m).cloned().unwrap_or_default()).collect();
             let mut found = false;
@@ -12099,6 +12136,18 @@ fn mentions(e: &E, n: &str) -> bool {
         _ => children(e).iter().any(|c| mentions(c, n)),
     }
 }
+// The names an expression reads, its operators' among them.
+fn names_read(e: &E, out: &mut Vec<Rc<str>>) {
+    let name = match &**e {
+        Expr::Var(n) => Some(n.clone()),
+        Expr::Binop { op, .. } => Some(op.clone()),
+        _ => None,
+    };
+    if let Some(n) = name.filter(|n| !out.contains(n)) {
+        out.push(n);
+    }
+    children(e).iter().for_each(|c| names_read(c, out));
+}
 // The names an expression reads.
 fn free_names(e: &E, out: &mut Vec<Rc<str>>) {
     match &**e {
@@ -12698,6 +12747,8 @@ fn spent(e: &Error) -> bool {
 }
 // How far a static run goes in each statement before what it computes is
 // left to the run (--check-budget=N; u64::MAX, from none, for no limit).
+// The steps of the check's budget an action takes.
+const ACTION_STEPS: u64 = 100;
 pub static CHECK_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2_000_000);
 fn check_steps() -> Option<u64> {
     let n = CHECK_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
@@ -13221,5 +13272,31 @@ fn tree_value(t: &crate::sk::Tree, here: &Env) -> V {
                 e.apply_value(&g, x)
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A program that never ends starts soon: its check ends with its budget,
+    // in a time (generous here) no one waits for. A step that costs more than
+    // the budget counts, or one not counted, made loop (print "hi") wait 38
+    // seconds.
+    #[test]
+    fn endless_programs_start_soon() {
+        let sources = [
+            "loop (print \"hi\")",
+            "c = Mutable 0\nloop {\n    set c (c + 1)\n    when (c % 2 == 0) (print c)\n}",
+            "go n = { print n; go (n + 1) }\ngo 0",
+        ];
+        std::thread::Builder::new().stack_size(crate::STACK).spawn(move || {
+            for source in sources {
+                let started = std::time::Instant::now();
+                Engine::with_prelude(true, true).unwrap().check_only(source).unwrap();
+                let took = started.elapsed().as_secs_f64();
+                assert!(took < 5.0, "checking took {took:.1} s: {source}");
+            }
+        }).unwrap().join().unwrap();
     }
 }

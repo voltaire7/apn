@@ -822,10 +822,12 @@ impl<'a> D<'a> {
     fn native(&mut self, name: &str, arity: usize) -> usize {
         let shown_apart = ["map", "intrinsics.bind", "intrinsics.ap", "length"].contains(&name);
         if let Some(text) = crate::engine::typed::shown_signature(name).filter(|_| !shown_apart) {
-            if let Ok(program) = crate::parser::parse(text) {
-                if let Some(TopLevel::Expr(e)) = program.statements.first() {
-                    return self.declared(e, &mut HashMap::new());
-                }
+            let parsed = self.engine.signatures.entry(text).or_insert_with(|| match crate::parser::parse(text).ok()?.statements.first() {
+                Some(TopLevel::Expr(e)) => Some(e.clone()),
+                _ => None,
+            });
+            if let Some(e) = parsed.clone() {
+                return self.declared(&e, &mut HashMap::new());
             }
         }
         let (a, b, f) = (self.fresh(), self.fresh(), self.fresh());
