@@ -45,13 +45,15 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("lookup", &["a -> HashMap a b -> b"], USE),
     ("has", &["a -> HashMap a b -> Bool"], USE),
     ("remove", &["a -> HashMap a b -> HashMap a b"], USE),
-    ("insert", &["c -> HashMap a b -> HashMap a b"], USE),
+    ("insert", &["List [a,b] -> HashMap a b -> HashMap a b"], USE),
+    ("pairs", &["HashMap a b -> List [a,b]"], USE),
     ("keys", &["HashMap a b -> List a"], USE),
     ("values", &["HashMap a b -> List b"], USE),
     ("head", &["List a -> a"], USE),
     ("tail", &["List a -> List a"], USE),
     ("take", &["Int -> List a -> List a"], USE),
     ("drop", &["Int -> List a -> List a"], USE),
+    ("enumerate", &["List a -> List [Int,a]"], USE),
     ("map", &["(a -> b) -> f a -> f b"], USE),
     ("intrinsics.bind", &["f a -> (a -> f b) -> f b"], USE),
     ("filter", &["(a -> Bool) -> List a -> List a"], USE),
@@ -157,8 +159,8 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("fail", &["String -> a"], USE),
 ];
 
-// A signature's type: a variable, a named type given types, a function, or
-// the unit [].
+// A signature's type: a variable, a named type given types, a function, or a
+// list of a type for each item, [a,b] (the unit [] one of none).
 #[derive(Clone)]
 enum Sig {
     Var(Rc<str>),
@@ -166,11 +168,11 @@ enum Sig {
     // A variable given types: map's f a, f any type of one parameter.
     App(Rc<str>, Vec<Sig>),
     Arrow(Box<Sig>, Box<Sig>),
-    Unit,
+    Items(Vec<Sig>),
 }
 
 fn parse_sig(text: &str) -> Option<Sig> {
-    let words: Vec<String> = text.replace('(', " ( ").replace(')', " ) ").split_whitespace().map(str::to_string).collect();
+    let words: Vec<String> = text.replace('(', " ( ").replace(')', " ) ").replace('[', " [ ").replace(']', " ] ").replace(',', " , ").split_whitespace().map(str::to_string).collect();
     let mut at = 0;
     let s = arrow(&words, &mut at)?;
     (at == words.len()).then_some(s)
@@ -186,7 +188,7 @@ fn arrow(w: &[String], at: &mut usize) -> Option<Sig> {
 fn applied(w: &[String], at: &mut usize) -> Option<Sig> {
     let head = atom(w, at)?;
     let mut args = vec![];
-    while w.get(*at).is_some_and(|x| x != "->" && x != ")") {
+    while w.get(*at).is_some_and(|x| !matches!(x.as_str(), "->" | ")" | "]" | ",")) {
         args.push(atom(w, at)?);
     }
     Some(match head {
@@ -205,8 +207,18 @@ fn atom(w: &[String], at: &mut usize) -> Option<Sig> {
             *at += 1;
             s
         }
-        "[]" => Sig::Unit,
-        ")" | "->" => return None,
+        "[" => {
+            let mut items = vec![];
+            while w.get(*at)? != "]" {
+                items.push(arrow(w, at)?);
+                if w.get(*at)? == "," {
+                    *at += 1;
+                }
+            }
+            *at += 1;
+            Sig::Items(items)
+        }
+        ")" | "->" | "]" | "," => return None,
         _ if word.starts_with(char::is_lowercase) => Sig::Var(word.into()),
         _ => Sig::Name(word.into(), vec![]),
     })
@@ -254,7 +266,7 @@ fn mentions(s: &Sig, v: &str) -> bool {
         Sig::Name(_, args) => args.iter().any(|a| mentions(a, v)),
         Sig::App(f, args) => &**f == v || args.iter().any(|a| mentions(a, v)),
         Sig::Arrow(p, r) => mentions(p, v) || mentions(r, v),
-        Sig::Unit => false,
+        Sig::Items(items) => items.iter().any(|a| mentions(a, v)),
     }
 }
 
@@ -733,6 +745,7 @@ impl Engine {
             let found = results.len();
             let every = combination.iter().any(|t| t.as_ref().is_some_and(|t| is_dynamic(t) || var_id(&self.decided_type(t)).is_some()));
             let mut refuses = 0;
+            let mut known: Vec<(Rc<str>, V)> = vec![];
             for (n, (params, result)) in cases.iter().enumerate() {
                 // (Each case tried is work the check's budget counts.)
                 self.tick()?;
@@ -770,7 +783,10 @@ impl Engine {
                     }
                 }
                 if !fits {
-                    refuses = if n == 0 { at } else { refuses };
+                    if n == 0 {
+                        refuses = at;
+                        known = binds;
+                    }
                     continue;
                 }
                 // (A function given, applied to values of the types its
@@ -780,7 +796,18 @@ impl Engine {
                     if !matches!(p, Sig::Arrow(..)) {
                         continue;
                     }
-                    if let Some(given) = self.function_result(&args[i], p, &binds)? {
+                    let given = self.function_result(&args[i], p, &binds)?;
+                    // (What is given back to the function grows as it goes:
+                    // foldl's accumulator, its seed's type before the first.)
+                    let (froms, to) = parts(p);
+                    if let Sig::Var(v) = to {
+                        if let Some(at) = binds.iter().position(|(n, _)| n == v).filter(|_| froms.iter().any(|f| mentions(f, v))) {
+                            let seed = binds[at].1.clone();
+                            binds[at].1 = self.grown(&seed, given.map(|(t, _)| t))?;
+                            continue;
+                        }
+                    }
+                    if let Some(given) = given {
                         let fit = match self.fits(&given.0, &given.1, &mut binds) {
                             Err(e) => self.decided_failure::<()>(e)?.is_some(),
                             Ok(fit) => fit,
@@ -825,7 +852,11 @@ impl Engine {
                     };
                     shown.push(show::render(self, &t, false)?);
                 }
-                let wanted = cases.first().and_then(|(p, _)| p.get(refuses)).map(sig_text).unwrap_or_default();
+                // (As the arguments before it decide it: HashMap String String.)
+                let wanted = match cases.first().and_then(|(p, _)| p.get(refuses)) {
+                    Some(p) => sig_text(&self.decided_sig(p, &known)?),
+                    None => String::new(),
+                };
                 let wording = SIGNATURES.iter().find(|(n, ..)| *n == name).map_or(USE, |(_, _, w)| *w);
                 let e = runtime(wording.replace("{x}", shown.get(refuses).map_or("", |s| s.as_str())).replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted));
                 // (A one-of member the call cannot take is one it does not
@@ -929,7 +960,7 @@ impl Engine {
         } else {
             self.union_of(all)?
         };
-        Ok(if io { self.action(move |_| Ok(IoStep::Done(of_type(made.clone())))) } else { Step::Val(of_term(made, term)) })
+        Ok(if io { self.action(move |_| Ok(IoStep::Done(of_type(made.clone())))) } else { Step::Val(self.held(made, term)) })
     }
 
     // The term of a value: its own where only the run knows it, a scalar the
@@ -1120,18 +1151,85 @@ impl Engine {
             if var_id(&t).is_some() || is_open(&t) || is_dynamic(&t) {
                 return Ok(None);
             }
-            v = match self.apply_value(&v, of_type(t)) {
+            let given = self.held(t, fresh_term());
+            v = match self.apply_value(&v, given) {
                 Ok(x) => x,
                 Err(e) => return self.decided_failure(e),
             };
         }
-        // (foldl's accumulator is already of the type its seed is, which the
-        // next may widen: 0, then a Float.)
-        let decided = matches!(to, Sig::Var(v) if binds.iter().any(|(b, _)| b == v));
         match self.argument_type(&v) {
-            Ok(Some(t)) if !decided && var_id(&self.decided_type(&t)).is_none() => Ok(Some((t, to.clone()))),
+            Ok(Some(t)) if var_id(&self.decided_type(&t)).is_none() => Ok(Some((t, to.clone()))),
             Ok(_) => Ok(None),
             Err(e) => self.decided_failure(e),
+        }
+    }
+    // A list's type item by item, one ending in a list only the run knows a
+    // list of the types of its items and that one's: x :: xs.
+    fn whole_list(&mut self, t: V) -> Result<V> {
+        let mut heads = vec![];
+        let mut at = t.clone();
+        while let Value::Cons(h, rest) = &*at.clone() {
+            heads.push(h.clone());
+            at = match self.force(rest) {
+                Err(Error { kind: Kind::Unknown, typed: Some(rest), .. }) => {
+                    let rest = self.decided_type(&rest);
+                    let mut types = vec![];
+                    for h in &heads {
+                        types.push(self.part_known(h)?);
+                    }
+                    if !matches!(&*rest, Value::Nil) {
+                        types.push(self.item_type(&rest)?.unwrap_or_else(|| self.fresh_var()));
+                    }
+                    let open = types.iter().any(|t| var_id(t).is_some() || is_open(t));
+                    let item = if open { self.fresh_var() } else { self.union_of(types)? };
+                    return Ok(type_value("List", vec![item]));
+                }
+                Ok(rest) if heads.len() < 300 => rest,
+                _ => return Ok(t),
+            };
+        }
+        Ok(t)
+    }
+    // The type of what starts as one type and a function makes another of: []
+    // and then [1] a list of Ints, 0 and then 1.5 a number of either type.
+    fn grown(&mut self, seed: &V, next: Option<V>) -> Result<V> {
+        let seed = self.decided_type(seed);
+        let next = next.map(|t| self.decided_type(&t));
+        let list = |item: V| type_value("List", vec![item]);
+        match (&*seed, next.as_deref()) {
+            (Value::Nil, None | Some(Value::Nil)) => Ok(list(self.fresh_var())),
+            (Value::Nil, Some(_)) => {
+                let next = next.unwrap();
+                match self.item_type(&next)? {
+                    Some(item) if matches!(&*next, Value::Cons(..)) => Ok(list(item)),
+                    None if matches!(&*next, Value::Cons(..)) => Ok(list(self.fresh_var())),
+                    _ => Ok(next),
+                }
+            }
+            (Value::Cons(..), None | Some(Value::Cons(..))) => {
+                let length = |e: &mut Engine, t: &V| e.with_steps(300, |e| e.finite_length(t)).ok().flatten();
+                let n = length(self, &seed);
+                if n.is_none() || next.as_ref().is_some_and(|t| length(self, t) != n) {
+                    let item = self.fresh_var();
+                    return Ok(list(item));
+                }
+                let mut rest = match &next {
+                    Some(t) => self.elements(t)?.into_iter().map(Some).collect(),
+                    None => vec![],
+                }.into_iter();
+                let mut items = vec![];
+                for t in self.elements(&seed)? {
+                    let t = self.part_known(&t)?;
+                    let after = match rest.next().flatten() {
+                        Some(t) => Some(self.part_known(&t)?),
+                        None => None,
+                    };
+                    items.push(self.grown(&t, after)?);
+                }
+                Ok(list_of(items))
+            }
+            (_, None) => Ok(seed),
+            (_, Some(_)) => self.union_of(vec![seed, next.unwrap()]),
         }
     }
     // A failure met working out a type: the type error it is, if the check
@@ -1257,6 +1355,24 @@ impl Engine {
     fn held(&mut self, t: V, term: Rc<Term>) -> V {
         let slots = match self.force(&t).as_deref() {
             Ok(Value::Record(slots)) => slots.clone(),
+            // (One of [Int,String] is a list of an Int and a String; of an
+            // endless type, [Int..], a list only the run knows.)
+            Ok(Value::Cons(..)) => {
+                let items = match self.with_steps(300, |e| e.finite_length(&t)) {
+                    Ok(Some(_)) => self.elements(&t),
+                    _ => return of_term(t, term),
+                };
+                let Ok(items) = items else { return of_term(t, term) };
+                let made = list_of(items.into_iter().enumerate().map(|(i, t)| {
+                    let part = call_term("$item", vec![term.clone(), known_term(i.to_string())]);
+                    match self.part_known(&t) {
+                        Ok(t) => self.held(t, part),
+                        Err(_) => of_term(t, part),
+                    }
+                }).collect());
+                self.remember_type(&made, t);
+                return made;
+            }
             // (One of IO a is an action yielding an a.)
             Ok(Value::Type(u)) if &*u.name == "IO" && u.family.is_none() && u.arguments.len() == 1 => {
                 let made = self.held(u.arguments[0].clone(), call_term("$yield", vec![term]));
@@ -1466,7 +1582,7 @@ impl Engine {
         let Some(cases) = Engine::signature(name) else { return Ok(None) };
         let cases: Vec<Vec<&Sig>> = cases.iter().map(|c| parts(c).0).filter(|p| p.len() == args.len()).collect();
         for (i, a) in args.iter().enumerate() {
-            if cases.iter().any(|params| matches!(params[i], Sig::Name(..) | Sig::Unit)) {
+            if cases.iter().any(|params| matches!(params[i], Sig::Name(..) | Sig::Items(..))) {
                 if let Err(e) = self.force(a) {
                     if e.kind == Kind::Unknown && e.typed.is_some() {
                         return Ok(Some(e));
@@ -1626,6 +1742,14 @@ impl Engine {
         }
         let (ka, kb) = (self.kind_of(&a)?, self.kind_of(&b)?);
         let (Some(ka), Some(kb)) = (ka, kb) else { return Ok(true) };
+        // (A list of pairs is a HashMap of their parts.)
+        for (list, map) in [(&a, &b), (&b, &a)] {
+            if let (Value::Type(m), Some(pair)) = (&**map, self.item_type(list)?) {
+                if &*m.name == "HashMap" && m.family.is_none() && m.arguments.len() == 2 && matches!(&*self.force(&pair)?, Value::Cons(..)) {
+                    return self.overlaps(&pair, &list_of(m.arguments.clone()));
+                }
+            }
+        }
         Ok(match (ka.as_str(), kb.as_str()) {
             ("list", "list") => match (self.item_type(&a)?, self.item_type(&b)?) {
                 (Some(x), Some(y)) => self.overlaps(&x, &y)?,
@@ -1720,6 +1844,12 @@ impl Engine {
         })
     }
 
+    // What a type makes of a value, known only by its type and what it is of.
+    pub(super) fn made_unknown(&mut self, t: &V, v: &V) -> V {
+        let to = show::render(self, t, false).map_or_else(|_| fresh_term(), known_term);
+        let term = call_term("$to", vec![to, self.argument_term(v)]);
+        of_term(t.clone(), term)
+    }
     // An ascription of a value only the run knows: the value, of a type
     // within the one ascribed; an error, of a type apart from it.
     pub(super) fn typed_ascription(&mut self, t: &V, v: &V) -> Result<Option<V>> {
@@ -1749,11 +1879,7 @@ impl Engine {
             // ascribed, whether this one converts being its value's to show.
             // A refinement's condition is its own to show.)
             None => match self.force(v) {
-                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && !self.refines(t)? => {
-                    let to = show::render(self, t, false).map_or_else(|_| fresh_term(), known_term);
-                    let term = call_term("$to", vec![to, self.argument_term(v)]);
-                    Ok(Some(of_term(t.clone(), term)))
-                }
+                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && !self.refines(t)? => Ok(Some(self.made_unknown(t, v))),
                 _ => Ok(None),
             },
         }
@@ -1872,7 +1998,7 @@ impl Engine {
             Ok(_) if self.through_dynamic(a)? => Ok(Some(type_named("Dynamic"))),
             Ok(_) => {
                 let was = self.checking.as_mut().map(|c| (c.unknown, std::mem::replace(&mut c.typing, true)));
-                let t = self.with_steps(300, |e| e.type_of(a));
+                let t = self.with_steps(300, |e| e.type_of(a).and_then(|t| e.whole_list(t)));
                 if let (Some(c), Some((unknown, typing))) = (&mut self.checking, was) {
                     c.unknown = unknown;
                     c.typing = typing;
@@ -1883,6 +2009,9 @@ impl Engine {
                     Ok(t) if matches!(&*t, Value::Type(u) if u.description.is_some()) && matches!(self.force(a).as_deref(), Ok(Value::Pending(_))) => Ok(Some(self.fresh_var())),
                     Ok(t) => Ok(Some(t)),
                     Err(e) if e.kind == Kind::Unknown => Ok(e.typed),
+                    // (What a call that makes a part must be shown is the
+                    // call's, where the program reads it.)
+                    Err(e) if e.message.starts_with("cannot show ") => Ok(None),
                     Err(e) => self.decided_failure(e),
                 }
             }
@@ -1929,7 +2058,28 @@ impl Engine {
                 Ok(true)
             }
             Sig::Arrow(..) => Ok(true),
-            Sig::Unit => Ok(matches!(&*self.force(t)?, Value::Nil)),
+            Sig::Items(items) => {
+                let mut rest = self.force(t)?;
+                if matches!(&*rest, Value::Nil | Value::Cons(..)) {
+                    for s in items {
+                        let Value::Cons(h, tail) = &*rest.clone() else { return Ok(false) };
+                        let h = self.part_known(h)?;
+                        if !self.fits(&h, s, binds)? {
+                            return Ok(false);
+                        }
+                        rest = self.force(tail)?;
+                    }
+                    return Ok(matches!(&*rest, Value::Nil));
+                }
+                // (A list of any length may have as many.)
+                let Some(item) = self.item_type(t)? else { return Ok(false) };
+                for s in items {
+                    if !self.fits(&item, s, binds)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
             Sig::Name(n, args) if &**n == "String" && args.is_empty() => Ok(match self.item_type(t)? {
                 Some(item) => matches!(&*self.force(&item)?, Value::Type(u) if &*u.name == "Char" && u.family.is_none()),
                 None => false,
@@ -1939,6 +2089,17 @@ impl Engine {
             Sig::Name(n, args) if &**n == "List" && args.len() == 1 => match self.item_type(t)? {
                 Some(_) if is_named(t, "String") && !matches!(&args[0], Sig::Var(_)) && !matches!(&args[0], Sig::Name(c, _) if &**c == "Char") => Ok(false),
                 Some(item) => self.fits(&item, &args[0], binds),
+                // (A record is the list of its pairs.)
+                None if matches!((&*self.force(t)?, &args[0]), (Value::Record(_), Sig::Items(_))) => {
+                    let Value::Record(fields) = &*self.force(t)? else { unreachable!() };
+                    for (_, f) in fields.clone() {
+                        let pair = list_of(vec![type_named("String"), f]);
+                        if !self.fits(&pair, &args[0], binds)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
                 // (A list of several types is a list of what may be any.)
                 None if matches!(&*self.force(t)?, Value::Cons(..)) => {
                     let item = self.fresh_var();
@@ -2026,6 +2187,46 @@ impl Engine {
         }
     }
 
+    // A type's part, one only the run knows as the type it is known by.
+    fn part_known(&mut self, t: &V) -> Result<V> {
+        match self.force(t) {
+            Err(Error { kind: Kind::Unknown, typed: Some(t), .. }) => Ok(self.decided_type(&t)),
+            r => r,
+        }
+    }
+    // A signature's type as it reads with the variables that are decided.
+    fn decided_sig(&mut self, s: &Sig, binds: &[(Rc<str>, V)]) -> Result<Sig> {
+        let mut each = |args: &[Sig]| args.iter().map(|a| self.decided_sig(a, binds)).collect::<Result<Vec<Sig>>>();
+        Ok(match s {
+            Sig::Name(n, args) => Sig::Name(n.clone(), each(args)?),
+            Sig::Items(items) => Sig::Items(each(items)?),
+            Sig::Var(v) => match binds.iter().find(|(n, _)| n == v).map(|(_, t)| self.decided_type(t)) {
+                Some(t) if var_id(&t).is_none() && !is_open(&t) => Sig::Name(show::render(self, &t, false)?.into(), vec![]),
+                _ => s.clone(),
+            },
+            _ => s.clone(),
+        })
+    }
+    // Whether a native takes arguments the run knows, by the types its
+    // signature relates: insert's entries are of its map's types. (A static
+    // run's: the native itself takes a map of any.)
+    pub(super) fn takes(&mut self, name: &str, args: &[V]) -> Result<()> {
+        let Some(cases) = Engine::signature(name) else { return Ok(()) };
+        let [case] = cases.as_slice() else { return Ok(()) };
+        let mark = self.var_mark();
+        let mut binds = vec![];
+        let mut refused = None;
+        for (p, a) in parts(case).0.into_iter().zip(args) {
+            let Some(t) = self.argument_type(a)? else { continue };
+            if matches!(self.fits(&t, p, &mut binds), Ok(false)) {
+                let wanted = sig_text(&self.decided_sig(p, &binds)?);
+                refused = Some(format!("cannot use {} where {wanted} is required", show::render(self, &t, false)?));
+                break;
+            }
+        }
+        self.var_undo(mark);
+        refused.map_or(Ok(()), err)
+    }
     // A list type's item type: List a's a, String's Char, a positional list
     // of one type's that type; None for what is no list type.
     pub(super) fn item_type(&mut self, t: &V) -> Result<Option<V>> {
@@ -2045,7 +2246,7 @@ impl Engine {
                         break;
                     }
                     seen.push(Rc::as_ptr(&at));
-                    let h = self.force(h)?;
+                    let h = self.part_known(h)?;
                     item = Some(match item {
                         None => h,
                         Some(i) if var_id(&h).is_some() => i,
@@ -2106,7 +2307,7 @@ impl Engine {
                 None if self.checking.is_some() => Some(self.fresh_var()),
                 None => None,
             },
-            Sig::Unit => Some(nil()),
+            Sig::Items(items) => Some(list_of(items.iter().map(|a| self.instantiate(a, binds)).collect::<Option<Vec<V>>>()?)),
             Sig::Name(n, args) => {
                 let args: Option<Vec<V>> = args.iter().map(|a| self.instantiate(a, binds)).collect();
                 let args = args?;
@@ -2148,10 +2349,10 @@ fn is_dynamic(t: &V) -> bool {
 fn sig_text(s: &Sig) -> String {
     match s {
         Sig::Var(v) => v.to_string(),
-        Sig::Unit => "[]".into(),
+        Sig::Items(items) => format!("[{}]", items.iter().map(sig_text).collect::<Vec<_>>().join(",")),
         Sig::Name(n, args) if args.is_empty() => n.to_string(),
         Sig::Name(n, args) => format!("{n} {}", args.iter().map(|a| match a {
-            Sig::Name(_, b) if !b.is_empty() => format!("({})", sig_text(a)),
+            Sig::Name(n, b) if !b.is_empty() || n.contains(' ') && !n.starts_with('[') => format!("({})", sig_text(a)),
             Sig::Arrow(..) => format!("({})", sig_text(a)),
             _ => sig_text(a),
         }).collect::<Vec<_>>().join(" ")),

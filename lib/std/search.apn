@@ -4,22 +4,14 @@ std <- import "std"
     # Breadth-first traversal with level frontiers; keys must be HashMap scalar keys.
     # Mark on insertion so cycles and duplicate edges cannot enqueue a node twice.
     bfsDistances neighbors starts = {
-        initial = [
-            frontier = unique starts
-            distances : HashMap _ _ = map (x -> [x,0]) starts
-            depth = 0
-        ]
-        step state = {
-            depth = state.depth + 1
-            visit acc node = has node (fst acc)
-                ? acc
-                : [insert [[node,depth]] (fst acc), prepend node (snd acc)]
-            [next] = [foldl visit [state.distances,[]] (concatMap neighbors state.frontier)]
-            seq depth (seq (fst next)
-                (seq (snd next)
-                    [frontier = reverse (snd next), distances = fst next, depth = depth]))
+        visit depth acc node = has node (fst acc)
+            ? acc
+            : [insert [[node,depth]] (fst acc), prepend node (snd acc)]
+        search [] _ distances = distances
+        search frontier depth distances = {
+            next = foldl (visit depth) [distances,[]] (concatMap neighbors frontier)
+            seq depth (search (reverse (snd next)) (depth + 1) (fst next))
         }
-        [finished] = [head (filter (state -> null state.frontier) (iterate step initial))]
-        finished.distances
+        search (unique starts) 1 (map (x -> [x,0]) starts : HashMap _ _)
     }
 ]

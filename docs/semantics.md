@@ -1854,9 +1854,10 @@ entry regardless of exactness or numeric type; distinct strings/chars stay
 distinct. Duplicate keys keep the last value, at the position first inserted.
 
 `insert [["x",123]] m` returns `m` with those entries, and `remove key m` one
-without the key; the old map stays as it was. `lookup key m` or `m key`
-retrieves a value, raising an error when absent; use `has key m` when absence
-is expected. `m key = v` binds `m` to a copy with the key's value replaced or
+without the key; the old map stays as it was. Entries and keys are of the map's
+types: a `String` value for a `HashMap String Int` is a type error. `lookup key
+m` or `m key` retrieves a value, raising an error when absent; use `has key m`
+when absence is expected. `m key = v` binds `m` to a copy with the key's value replaced or
 added at the end, as for an association list, and `m.x` is `m "x"` (`m.x = v`
 is `m "x" = v`), as on any value that is not a record. `keys`, `values`, `pairs`, `length`, and `null` operate on maps.
 Values stay lazy; keys are evaluated at construction. `(m : HashMap k v)` is a

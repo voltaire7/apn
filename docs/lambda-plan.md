@@ -5,8 +5,8 @@ says what programs mean. It records what was decided, what was rejected, and
 the steps left, so work can resume without the conversation that led here.
 Delete each step from this page when it is done, and the page when all are.
 
-Last state: `master` after the Rust rewrite (step 6, done) and the decision
-for static typing (step 7, the work now). Also left: the potential
+Last state: `master` after the Rust rewrite (step 6, done) and static typing
+(step 7, done but for the gaps it lists). Also left: the potential
 directions, the rules left to merge (each needs the user's yes) and step 5.
 
 ## Decided and done
@@ -638,131 +638,37 @@ List Number` (what `+` gives, lists element by element).
 What the checker cannot decide is a static error that says to mark the code
 `Dynamic`. No dependencies: the solver below is built in.
 
-Where it starts (measured over the repository's 162 APN files): the static run
-stops at the first value it cannot know, so 379 of the 520 function clauses it
-probes stop early (and the loop returns, leaving the rest unprobed), and 28
-statements are skipped. `area w h = w * h ++ " m2"`, `greet (name : String) =
-name + 1` and five more ill-typed functions pass while nothing calls them
-(the TypeScript checker caught 3 of the 7); `solveSonar input ++ "!"` passes
-`--check`; a `Vect n` counted from input passes both checkers.
+Done (December 2026): the static run holds a value where it can compute one
+and its type alone where it cannot (`engine/typed.rs`), decides type
+variables by their uses, and proves what it needs of values only the run
+knows with linear arithmetic (`engine/solve.rs`, by Fourier-Motzkin). What
+the check does is in
+[what the check reports](gradual-and-dependent-types.md#what-the-check-reports).
+Settled with the user, not to be proposed again:
 
-The design: the one engine of 5b, where the checker holds a value where it can
-compute one and the type alone where it cannot. `line <- readStdin` makes
-`line` a `String` (`readStdin : IO String`), `length line` an `Int`, and
-`length line ++ "!"` a static error, with no input read.
+- A parameter used at two types needs nothing more, as each call is checked
+  with its own values (`m g = [g 1, g "a"]`).
+- Clauses that do not cover their argument's type fail when the call runs
+  (`f 0 = "zero"` given an `Int` the checker cannot know).
+- A value past a statement's budget (2000000 steps, `--check-budget`) is of a
+  type of its own, and the statement goes on.
+- Code marked `Dynamic` is not computed; `[..]` reads its names (`skipped`).
+- No termination check: a fact is assumed only after the code that
+  establishes it has run, so code that never finishes lends no false one.
 
-1. Types where values are not known: what effects give (by their result types),
-   a call given a `Dynamic` (by the function's result type). Every native gets
-   a signature, overloads listed (`+` on numbers, `Char + Int`, lists element
-   by element), in one table in APN's type syntax (`describe.rs` holds about 90
-   today); a native given a type computes its result's type, and arguments no
-   case fits are the error the run gives today. A condition on a `Bool` it
-   cannot know runs both branches and continues with their union (`c ? "yes"
-   : False` is `String | Bool`), instead of forking the statement; a typed
-   pattern is decided by the type, a literal's clauses each taken, a
-   constructor's each constructor with fields of their declared types.
-   Functions given types are evaluated with them, so each call is checked at
-   its own argument types (`f g = [g 1, g "a"]; f (x -> 0)` checks).
-   Started (`engine/typed.rs`): effects give values of their types, natives
-   with a signature (130, the map natives' among them) give values of their result types, a
-   typed pattern or an ascription decides by the type, a call given a
-   `Dynamic` has its native's result type (each case the `Dynamic` may take
-   giving a choice), and an argument of a union type is used as each of its
-   members. Left: natives whose types the signature language cannot say
-   (pairs: `enumerate`, `pairs`, `insert`'s entries; the intrinsics typed by
-   their arguments), and merged conditionals (today a
-   condition on such a value is still taken each way). A failure carries a
-   type only as the value forced: where a value is inspected (a condition
-   or a pattern that cannot decide, a native without a signature), the
-   failure that escapes is of no type (`untyped`).
-2. Inference: a function nothing calls runs with its parameters as type
-   variables, each use a constraint (`upper x` makes `x` a `String`, so `upper
-   x + 1` is an error), a conflict an error; reading a field adds a field
-   constraint (`size r = r.width * r.height`). A call that repeats the
-   argument types of one in progress of the same function gives a variable for
-   its result, unified with what the clauses give once the outer call ends
-   (`len`'s `1 + len rest` settles at `Int`). Started (`engine/typed.rs`):
-   a probed function's parameters are type variables (`?0`) or the types
-   written with them; the one case of a native that fits decides a variable,
-   several leave it one of the types they took it as (`allowed`), a later use
-   none fits being the error; a single clause's typed parameter decides one,
-   overloads' do not; applying an unknown (a field, a parameter called) gives
-   a fresh variable; values nothing reads are computed apart at the end of
-   their scope (`check_unforced`); a typed pattern refuses by type what
-   shares no value with its type (`overlaps`, by the kinds of value built-in
-   types hold, `KINDS`) and no conversion reaches (numbers, a program's `to`
-   instance). A call made again with the same arguments, once the first
-   is no longer computing, is the value the first gave (one term, so
-   `h n > 0 ? 5 / h n : 0` checks); arguments are the same when they are
-   one value, through the names that pass it on. The value whose computing
-   spends a statement's budget (2000000 steps, `--check-budget`; the
-   user's decision) is one of a fresh type, and the statement goes on with
-   an allowance of a tenth; a condition, a pattern or a native meeting the
-   spent budget passes it up to that value rather than taking it as a
-   choice. Approximations to replace: field reads give no record
-   constraint; recursion does not settle a result variable yet; code marked
-   `Dynamic` is not computed (the user's decision): a value of type
-   `Dynamic` with its computation kept for `[..]`, which reads its names
-   (`skipped`); std's `reverse`, `sortBy` and `zipWithIndex` no longer mark
-   their bodies `Dynamic` (it hid a length the check could not show, now
-   `Vect n` with `n` a symbol is left). Settled with the user:
-   a parameter used at two types needs nothing more, as each call is checked
-   with its own values (`m g = [g 1, g "a"]`: `m (x -> 0)` checks, `m (x -> x
-   + 1)` fails at its call); clauses that cannot cover their argument's type
-   stay as they are, the call failing when it runs (`f 0 = "zero"` given an
-   `Int` the checker cannot know: the user's decision, do not propose it
-   again); the unchecked engine stays for the corpus and embedders only.
-3. The solver (Liquid Haskell's way: no proofs written by the program). The
-   checker hands it the conditions on values it cannot compute; it proves
-   them or names a counterexample, and one it cannot prove is a static error
-   naming the condition, unless the code matches or is marked `Dynamic`. The
-   fragment: linear arithmetic over exact integers and rationals (reusing
-   `bigint.rs` and `numbers.rs`; simplex, then a step for integers),
-   equalities, booleans, and functions as opaque symbols with a few facts
-   (`null xs` false means `length xs > 0`). Started: values only the run
-   knows have terms (`Term`: an atom, a scalar as written, a native given
-   terms, a field read), a path learns a condition's truth and a matched
-   `x :: rest`, and `head` and `tail` need their list shown not empty
-   (`NEEDS`); a Bool given handlers is a choice, as `not` is. The
-   arithmetic (`engine/solve.rs`): comparisons are linear constraints over
-   terms, lengths by the measures of the natives that make lists, proven by
-   Fourier-Motzkin over exact rationals (strict ones over lengths tightened
-   by one); a divisor needs showing not zero unless it is inexact (a
-   `Number` may be an `Int`). What a function needs of its
-   parameters is shown at each call (the documented rule for typed
-   parameters), not in its probe; a path's facts settle a condition before
-   it branches; a look (`look`) evaluates apart and decides nothing; a
-   thunk whose value only the run knows keeps it (one term per value).
-   Refinements on unknown values: a typed pattern or ascription to one needs
-   its condition shown, as `head` does (overloads that choose by refinement
-   take it as an obligation too, not a choice yet). A `Vect` of a written
-   length given a list only the run knows needs the length shown. Left: a
-   `Vect n` whose `n` is a variable bound from such a list (a symbol), and
-   the rest of the measures.
-   Facts come from code that ran: a
-   condition's branch, a pattern that matched (`x :: rest`), a parameter's
-   refinement (`(n : Positive)`); one is assumed only after what established
-   it has run, so code that never finishes never lends a false fact and no
-   termination check is needed (proof terms stay out: `p = p` would prove
-   anything). It covers refinements on unknown values, `Vect` lengths
-   (`n + m + 1`, replacing a separate normalizer; the induction proofs of
-   indexed families use it), and the prelude's partial functions, whose
-   conditions become refinements (`head` and `tail` a non-empty list, exact
-   division a nonzero divisor; a zero `Float` divisor is IEEE division). What
-   may still fail when the program runs: `fail`, memory, interrupts, and
-   `Dynamic`. In the repository today: `head` 84 lines in `lib/` and 28 in
-   examples, `tail` 60 and 14, `/` 24 and 127; most are guarded already
-   (`null xs ? ... : head xs`, a literal divisor).
-4. With each stage: the library, examples, corpus sessions and docs it makes
-   wrong, and the `typescriptOnly` sessions re-judged. Done for 45 of the 52:
-   where Rust's result is the language's (the user's decisions on first use
-   and on parameters used at two types, the budget rule, failures caught
-   before the run, more precise displays and wording, `zp 1 2` being `[]`),
-   the session holds it and runs. Left marked: a list template ascribed (`map ([n,t] ->
-   n) (zip ...)` as `List String`), a walk of 10^10 steps the TypeScript
-   checker skipped, code written outside the list it is spliced into (`take
-   1 [x = 1, x + 1] ++ [x + 2]`), the wording TypeScript gave better (a
-   `Type (a)` parameter), and two display choices.
+Known gaps, each a program accepted that a call or the run then refuses:
+
+- A recursion through an accumulator nothing calls with known values (`rev acc
+  (x :: xs) = rev (x :: acc) xs`) gives a result of no known type.
+- A list only the run knows, of pairs, ascribed a `HashMap` of other types.
+- A signature whose constructor's own body has other indices, written by
+  another name for `::`.
+
+Seven corpus sessions stay `"typescriptOnly"`: a list template ascribed
+(`map ([n,t] -> n) (zip ...)` as `List String`), a walk of 10^10 steps the
+TypeScript checker skipped, code written outside the list it is spliced into
+(`take 1 [x = 1, x + 1] ++ [x + 2]`), the wording TypeScript gave better (a
+`Type (a)` parameter), and two display choices.
 
 ## How to work with this user
 

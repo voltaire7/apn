@@ -604,6 +604,25 @@ nothing fits. The run keeps only what is its own: what the program says (`fail`,
 Code that is not reached (a function nothing calls, a value nothing reads) is
 checked for its types alone.
 
+What it does not know (a parameter, input) it holds as a value of a type, and
+runs the code with that:
+
+- a parameter is of the type written with it, or of one its uses decide
+  (`upper x + 1` is an error whatever `x` is); one of a function type takes and
+  gives what the type says (`f (m : Int -> Int) = m "a"` is an error), one of a
+  record type has its fields, one of `IO a` is an action yielding an `a`;
+- a value of a declared type is each of its constructors in turn, with fields
+  of the types they declare (`m ~ [Some x -> x ++ "a"; None -> ""]` is an error
+  for `(m : Option Int)`), and a condition goes each way;
+- a function given to `map`, a fold or `>>=` is applied to a value of the type
+  it is given there, a fold's accumulator growing from its seed (`foldl (acc ->
+  x -> x :: acc) [] xs` is a list of `xs`'s items);
+- a value given to a typed parameter is read through as its type says, whether
+  or not the function reads it: `[["a"]]` is no `List (List Int)`.
+
+What such a function needs of its parameters' values (`head xs` a list that is
+not empty) is shown at each call.
+
 ## What is checked when it runs: only Dynamic
 
 As Haskell's checker, the check decides what it can and rejects what it

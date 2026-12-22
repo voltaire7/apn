@@ -789,7 +789,7 @@ impl Engine {
             unknown = std::mem::take(&mut c.unknown);
         }
         match r {
-            Err(e) if e.kind == Kind::Runtime && !unknown && shown_failure(&e) && !e.message.starts_with("this call fails whenever it runs") && !e.message.ends_with(" of empty list") => {
+            Err(e) if e.kind == Kind::Runtime && !unknown && shown_failure(&e) && !failing_call(&e.message) => {
                 if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("probe: {}", e); }
                 Err(e)
             }
@@ -1122,27 +1122,23 @@ impl Engine {
     fn matches_or_choose(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
         let before = binds.len();
         let r = self.matches_or_choose_now(p, v, env, binds);
-        // (A static run reads each field a typed parameter converts: a record
-        // given to (p : Pt) is checked whole, its unread fields too.)
-        if matches!(r, Ok(true)) && self.checking.is_some() && matches!(p, Pattern::Schema { .. } | Pattern::Constr { typed: true, .. }) {
-            // (What its value's pattern names; a type variable is read where
-            // it is used, List a's being the type of every item.)
-            let mut names = vec![];
+        // (A static run reads what a typed parameter is given through as its
+        // type says, what the function does not read too: a String in a
+        // List (List Int) is an error whether or not it is used.)
+        if matches!(r, Ok(true)) && self.checking.is_some() {
             let value = match p {
                 Pattern::Schema { value, .. } => Some(&**value),
-                Pattern::Constr { args, .. } => args.last(),
+                Pattern::Constr { typed: true, args, .. } => args.last(),
                 _ => None,
             };
-            if let Some(value) = value {
-                names = pattern_names(value);
-            }
-            for (_, x) in binds[before..].iter().filter(|(n, _)| names.contains(n)).cloned().collect::<Vec<_>>() {
-                if let Ok(x) = self.force(&x) {
-                    if let Value::Record(fields) = &*x {
-                        for (_, f) in fields.clone() {
-                            self.force(&f)?;
-                        }
-                    }
+            if let Some(Pattern::Var(n)) = value {
+                let given = binds[before..].iter().rev().find(|(m, _)| m == n).map(|(_, x)| x.clone());
+                let here = scope(Some(env), false);
+                for (m, x) in binds.iter() {
+                    here.set(m, x.clone());
+                }
+                if let (Some(given), Some((_, t))) = (given, self.parameter_type(p, &here)?) {
+                    self.read_as(&t, &given)?;
                 }
             }
         }
@@ -8049,7 +8045,13 @@ impl Engine {
     fn union_of_types(&mut self, values: &[V]) -> Result<V> {
         let (mut types, mut failed) = (vec![], None);
         for x in values {
-            match self.type_of(x) {
+            // (Each is a step where an argument is typed: a large map's types
+            // are not worked out whole.)
+            if self.checking.as_ref().is_some_and(|c| c.typing) {
+                self.tick()?;
+            }
+            let t = self.part_type(x);
+            match self.force(&t) {
                 Ok(t) => types.push(t),
                 Err(e) if e.kind == Kind::Runtime => failed = failed.or(Some(e)),
                 Err(e) => return Err(e),
@@ -8717,6 +8719,23 @@ impl Engine {
         })
     }
 
+    // The type error a value's parts make where its type says what they are,
+    // as far as a few steps show.
+    fn read_as(&mut self, t: &V, v: &V) -> Result<()> {
+        let was = self.checking.as_mut().is_some_and(|c| std::mem::replace(&mut c.unknown, false));
+        let r = self.with_steps(SETTLE_STEPS, |e| match e.member(t, v)? {
+            Some(x) => e.settle(t, &x, 0, &mut HashSet::new()),
+            None => Ok(()),
+        });
+        // (What it could not tell within its steps it says nothing of.)
+        let unknown = self.checking.as_mut().is_some_and(|c| std::mem::replace(&mut c.unknown, was));
+        match r {
+            // (Nor of what a call that makes a part must be shown: that is
+            // the call's, where it is read.)
+            Err(e) if e.kind == Kind::Runtime && !unknown && shown_failure(&e) && !failing_call(&e.message) && !e.message.starts_with("cannot show ") => Err(e),
+            _ => Ok(()),
+        }
+    }
     // A member read through as its type says: each field, item and entry a
     // type names (a list that is its own tail read once); what _ or a type
     // variable holds is not read.
@@ -8795,9 +8814,16 @@ impl Engine {
     fn part_type(&self, v: &V) -> V {
         let typing = self.checking.as_ref().is_some_and(|c| c.typing);
         let v = v.clone();
-        deferred(move |e| match e.type_of(&v) {
-            Err(Error { kind: Kind::Unknown, typed: Some(t), .. }) if typing => Ok(e.decided_type(&t)),
-            r => r,
+        deferred(move |e| {
+            let was = e.checking.as_mut().map(|c| std::mem::replace(&mut c.typing, typing));
+            let t = e.type_of(&v);
+            if let (Some(c), Some(was)) = (&mut e.checking, was) {
+                c.typing = was;
+            }
+            match t {
+                Err(Error { kind: Kind::Unknown, typed: Some(t), .. }) if typing => Ok(e.decided_type(&t)),
+                r => r,
+            }
         })
     }
     pub fn type_of(&mut self, v: &V) -> Result<V> {
@@ -9432,7 +9458,12 @@ impl Engine {
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
         self.of_a_type(t)?;
         let tf = self.force(t)?;
-        let x = self.ascribe_value(&tf, v)?;
+        let x = match self.ascribe_value(&tf, v.clone()) {
+            // (A value the run knows of parts it does not, a HashMap of an
+            // unknown key: of the type ascribed, not of its part's.)
+            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && !spent(&e) && self.force(&v).is_ok() && !self.refines(&tf)? => self.made_unknown(&tf, &v),
+            x => x?,
+        };
         if let (Some(c), Value::Type(u)) = (&mut self.checking, &*tf) {
             if !u.choices.is_empty() {
                 c.unions.insert(Rc::as_ptr(&x) as *const u8 as usize, (Rc::downgrade(&x), tf.clone()));
@@ -11998,6 +12029,9 @@ impl Engine {
             "insert" | "lookup" | "has" | "remove" => {
                 let map = self.force(&args[1])?;
                 let Value::Map(pairs) = &*map else { return err(format!("{name} expects a HashMap")) };
+                if self.checking.is_some() {
+                    self.takes(name, &args)?;
+                }
                 let mut pairs = pairs.clone();
                 match name {
                     "insert" => {
@@ -13296,9 +13330,16 @@ fn shown_failure(e: &Error) -> bool {
 fn value_failure(m: &str) -> bool {
     m.starts_with("length mismatch:") || m.contains(" is not in ") || m.starts_with("value out of range for ")
         || m.ends_with(" cannot represent a negative integer") || m.starts_with("lossy conversion to Int")
-        || m.ends_with(" of empty list") || m.starts_with("this call fails whenever it runs") || m == "this call reaches fail whenever it runs"
+        || failing_call(m) || m == "this call reaches fail whenever it runs"
         || m.starts_with("no clause of '") || m.starts_with("non-exhaustive match: ")
 }
+// A failure of a call given what it cannot take, which code that never makes
+// it never meets.
+fn failing_call(m: &str) -> bool {
+    m.starts_with("this call fails whenever it runs") || m.ends_with(" of empty list")
+}
+// How far a typed parameter's argument is read.
+const SETTLE_STEPS: u64 = 1000;
 // How many choices a path takes, and how many paths a statement runs.
 const CHOICES: usize = 8;
 const PATHS: usize = 32;
