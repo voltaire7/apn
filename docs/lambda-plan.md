@@ -1,24 +1,12 @@
-# The lambda plan: what is left, and what was decided
+# The lambda plan: what was decided
 
 Not a description of the language: [semantics](semantics.md) says what
 programs mean. The plan's steps (one rule for functions and types, data as
 lambdas, rules all the way down, the Rust interpreter, static typing) are
-built. This page keeps what is not: the gaps, the options, and the decisions
-no other page records, so that none is reopened by accident.
+built. This page keeps the one option left and the decisions no other page
+records, so that none is reopened by accident.
 
-## Left
-
-Known gaps of the static check, each a program accepted that a call or the
-run then refuses:
-
-- A recursion through an accumulator that starts empty, over a list only the
-  run knows (`rev acc (x :: xs) = rev (x :: acc) xs`), gives a list of no known
-  item type. (Typing the accumulator by a second run of the call was tried: it
-  doubled the check's time and closed no more.)
-- A signature whose constructor's own body has other indices, written by
-  another name for `::`.
-
-### An option: functions as SK terms
+## An option: functions as SK terms
 
 `S` and `K` are what a program means ([combinators](lambda.md)) and `apn --sk`
 runs each function as its tree; closures compute the same faster. The user

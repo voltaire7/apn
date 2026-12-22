@@ -21,7 +21,7 @@ const COMBINATIONS: usize = 16;
 // How far an argument is computed to see whether only the run knows it.
 // How far a function given to a native is followed to the type it returns.
 const APPLY_STEPS: u64 = 2000;
-const LOOK_STEPS: u64 = 50;
+pub(super) const LOOK_STEPS: u64 = 50;
 // How far a value nothing reads is computed to type it.
 const UNFORCED_STEPS: u64 = 20_000;
 pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
@@ -251,6 +251,9 @@ pub(super) enum Identity {
     Shown(String),
     Held(V),
 }
+// A call made: its function, what is known of its arguments' types, and the
+// known ones.
+pub(super) type Made = ((usize, Vec<String>), Vec<V>);
 // The calls a path has entered, each with the value it gives once that is
 // made, by function and by what is known of the arguments' types.
 #[derive(Default)]
@@ -260,8 +263,9 @@ pub(super) struct Calls {
 }
 #[derive(Default)]
 struct Alike {
-    // Those not known to be over, and the last one given each arguments.
-    open: Vec<usize>,
+    // Those not known to be over, with the known values they were given, and
+    // the last one given each arguments.
+    open: Vec<(usize, Vec<V>)>,
     given: HashMap<Vec<Identity>, usize>,
 }
 impl Eq for Identity {}
@@ -1071,6 +1075,8 @@ impl Engine {
     // A call given values only the run knows. Made again with the same types
     // while that call is computing, it is a value of a type of its own:
     // recursion on what the run alone knows would never reach its base case.
+    // (What is known is of the same types then too: rev [] xs calls
+    // rev [x] xs, whose accumulator is no longer empty.)
     // Made again with the same arguments after, it is the value that call
     // gave (mag v > 1 ? 1 / mag v : 0 divides by the Float it compared).
     // Otherwise it is entered, and recorded unless only looking.
@@ -1080,6 +1086,7 @@ impl Engine {
         }
         let mut shapes = vec![];
         let mut unknown = false;
+        let mut shown = vec![];
         for a in args {
             // (Looking, not deciding: an argument the function never reads
             // may fail or never finish, which is no failure here.)
@@ -1104,7 +1111,10 @@ impl Engine {
                     unknown = true;
                     shapes.push("unknown".into());
                 }
-                _ => shapes.push("=".into()),
+                other => {
+                    shapes.push("=".into());
+                    shown.extend(other);
+                }
             }
         }
         if !unknown {
@@ -1113,8 +1123,9 @@ impl Engine {
         let same: Vec<Identity> = args.iter().map(|a| self.identity(a)).collect();
         let Some(c) = &mut self.checking else { return Ok(Call::Plain) };
         let looking = c.looking;
+        let key = (function, shapes);
         let Calls { values, alike } = &mut c.entered;
-        let calls = alike.entry((function, shapes)).or_default();
+        let calls = alike.entry(key.clone()).or_default();
         let state = |n: &usize| match &values[*n] {
             Some(v) => match &**v {
                 Value::Thunk(cell, _) => match &*cell.borrow() {
@@ -1126,24 +1137,79 @@ impl Engine {
             },
             None => (true, false),
         };
-        calls.open.retain(|n| !state(n).1);
-        if calls.open.iter().any(|n| state(n).0) {
+        calls.open.retain(|(n, _)| !state(n).1);
+        let mut busy: Vec<Vec<V>> = calls.open.iter().filter(|(n, _)| state(n).0).map(|(_, shown)| shown.clone()).collect();
+        busy.extend(c.spine.iter().flatten().filter(|(k, _)| *k == key).map(|(_, shown)| shown.clone()));
+        if !busy.is_empty() && self.alike_types(&busy, &shown) {
             // (Still that function given these: what is asked of it is
             // asked of them.)
             let terms = args.iter().map(|a| self.argument_term(a)).collect();
             let t = self.fresh_var();
             return Ok(Call::Known(of_term(t, call_term(&format!("${function}"), terms))));
         }
+        let Some(c) = &mut self.checking else { return Ok(Call::Plain) };
+        let Calls { values, alike } = &mut c.entered;
+        let calls = alike.entry(key.clone()).or_default();
         if let Some(v) = calls.given.get(&same).and_then(|n| values[*n].clone()) {
             return Ok(Call::Known(v));
         }
         if looking {
             return Ok(Call::Plain);
         }
+        if let Some(spine) = &mut c.spine {
+            spine.push((key, shown.clone()));
+        }
         values.push(None);
-        calls.open.push(values.len() - 1);
+        calls.open.push((values.len() - 1, shown));
         calls.given.insert(same, values.len() - 1);
         Ok(Call::Entered(values.len() - 1))
+    }
+    // A part of a list read through, forced: a call that gave an earlier part,
+    // made again for this one with arguments of the same types, is still
+    // that call (zw (x :: xs) = x :: zw xs over a list only the run knows
+    // would be read for ever).
+    pub(super) fn force_spine(&mut self, v: &V, spine: &mut Vec<Made>) -> Result<V> {
+        let was = self.checking.as_mut().map(|c| c.spine.replace(std::mem::take(spine)));
+        let r = self.force(v);
+        if let (Some(c), Some(was)) = (&mut self.checking, was) {
+            *spine = std::mem::replace(&mut c.spine, was).unwrap_or_default();
+        }
+        r
+    }
+    // Whether values are of the types of those one of these calls was given.
+    fn alike_types(&mut self, calls: &[Vec<V>], shown: &[V]) -> bool {
+        let shapes = |e: &mut Engine, vs: &[V]| -> Vec<String> { vs.iter().map(|v| {
+            let t = e.argument_type(v).ok().flatten();
+            t.map_or("_".into(), |t| e.type_shape(&t, 0))
+        }).collect() };
+        if shown.is_empty() {
+            return true;
+        }
+        let given = shapes(self, shown);
+        calls.iter().any(|c| shapes(self, c) == given)
+    }
+    // A type, whatever the length of the lists in it. (Within a few levels: a
+    // recursion may nest its accumulator without end, f [acc].)
+    fn type_shape(&mut self, t: &V, depth: usize) -> String {
+        let t = self.decided_type(t);
+        if depth == 3 {
+            return "_".into();
+        }
+        let mut parts = std::collections::BTreeSet::new();
+        let mut at = t.clone();
+        for _ in 0..300 {
+            let Value::Cons(h, rest) = &*at.clone() else { break };
+            let item = self.part_known(h).unwrap_or_else(|_| h.clone());
+            parts.insert(self.type_shape(&item, depth + 1));
+            match self.force(rest) {
+                Ok(rest) => at = rest,
+                Err(_) => break,
+            }
+        }
+        match parts.is_empty() {
+            true => show::render(self, &t, false).unwrap_or("_".into()),
+            false => format!("List {parts:?}"),
+        }
     }
     // What a function argument gives values of the types a signature's
     // function parameter takes, where they are decided: its result's type,
@@ -1960,6 +2026,42 @@ impl Engine {
                 .hint(format!("test its length first (length xs == {wanted} ? ... : ...), or mark it Dynamic")));
         }
         Ok(Some(of_term(t.clone(), term)))
+    }
+
+    // The name a probed parameter's type gives its length, n for (xs : Vect n
+    // a), bound to that length; one bound already, by a parameter before it,
+    // is as much: the condition that says so.
+    pub(super) fn length_named(&mut self, p: &Pattern, new: &[Rc<str>], here: &Env) -> Result<Option<Rc<Term>>> {
+        let Some((family, arguments, value)) = super::proofs::typed_pattern(p) else { return Ok(None) };
+        let (Some(name), Some(t)) = (arguments.first().and_then(super::proofs::lower), here.get(&family)) else { return Ok(None) };
+        if !matches!(self.force(&t).as_deref(), Ok(Value::Type(u)) if u.counts == Some(1)) {
+            return Ok(None);
+        }
+        let Some(length) = self.pattern_length(&value, here) else { return Ok(None) };
+        if new.contains(&name) {
+            here.set(&name, of_term(type_named("Int"), length));
+            return Ok(None);
+        }
+        let Some(n) = here.get(&name) else { return Ok(None) };
+        let n = self.argument_term(&n);
+        Ok(Some(call_term("intrinsics.eq", vec![n, length])))
+    }
+    // The length of the lists a pattern takes, whose names are bound here.
+    fn pattern_length(&mut self, p: &Pattern, here: &Env) -> Option<Rc<Term>> {
+        match p {
+            Pattern::List(items) => Some(known_term(items.len().to_string())),
+            Pattern::Cons { tail, op: None, .. } => {
+                let rest = self.pattern_length(tail, here)?;
+                Some(call_term("intrinsics.add", vec![rest, known_term("1".into())]))
+            }
+            Pattern::As { left, right } => self.pattern_length(right, here).or_else(|| self.pattern_length(left, here)),
+            Pattern::Guarded { value, .. } => self.pattern_length(value, here),
+            Pattern::Var(n) => {
+                let v = here.get(n)?;
+                Some(call_term("length", vec![self.argument_term(&v)]))
+            }
+            _ => None,
+        }
     }
 
     // A list the check knows ascribed a Vect of a length it does not (one the

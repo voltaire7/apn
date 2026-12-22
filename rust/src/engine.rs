@@ -508,7 +508,8 @@ impl Engine {
     // (open: a list's items not shown are code, which may read a name that
     // only code joined before them binds: f u = [n + 1].)
     fn read_through(&mut self, v: &V, open: bool, within: &mut Vec<usize>) -> Result<()> {
-        let mut at = match self.force(v) {
+        let mut spine = vec![];
+        let mut at = match self.force_spine(v, &mut spine) {
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => return Ok(()),
             r => r?,
         };
@@ -517,7 +518,7 @@ impl Engine {
             if !written.is_some_and(|(e, env)| unbound_expr(&e, &mut vec![], &env, self).is_some()) {
                 self.read_through(&h, open, within)?;
             }
-            at = match self.force(&t) {
+            at = match self.force_spine(&t, &mut spine) {
                 Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => return Ok(()),
                 r => r?,
             };
@@ -587,24 +588,29 @@ impl Engine {
                 continue;
             }
             let here = parameters(&at);
+            let mut lengths = vec![];
             for p in &params {
                 // (A name a parameter before it bound stays what it is, as one
                 // its type mentions and the program defines does.)
                 let types = free_heads(p);
                 let bound: Vec<Rc<str>> = pattern_names(p).into_iter().filter(|n| !here.vars.borrow().contains_key(n) && !types.contains(n)).collect();
                 let captured: Vec<Rc<str>> = types.into_iter().filter(|n| here.get(n).is_none()).collect();
-                for n in bound {
-                    here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
+                for n in &bound {
+                    here.set(n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
                 }
                 // (A name a type captures is a type no one knows: what is
                 // wrong whatever it is, 5 : List a, is wrong.)
-                for n in captured {
+                for n in &captured {
                     let t = self.fresh_var();
-                    here.set(&n, t);
+                    here.set(n, t);
                 }
                 self.bind_parts(p, None, &here)?;
+                lengths.extend(self.length_named(p, &[bound, captured].concat(), &here)?);
             }
             self.probe(&mut |e: &mut Engine| {
+                if let Some(c) = &mut e.checking {
+                    c.facts.extend(lengths.iter().map(|t| (t.clone(), true)));
+                }
                 let v = e.eval(&body, &here)?;
                 if let Some(f) = &makes {
                     e.makes(f, &v)?;
@@ -13572,6 +13578,9 @@ struct Checking {
     // function, the types and arguments it was given, and the value it gave
     // (typed::repeated_call).
     entered: typed::Calls,
+    // Reading a list through, the calls that gave the part of it read so far
+    // (see force_spine).
+    spine: Option<Vec<typed::Made>>,
     // Looking at a value apart (see look): the calls it makes are not the
     // program's, so none is recorded.
     looking: bool,

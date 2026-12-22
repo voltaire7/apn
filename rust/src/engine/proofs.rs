@@ -5,7 +5,8 @@
 // makes n one more than r's), and a number is its own index: f 0 = [] claims
 // Vect n for n = 0, f (n - 1) makes n - 1 items. A recursive call whose arguments shrink is
 // assumed to meet the claim of the clause it takes, one case per clause
-// (induction). A claim that differs from its body's index by a constant in a
+// (induction); a name for a constructor or for a function that claims nothing
+// is what it is bound to. A claim that differs from its body's index by a constant in a
 // case that can happen is wrong: the static run reports it at the definition.
 // Anything else is left to the claim's own check. Never evaluates APN.
 use super::*;
@@ -65,6 +66,7 @@ fn spine(e: &E) -> (E, Vec<E>) {
             let rest = Rc::new(Expr::List { v: v[1..].to_vec(), types: false });
             return (var_expr("Cons"), vec![v[0].clone(), rest]);
         }
+        Expr::Binop { op, l, r, reassociate: false } => return (var_expr(op), vec![l.clone(), r.clone()]),
         _ => {}
     }
     let mut args = vec![];
@@ -88,7 +90,7 @@ fn claim_spine(e: &E) -> (E, Vec<E>) {
         _ => spine(&e),
     }
 }
-fn lower(e: &E) -> Option<Rc<str>> {
+pub(super) fn lower(e: &E) -> Option<Rc<str>> {
     match &*unwrap(e) {
         Expr::Var(n) if n.starts_with(char::is_lowercase) => Some(n.clone()),
         _ => None,
@@ -102,7 +104,7 @@ fn head_name(e: &E) -> Option<Rc<str>> {
 }
 
 // A typed pattern (p : T): T's name, its arguments as expressions, and p.
-fn typed_pattern(p: &Pattern) -> Option<(Rc<str>, Vec<E>, Pattern)> {
+pub(super) fn typed_pattern(p: &Pattern) -> Option<(Rc<str>, Vec<E>, Pattern)> {
     match p {
         Pattern::TypeBind { value, .. } => typed_pattern(value),
         Pattern::Schema { type_, value, .. } => {
@@ -164,6 +166,71 @@ fn alternatives(c: &Clause) -> Option<Vec<Clause>> {
         }
         (found == 1).then(|| Clause { params, body: made, guard: c.guard.clone().or(guard.clone()) })
     }).collect()
+}
+// Code, and a pattern, with the names of constructors as the constructors are
+// named (c x r is Cons x r after c = (::)).
+fn named(e: &E, names: &HashMap<Rc<str>, Rc<str>>) -> E {
+    let e = crate::ast::map_children(e, &mut |c| named(c, names));
+    match &*e {
+        Expr::Binop { op, l, r, reassociate: false } if names.contains_key(op) => {
+            let given = |f: E, a: &E| -> E { Rc::new(Expr::App { f, a: a.clone(), ascribed: false, types: false, field: false }) };
+            given(given(var_expr(&names[op]), l), r)
+        }
+        _ => e,
+    }
+}
+fn named_pattern(p: &Pattern, names: &HashMap<Rc<str>, Rc<str>>) -> Pattern {
+    let within = |p: &Pattern| Box::new(named_pattern(p, names));
+    match p {
+        Pattern::Constr { tag, args, typed, head } => Pattern::Constr {
+            tag: names.get(tag).unwrap_or(tag).clone(),
+            args: args.iter().map(|a| named_pattern(a, names)).collect(),
+            typed: *typed,
+            head: *head,
+        },
+        Pattern::Cons { head, tail, op: Some(op) } if names.contains_key(op) => {
+            Pattern::Constr { tag: names[op].clone(), args: vec![*within(head), *within(tail)], typed: false, head: false }
+        }
+        Pattern::Cons { head, tail, op } => Pattern::Cons { head: within(head), tail: within(tail), op: op.clone() },
+        Pattern::As { left, right } => Pattern::As { left: within(left), right: within(right) },
+        Pattern::TypeBind { name, value } => Pattern::TypeBind { name: name.clone(), value: within(value) },
+        Pattern::Schema { type_, value, written_first } => Pattern::Schema { type_: type_.clone(), value: within(value), written_first: *written_first },
+        _ => p.clone(),
+    }
+}
+fn pattern_tags(p: &Pattern, out: &mut Vec<Rc<str>>) {
+    match p {
+        Pattern::Constr { tag, args, .. } => {
+            out.push(tag.clone());
+            args.iter().for_each(|a| pattern_tags(a, out));
+        }
+        Pattern::Cons { head, tail, op } => {
+            out.extend(op.clone());
+            pattern_tags(head, out);
+            pattern_tags(tail, out);
+        }
+        Pattern::As { left, right } => {
+            pattern_tags(left, out);
+            pattern_tags(right, out);
+        }
+        Pattern::TypeBind { value, .. } | Pattern::Schema { value, .. } => pattern_tags(value, out),
+        _ => {}
+    }
+}
+// What a clause gives: the value its claim is made of, or all of its body.
+fn given_body(c: &Clause) -> E {
+    match &*unwrap(&c.body) {
+        Expr::App { a, ascribed: true, .. } => a.clone(),
+        _ => c.body.clone(),
+    }
+}
+// The names a clause's body reads from outside it, as call_heads finds them.
+fn outer_heads(c: &Clause) -> Vec<Rc<str>> {
+    let bound: Vec<Rc<str>> = c.params.iter().flat_map(pattern_names).collect();
+    let mut heads = vec![];
+    call_heads(&given_body(c), &mut heads);
+    heads.retain(|h| !bound.contains(h));
+    heads
 }
 // A parameter whose value a match takes apart: name, then the pattern.
 fn narrowed(p: &Pattern, name: &Rc<str>, to: &Pattern, found: &mut usize) -> Pattern {
@@ -294,7 +361,9 @@ struct Prover<'a> {
     clauses: &'a [Clause],
     families: HashMap<Rc<str>, DataDef>,
     positions: HashMap<Rc<str>, Vec<usize>>,
-    proven: &'a HashMap<Rc<str>, Vec<Clause>>,
+    // The functions called, by name: those whose claims are proven, and those
+    // that claim nothing, each call of which is its body.
+    callees: &'a HashMap<Rc<str>, Vec<Clause>>,
     // Every mention of the function in its clauses is a call.
     direct: bool,
 }
@@ -620,6 +689,9 @@ impl<'a> Prover<'a> {
                         continue;
                     }
                     for o in self.outcomes(&args[n], world.clone(), depth + 1)? {
+                        if o.family != tagged {
+                            return None;
+                        }
                         let mut f = fields.clone();
                         f.push(Some(o.index));
                         next.push((o.world, f));
@@ -644,7 +716,7 @@ impl<'a> Prover<'a> {
             }
             self.clauses
         } else {
-            self.proven.get(&head)?
+            self.callees.get(&head)?
         };
         if callee.is_empty() || args.len() != callee[0].params.len() {
             return None;
@@ -683,15 +755,14 @@ impl<'a> Prover<'a> {
         }
         let mut result = vec![];
         for (j, c) in callee.iter().enumerate() {
-            let claim = self.claim_of(c)?;
+            let claim = self.claim_of(c);
+            if claim.is_none() && recursive {
+                return None;
+            }
             // (The callee's names are its own.)
             let mut world = base.clone();
             let (names, values) = (std::mem::take(&mut world.names), std::mem::take(&mut world.values));
             let (mut world, _) = self.begin(c, world, Some(&given));
-            let own = world.names.clone();
-            let index: Index = self.positions[&claim.family].iter().map(|&i| self.affine(claim.args.get(i)?, &mut |n| own.get(n).cloned())).collect();
-            world.names = names;
-            world.values = values;
             if world.impossible {
                 continue;
             }
@@ -706,7 +777,19 @@ impl<'a> Prover<'a> {
             if recursive {
                 world.assumed.push(j);
             }
-            result.push(Outcome { world, family: claim.family, index });
+            let gives = match claim {
+                Some(claim) => {
+                    let own = world.names.clone();
+                    let index = self.positions[&claim.family].iter().map(|&i| self.affine(claim.args.get(i)?, &mut |n| own.get(n).cloned())).collect();
+                    vec![Outcome { world, family: claim.family, index }]
+                }
+                None => self.outcomes(&c.body, world, depth + 1)?,
+            };
+            result.extend(gives.into_iter().map(|mut o| {
+                o.world.names = names.clone();
+                o.world.values = values.clone();
+                o
+            }));
         }
         Some(result)
     }
@@ -772,9 +855,7 @@ fn call_heads(e: &E, out: &mut Vec<Rc<str>>) {
         return;
     }
     let (head, args) = spine(&e);
-    if !args.is_empty() {
-        out.extend(head_name(&head));
-    }
+    out.extend(head_name(&head));
     for a in &args {
         call_heads(a, out);
     }
@@ -838,27 +919,96 @@ impl Engine {
         out
     }
 
-    // The functions the clauses call whose own claims are proven, by name.
-    fn proven_callees(&mut self, clauses: &[Clause], env: &Env, busy: &mut Vec<Rc<str>>) -> HashMap<Rc<str>, Vec<Clause>> {
-        let mut called = vec![];
-        for c in clauses {
-            let bound: Vec<Rc<str>> = c.params.iter().flat_map(pattern_names).collect();
-            let mut heads = vec![];
-            call_heads(&claim_spine(&c.body).1.last().cloned().unwrap_or_else(|| c.body.clone()), &mut heads);
-            called.extend(heads.into_iter().filter(|h| !bound.contains(h)));
+    // What a name is bound to, within a few steps: a constructor or a function
+    // under another name.
+    fn bound_to(&mut self, name: &Rc<str>, env: &Env) -> Option<V> {
+        let v = env.get(name)?;
+        self.with_steps(typed::LOOK_STEPS, |e| e.look(&v)).ok()
+    }
+    // The clauses a function is, as written_clauses gives them, each
+    // constructor under its own name.
+    fn canonical(&mut self, clauses: &[Clause], env: &Env) -> Vec<Clause> {
+        let clauses = written_clauses(clauses);
+        let mut met = vec![];
+        for c in &clauses {
+            met.extend(outer_heads(c));
+            c.params.iter().for_each(|p| pattern_tags(p, &mut met));
         }
+        met.sort();
+        met.dedup();
+        let mut names: HashMap<Rc<str>, Rc<str>> = HashMap::new();
+        for n in met {
+            let tag: Rc<str> = match self.bound_to(&n, env).as_deref() {
+                Some(Value::Native(Native { kind: NativeKind::Constructor { tag, .. }, .. }, a)) if a.is_empty() => tag.clone(),
+                Some(Value::Native(Native { kind: NativeKind::Named(k), .. }, a)) if a.is_empty() && &**k == "intrinsics.cons" => "Cons".into(),
+                Some(Value::Variant { tag, fields, .. }) if fields.is_empty() => tag.clone(),
+                Some(Value::Nil) => "Nil".into(),
+                _ => continue,
+            };
+            if tag != n {
+                names.insert(n, tag);
+            }
+        }
+        if names.is_empty() {
+            return clauses;
+        }
+        clauses.into_iter().map(|c| {
+            let mut free = names.clone();
+            c.params.iter().flat_map(pattern_names).for_each(|n| { free.remove(&n); });
+            Clause {
+                params: c.params.iter().map(|p| named_pattern(p, &names)).collect(),
+                body: named(&crate::ast::rename_free(&c.body, &free), &free),
+                guard: c.guard,
+            }
+        }).collect()
+    }
+
+    // The functions the clauses call that a proof reads: those whose own
+    // claims are proven, and those that claim nothing, read as their bodies.
+    fn callees(&mut self, clauses: &[Clause], env: &Env, busy: &mut Vec<Rc<str>>) -> HashMap<Rc<str>, Vec<Clause>> {
         let mut out = HashMap::new();
-        for h in called {
-            if out.contains_key(&h) || busy.contains(&h) {
-                continue;
-            }
-            let Some(v) = env.get(&h) else { continue };
-            let Value::Clauses(f, applied) = &*v else { continue };
-            if applied.is_empty() && f.fallback.is_none() && self.index_claims(&h, &f.clauses, &f.env, busy).1 {
-                out.insert(h, written_clauses(&f.clauses));
-            }
+        for h in clauses.iter().flat_map(outer_heads) {
+            self.callee(&h, env, busy, &mut out);
         }
         out
+    }
+    fn callee(&mut self, h: &Rc<str>, env: &Env, busy: &mut Vec<Rc<str>>, out: &mut HashMap<Rc<str>, Vec<Clause>>) {
+        if out.contains_key(h) || busy.contains(h) {
+            return;
+        }
+        let Some(v) = self.bound_to(h, env) else { return };
+        let Value::Clauses(f, applied) = &*v else { return };
+        if !applied.is_empty() || f.fallback.is_some() {
+            return;
+        }
+        let clauses = self.canonical(&f.clauses, &f.env);
+        let families = self.indexed_families(&clauses, &f.env);
+        let claims = clauses.iter().any(|c| head_name(&claim_spine(&c.body).0).is_some_and(|t| families.contains_key(&t)));
+        if claims {
+            if self.index_claims(h, &f.clauses, &f.env, busy).1 {
+                out.insert(h.clone(), clauses);
+            }
+            return;
+        }
+        // (Each name its body reads is what it is to the caller, or the proof
+        // would read another; one being proven proves nothing here.)
+        busy.push(h.clone());
+        let read = clauses.iter().flat_map(outer_heads).all(|n| {
+            if busy.contains(&n) {
+                return false;
+            }
+            if let (Some(a), Some(b)) = (f.env.get(&n), env.get(&n)) {
+                if Rc::ptr_eq(&a, &b) {
+                    self.callee(&n, env, busy, out);
+                    return true;
+                }
+            }
+            matches!(&*n, "Cons" | "Nil")
+        });
+        busy.pop();
+        if read {
+            out.insert(h.clone(), clauses);
+        }
     }
 
     // A wrong claim of a function just defined, whether or not anything calls
@@ -878,7 +1028,8 @@ impl Engine {
     // clause's claim was proven (a later function may then use them).
     // busy: the functions being proven, which prove nothing for each other.
     fn index_claims(&mut self, name: &Rc<str>, clauses: &[Clause], env: &Env, busy: &mut Vec<Rc<str>>) -> (Option<ClaimFailure>, bool) {
-        let clauses = &written_clauses(clauses)[..];
+        let written = written_clauses(clauses);
+        let clauses = &self.canonical(clauses, env)[..];
         let families = self.indexed_families(clauses, env);
         if families.is_empty() {
             return (None, false);
@@ -914,14 +1065,14 @@ impl Engine {
             return (None, false);
         }
         let nothing = HashMap::new();
-        let mut prover = Prover { name: name.clone(), clauses, families, positions, proven: &nothing, direct: false };
+        let mut prover = Prover { name: name.clone(), clauses, families, positions, callees: &nothing, direct: false };
         if !clauses.iter().any(|c| prover.claim_of(c).is_some()) {
             return (None, false);
         }
         busy.push(name.clone());
-        let proven = self.proven_callees(clauses, env, busy);
+        let callees = self.callees(clauses, env, busy);
         busy.pop();
-        prover.proven = &proven;
+        prover.callees = &callees;
         let mut calls = vec![];
         let mut direct = true;
         for c in clauses {
@@ -982,7 +1133,7 @@ impl Engine {
                     let shown: Vec<String> = claim.args.iter().map(|a| wrap(&text(a))).collect();
                     errors.push((n, o.world.assumed.clone(), ClaimFailure {
                         message: format!("the claim {} {} does not hold: {when}{differs}", claim.family, shown.join(" ")),
-                        at: c.body.clone(),
+                        at: written[n].body.clone(),
                     }));
                 }
             }

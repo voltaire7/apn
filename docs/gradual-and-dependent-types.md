@@ -462,7 +462,10 @@ pattern refines its parameter's index: `VNil` makes `n` zero, and `VCons x r`
 makes it one more than `r`'s. A recursive call meets the claim of the clause
 it takes, one case per clause, but only where one argument position shrinks
 (a part of the parameter's pattern, like `r`) in every recursive call. A
-function whose clauses are all proven gives its claim to later callers, too.
+function whose clauses are all proven gives its claim to later callers, too;
+one that claims nothing gives what its body does (`two x r = VCons x (VCons x r)`
+adds two), and a constructor under another name (`c = VCons`, `c = (::)`) is
+that constructor.
 A claim that differs from its body by a constant, in a case that can happen,
 is a static error at the definition, whether or not anything calls it:
 
@@ -479,7 +482,9 @@ recursion that does not shrink, a body it cannot follow) is no error at the
 definition: each call's result is checked against the claim.
 
 A vector's pattern is `(xs : Vec n a)`, which binds `n` and `a` (see
-[patterns](semantics.md#patterns-variants-and-scope)).
+[patterns](semantics.md#patterns-variants-and-scope)). `n` is the vector's
+length in the check too: a clause taking `[]` may give a `Vect n a` of no
+items, and two parameters `Vect n a` and `Vect n b` are of one length.
 
 ## Inferring arguments from a vector pattern
 
