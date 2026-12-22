@@ -442,7 +442,7 @@ impl Engine {
     }
 
     // A type with its variables, where decided, as what they turned out to be.
-    fn decided_type(&self, t: &V) -> V {
+    pub(super) fn decided_type(&self, t: &V) -> V {
         let mut t = t.clone();
         while let Some(id) = var_id(&t) {
             match self.checking.as_ref().and_then(|c| c.vars.get(id).cloned().flatten()) {
@@ -1923,7 +1923,7 @@ fn is_named(t: &V, name: &str) -> bool {
     matches!(&**t, Value::Type(u) if &*u.name == name && u.family.is_none() && u.arguments.is_empty())
 }
 // The type a family's values are of, its arguments open.
-fn family_type(f: &Rc<Family>) -> V {
+pub(super) fn family_type(f: &Rc<Family>) -> V {
     Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })))
 }
 // A type variable as a type value writes it: _, or a lowercase name nothing

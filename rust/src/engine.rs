@@ -5211,6 +5211,15 @@ impl Engine {
                             return err(format!("no overload accepts {t}"));
                         }
                     }
+                    // (One type written, and not the argument's: [a] given 5.)
+                    if let ([Clause { params, .. }], [x]) = (cf.clauses.as_slice(), args.as_slice()) {
+                        if let [Pattern::Schema { type_, value, .. }] = params.as_slice() {
+                            if matches!(&**value, Pattern::Var(_)) {
+                                let given = self.checker_type(x)?;
+                                return err(format!("cannot use {given} where {} is required", crate::printer::source(type_)));
+                            }
+                        }
+                    }
                     return err(format!("no clause of '{}' matches these arguments", cf.name));
                 }
                 Err(runtime(format!("no clause of '{}' matches the given arguments", cf.name)).hint("the definition's patterns don't cover this input"))
@@ -6500,6 +6509,24 @@ impl Engine {
                 self.matches(value, v, env, binds)
             }
             Pattern::Schema { type_, value, .. } if free_head(type_).is_some_and(|h| env.get(&h).is_none() && !binds.iter().any(|(n, _)| *n == h)) => {
+                // (Given a value that is no type, t is the head of its type:
+                // (x : t a) given Some 1 binds t to Option.)
+                let given = match self.force(v) {
+                    Err(e) if e.kind == Kind::Unknown => false,
+                    x => matches!(&*x?, Value::Type(_)),
+                };
+                if !given {
+                    let mut takes = 0;
+                    let mut head = parser::bare_type(type_);
+                    while let Expr::App { f, .. } = &*head.clone() {
+                        takes += 1;
+                        head = f.clone();
+                    }
+                    let Some((head, _)) = self.head_of(v, takes)? else { return Ok(false) };
+                    let Some(head) = head else { return self.matches(value, v, env, binds) };
+                    binds.push((free_head(type_).unwrap(), head));
+                    return self.matches(p, v, env, binds);
+                }
                 // (The same written as a lambda's parameter: t x -> ... is
                 // (x : t), t free.)
                 let mut args = vec![];
@@ -7366,6 +7393,33 @@ impl Engine {
     }
     // A type value taken apart by a pattern headed by a free name: the
     // name binds the type's head, the patterns after it its arguments.
+    // The head of a value's type that takes n arguments or more, and how many
+    // more (Option of Some 1; Result, one more, for f a); no head where it is
+    // undecided (return 1, a value only the run knows). None: no such type.
+    fn head_of(&mut self, v: &V, n: usize) -> Result<Option<(Option<V>, usize)>> {
+        let head = match self.force(v) {
+            Ok(x) => match &*x {
+                Value::Pending(_) => return Ok(Some((None, 0))),
+                Value::Io(_) => Some(type_named("IO")),
+                Value::Nil | Value::Cons(..) | Value::Range(..) | Value::Str(..) => Some(type_named("List")),
+                Value::Variant { family: Some(f), .. } => Some(typed::family_type(f)),
+                _ => {
+                    let t = self.type_of(&x)?;
+                    applied_to(&t)
+                }
+            },
+            Err(e) if e.kind == Kind::Unknown => {
+                let Some(t) = e.typed.map(|t| self.decided_type(&t)) else { return Ok(Some((None, 0))) };
+                if takes_any(&t) || !matches!(&*t, Value::Type(u) if !u.name.starts_with('?')) {
+                    return Ok(Some((None, 0)));
+                }
+                applied_to(&t)
+            }
+            Err(e) => return Err(e),
+        };
+        let takes = |t: &V| if let Value::Type(u) = &**t { type_arity(u) } else { 0 };
+        Ok(head.filter(|t| takes(t) >= n).map(|t| (Some(t.clone()), takes(&t) - n)))
+    }
     fn type_apart(&mut self, tag: &Rc<str>, args: &[Pattern], v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
         let x = self.force(v)?;
         let (head, arguments) = if let Some((name, written, made)) = self.written_type(&x) {
@@ -8212,9 +8266,22 @@ impl Engine {
             }
             return Ok(Some(made));
         }
-        // (A type variable takes any value.)
-        if lower(&ty.name) && ty.family.is_none() && ty.arguments.is_empty() {
-            return Ok(Some(v.clone()));
+        // (A type variable takes any value; one given arguments, f a, one of
+        // a type so applied: List a, Option a.)
+        if lower(&ty.name) && ty.family.is_none() {
+            if ty.arguments.is_empty() {
+                return Ok(Some(v.clone()));
+            }
+            return match self.head_of(v, ty.arguments.len())? {
+                None => Ok(None),
+                Some((None, _)) => Ok(Some(v.clone())),
+                Some((Some(mut t), missing)) => {
+                    for a in ty.arguments.iter().cloned().chain(std::iter::repeat_with(|| type_named("_")).take(missing)) {
+                        t = self.apply_value(&t, a)?;
+                    }
+                    self.member(&t, v)
+                }
+            };
         }
         if !ty.choices.is_empty() && ty.refine.is_none() && self.list_shaped(&t)? {
             return Ok(self.shape_member(&t, v, &mut HashSet::new())?.then(|| v.clone()));
@@ -12742,6 +12809,14 @@ fn shallow_copy(v: &V) -> V {
     })
 }
 
+// An applied type's head (Vect 2 Int is a List).
+fn applied_to(t: &V) -> Option<V> {
+    match &**t {
+        Value::Type(u) if u.counts.is_some() => Some(type_named("List")),
+        Value::Type(u) if !u.arguments.is_empty() => Some(Rc::new(Value::Type(Rc::new(TypeV { arguments: vec![], ..clone_type(u) })))),
+        _ => None,
+    }
+}
 // How many type parameters a type still takes: Option 1, Option Int none,
 // HashMap and a family of lists (Vect n a) 2, List and IO 1.
 pub fn type_arity(t: &TypeV) -> usize {
@@ -12969,7 +13044,7 @@ fn check_steps() -> Option<u64> {
 }
 // Whether a type is a variable (a) or _, which take any value as it is.
 fn takes_any(t: &Value) -> bool {
-    matches!(t, Value::Type(u) if lower(&u.name) || &*u.name == "_")
+    matches!(t, Value::Type(u) if u.arguments.is_empty() && (lower(&u.name) || &*u.name == "_"))
 }
 const PROBE_STEPS: u64 = 100_000;
 // A failure of a value (its length, its range, a call that fails on it),

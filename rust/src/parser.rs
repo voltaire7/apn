@@ -3065,8 +3065,13 @@ impl Parser {
         let body = if k < arity || is_function_type(&result) {
             let fresh = self.fresh_name();
             declared(clause.body, result, fresh)
-        } else if !free.is_empty() || matches!(&*result, Expr::Placeholder) {
+        } else if matches!(&*bare_type(&result), Expr::Placeholder | Expr::Var(_)) && (!free.is_empty() || matches!(&*bare_type(&result), Expr::Placeholder)) {
             clause.body
+        } else if !free.is_empty() {
+            // (Its variables take what the value has, as a parameter's do:
+            // List a is a list, whatever its items.)
+            let fresh = self.fresh_name();
+            ascribed_app(rc(Expr::PatternLambda { params: vec![typed_pattern(pvar(&fresh), result)], body: var(&fresh), guard: None }), clause.body)
         } else {
             ascribed_app(result, clause.body)
         };

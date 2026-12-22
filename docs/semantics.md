@@ -2386,8 +2386,11 @@ accepts `map` and checks each use: the checker rejects `m (* 2) 5` (cannot use
 Int where f a is required). Applied to more types, it fills the first
 parameters in order: `f a e` is `Result a e` (but not `List a` or `Option a`),
 so `(a -> b) -> f a e -> f b e` maps a Result (a function type's parameter
-reads as the type it spells, `f a e`).
-Headed by a name bound to nothing, such a pattern takes a type apart, as
+reads as the type it spells, `f a e`). A parameter so typed binds `f` to the
+head of its value's type, and later ones keep it: after `g : m a -> (a -> m b)
+-> m b`, `g (Some 1)` binds `m` to `Option`. A signature's result is checked the
+same way, whatever variables it names (`f : Int -> List a` gives lists).
+Given a type instead of a value, such a pattern takes the type apart, as
 `(Option t)` matches a type value: each name binds the type's part in its
 place, and a literal must equal it, so `(t1 1 t2 -> print [t1,t2]) (Vect 1 Int)`
 prints `[Vect,Int]` (and `withFile "notes" file -> ...` is such a lambda). A

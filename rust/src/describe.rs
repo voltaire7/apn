@@ -244,8 +244,12 @@ impl<'a> D<'a> {
     fn widened(&mut self, a: usize, b: usize, choices: Vec<usize>) -> usize {
         let copies: Vec<usize> = choices.iter().map(|c| if *c == a || *c == b { self.add(self.s[*c].clone()) } else { *c }).collect();
         let u = self.add(S::Union(copies));
-        self.s[a] = S::Var(Some(u));
-        self.s[b] = S::Var(Some(u));
+        // (One the union holds deeper stays itself: no infinite type.)
+        for t in [a, b] {
+            if !self.occurs(t, u) {
+                self.s[t] = S::Var(Some(u));
+            }
+        }
         u
     }
     // x :: xs onto a list of known items is one item longer; onto any other
@@ -693,8 +697,14 @@ impl<'a> D<'a> {
             Expr::Block { stmts, .. } => {
                 let mut scope = locals.clone();
                 let mut result = self.named("[]", vec![]);
-                for s in stmts {
+                for (n, s) in stmts.iter().enumerate() {
                     match &**s {
+                        // (x <- m, then the rest, is m >>= x -> the rest.)
+                        Expr::PatDef { pattern, value, eager: true, update: None } if n + 1 < stmts.len() => {
+                            let rest = Rc::new(Expr::Block { stmts: stmts[n + 1..].to_vec(), style: '{' });
+                            let then = Rc::new(Expr::PatternLambda { params: vec![pattern.clone()], body: rest, guard: None });
+                            return self.operator(">>=", value, &then, env, &scope);
+                        }
                         Expr::StmDef { name, clauses, .. } => {
                             let shapes: Vec<usize> = clauses.iter().map(|c| if c.params.is_empty() { self.expr(&c.body, env, &scope) } else { self.function(&c.params, &c.body, env, &[], &scope) }).collect();
                             let t = self.join(shapes);
