@@ -1300,6 +1300,35 @@ impl Engine {
         Ok(Some((of_type(item), of_type(list))))
     }
 
+    // Whether a pattern takes only values of a type apart from that of a value
+    // only the run knows: Some x, or 1, given a String. (A variable no use has
+    // decided, or a Dynamic, may be any.)
+    pub(super) fn typed_apart(&mut self, p: &Pattern, v: &V, env: &Env) -> Result<bool> {
+        let takes = match p {
+            Pattern::Int(_) | Pattern::Float(_) | Pattern::Range { .. } => type_named("Number"),
+            Pattern::Bool(_) => type_named("Bool"),
+            Pattern::Char(_) => type_named("Char"),
+            Pattern::Str(_) => type_named("String"),
+            Pattern::Constr { tag, typed: false, .. } => {
+                let Some(made) = env.get(tag) else { return Ok(false) };
+                match self.force(&made).as_deref() {
+                    Ok(Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), .. }, .. }, _)) => {
+                        Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })))
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            _ => return Ok(false),
+        };
+        match self.force(v) {
+            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => {
+                let held = self.decided_type(&e.typed.unwrap());
+                Ok(self.allowed_types(&held).is_none() && !is_open(&held) && !self.overlaps(&held, &takes)?)
+            }
+            _ => Ok(false),
+        }
+    }
+
     // A typed pattern given a value only the run knows, decided by its type:
     // it takes a value of a type within its own, and none of a type apart
     // from it. (None: no such value, or one it may or may not take.)

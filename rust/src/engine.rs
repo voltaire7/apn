@@ -6157,6 +6157,9 @@ impl Engine {
                     }
                 }
             }
+            if self.typed_apart(p, v, env)? {
+                return Ok(false);
+            }
         }
         match p {
             Pattern::Wildcard => Ok(true),

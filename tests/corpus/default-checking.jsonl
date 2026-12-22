@@ -1013,3 +1013,4 @@
 {"test":"recursion that never ends is the run's","checked":true,"steps":[{"source":"print \"before\"\nf n = 1 + f n\nprint (f 1)","stdout":"before\n","error":"runtime: call stack overflow"}]}
 {"test":"code after a last value holding an action is checked: a function nothing calls","checked":true,"steps":[{"source":"std <- import \"std\"\n[..] = std.text\nf x = upper x + 1\n[act = print 1]","stdout":"","error":"type: operator '+' cannot combine String and Int"}]}
 {"test":"self-application of an unknown function is checked in bounded work","checked":true,"steps":[{"source":"Y f = (x -> f (x x)) (x -> f (x x))\nprint 1","stdout":"1\n"}]}
+{"test":"std's clauses of + hide no type error: a String is no Glsl","checked":true,"steps":[{"source":"std <- import \"std\"\nf (x : String) = x + 1\nprint 1","stdout":"","error":"type: operator '+' cannot combine String and Int"}]}
