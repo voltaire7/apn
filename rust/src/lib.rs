@@ -5,6 +5,10 @@
 // (Parts are built before the engine uses them.)
 #![allow(dead_code)]
 
+// The stack of a thread that runs programs: deep recursion is their right.
+#[cfg(not(target_arch = "wasm32"))]
+pub const STACK: usize = 4 << 30;
+
 pub mod ast;
 pub mod bigint;
 #[cfg(not(target_arch = "wasm32"))]

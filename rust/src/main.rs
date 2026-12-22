@@ -6,7 +6,7 @@ use apn::{cli, corpus, dump, highlight, parser};
 
 fn main() {
     // (Deep recursion is a program's right: the evaluator runs on a large stack.)
-    let worker = std::thread::Builder::new().stack_size(4 << 30).spawn(run).expect("a thread for the interpreter");
+    let worker = std::thread::Builder::new().stack_size(apn::STACK).spawn(run).expect("a thread for the interpreter");
     std::process::exit(worker.join().unwrap_or(101));
 }
 

@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub(crate) mod typed;
+mod proofs;
 mod solve;
 
 const DO_SOURCE: &str = include_str!("../../lib/std/do.apn");
@@ -615,6 +616,7 @@ impl Engine {
             || m.starts_with("elementwise '")
             || m == UNRESOLVED
             || m.starts_with("cannot show ")
+            || m.starts_with("the claim ")
             || m.starts_with("cannot use ") && (m.ends_with(" is required") || m.ends_with(")"));
         if let Some(rest) = m.strip_prefix("Vect length mismatch: ") {
             e.message = format!("length mismatch: {rest}");
@@ -1521,6 +1523,7 @@ impl Engine {
             }
             child.set(name, f.clone());
             self.bind_names(env, vec![(name.clone(), f.clone())]);
+            self.check_claims(name, &f)?;
             return Ok(f);
         }
         if upper(name) && clauses.len() > 1 {
@@ -1540,6 +1543,7 @@ impl Engine {
             let v = self.eval(body, &child)?;
             if matches!(&**body, Expr::Lambda { .. } | Expr::PatternLambda { .. }) {
                 child.set(name, v.clone());
+                self.check_claims(name, &v)?;
             }
             v
         } else {

@@ -455,8 +455,8 @@ app (VCons x r : Vec n a) (ys : Vec m a) = VCons x (app r ys) : Vec (n + m + 1) 
 
 The error names the clause whose claim is wrong, not one that only assumed
 it. What the proof cannot decide (a difference that depends on the indices, a
-recursion that does not shrink, a body it cannot follow) is a static error
-unless the claim is marked `Dynamic`.
+recursion that does not shrink, a body it cannot follow) is no error at the
+definition: each call's result is checked against the claim.
 
 A vector's pattern is `(xs : Vec n a)`, which binds `n` and `a` (see
 [patterns](semantics.md#patterns-variants-and-scope)).

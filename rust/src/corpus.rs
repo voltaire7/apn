@@ -6,6 +6,8 @@ use crate::engine::Engine;
 use crate::json::{self, Json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 // A fresh engine's run of the session: None where it reproduces it, else what
 // differs.
@@ -84,6 +86,30 @@ fn write_passing(path: &Path, passing: &BTreeMap<String, BTreeSet<usize>>) {
     std::fs::write(path, text).unwrap();
 }
 
+// Every session of the files replayed, over as many threads as the machine
+// runs at once: by file and line, what differs. (Each engine is its thread's
+// own; a session shares nothing with another.)
+fn replay_all(texts: &[String]) -> Vec<Vec<Option<String>>> {
+    let lines: Vec<(usize, usize, &str)> = texts.iter().enumerate().flat_map(|(f, t)| t.lines().enumerate().map(move |(n, l)| (f, n, l))).collect();
+    let results: Vec<Vec<Mutex<Option<String>>>> = texts.iter().map(|t| t.lines().map(|_| Mutex::new(None)).collect()).collect();
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let work = || {
+                while let Some((f, n, line)) = lines.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let Ok(session) = json::parse(line) else { continue };
+                    if session.get("typescriptOnly").is_none() {
+                        *results[*f][*n].lock().unwrap() = replay(&session);
+                    }
+                }
+            };
+            std::thread::Builder::new().stack_size(crate::STACK).spawn_scoped(scope, work).expect("a thread for the corpus");
+        }
+    });
+    results.into_iter().map(|f| f.into_iter().map(|r| r.into_inner().unwrap()).collect()).collect()
+}
+
 // Returns whether every listed session still passes.
 pub fn run(args: &[String]) -> bool {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -106,10 +132,11 @@ pub fn run(args: &[String]) -> bool {
     // inference, its count of unresolved boundaries, its wording, its display
     // and its limits. Kept as a record, not run.)
     let mut typescript: BTreeMap<String, usize> = BTreeMap::new();
-    for file in &files {
+    let texts: Vec<String> = files.iter().map(|f| std::fs::read_to_string(corpus.join(f)).unwrap()).collect();
+    let mut results = replay_all(&texts);
+    for ((file, text), wrong) in files.iter().zip(&texts).zip(&mut results) {
         let set = passing.entry(file.clone()).or_insert_with(BTreeSet::new);
         set.clear();
-        let text = std::fs::read_to_string(corpus.join(file)).unwrap();
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
             let session = json::parse(line).unwrap_or_else(|e| panic!("{}:{}: {}", file, n + 1, e));
             if let Some(kind) = session.get("typescriptOnly").and_then(|k| k.str()) {
@@ -117,12 +144,10 @@ pub fn run(args: &[String]) -> bool {
                 continue;
             }
             total += 1;
-            if std::env::var("APN_TRACE").is_ok() { eprintln!("{}:{}", file, n + 1); }
-            let wrong = replay(&session);
             if session.get("planned").is_some_and(|p| p.bool()) {
                 planned += 1;
             }
-            match wrong {
+            match wrong[n].take() {
                 None => {
                     passed += 1;
                     set.insert(n + 1);

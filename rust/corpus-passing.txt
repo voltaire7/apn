@@ -18,7 +18,7 @@ continuation-lines.jsonl 1-8
 conversion.jsonl 1-29
 core.jsonl 1-208
 declaration-forms.jsonl 1-14
-default-checking.jsonl 1-102 104-106 108-140 142-570 572-933 935-952 954-1006
+default-checking.jsonl 1-106 108-140 142-570 572-933 935-952 954-1006
 do.jsonl 1-40
 dollar-format.jsonl 1-21
 dotted-pattern.jsonl 1-66
@@ -40,7 +40,7 @@ html.jsonl 1-12
 http.jsonl 1-27
 implicit-slot-type.jsonl 1-11
 index-assignment.jsonl 1-13
-indexed-family.jsonl 1-15
+indexed-family.jsonl 1-32
 infix-constructor.jsonl 1-12
 intrinsics.jsonl 1-209 211-228 230-242
 io.jsonl 1-58

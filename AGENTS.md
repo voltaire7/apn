@@ -55,7 +55,8 @@ Key files (`rust/src/`):
   static check (a run of the pure code that performs no effect);
   `engine/typed.rs` — what that run holds where it cannot compute a value
   (the value's type) and the natives' signatures; `engine/solve.rs` — the
-  prover the checker asks what the path's facts show
+  prover the checker asks what the path's facts show;
+  `engine/proofs.rs` — the inductive proofs of the indices a definition claims
 - `value.rs` — runtime `Value` enum, `Env`; `show.rs` — rendering
 - `numbers.rs`, `bigint.rs` — numeric tower and exact integers
 - `describe.rs` — `typeOf`'s descriptions of functions (natives' from
@@ -82,8 +83,8 @@ mode when the binary is missing or older than its sources. From the repo root:
   `~/.apn_history`)
 - Tests: `cargo test --release --manifest-path rust/Cargo.toml` (the parser
   on every library and example, the house style of every APN source, the
-  tables in `docs/lambda.md`), then `./apn --corpus --update` (about two
-  minutes; `--verbose` lists every session not passing, `NAME.jsonl` runs one
+  tables in `docs/lambda.md`), then `./apn --corpus --update` (a minute
+  on four cores; `--verbose` lists every session not passing, `NAME.jsonl` runs one
   file). A session marked `"typescriptOnly"` records the TypeScript
   interpreter's behavior and is not run (`tests/corpus/README.md`).
 - After a static-checking change, also check every APN source: `./apn
