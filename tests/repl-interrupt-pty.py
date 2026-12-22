@@ -4,6 +4,7 @@ import pathlib
 import pty
 import select
 import signal
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -91,3 +92,9 @@ try:
 finally:
     stop(pid)
     os.close(terminal)
+
+# A session's input is what its reader reads next, piped too: a value of
+# std.io reading it does not wait for the reader holding it.
+piped = subprocess.run(["./apn"], input=b'std <- import "std"\n\n[..] = std.io\n\nprint "after"\n', capture_output=True, timeout=20)
+assert b"after" in piped.stdout, "a piped session stopped at std.io"
+print("A piped session reads on after its program opens std.io.")

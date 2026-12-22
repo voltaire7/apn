@@ -88,16 +88,22 @@ pub struct Scope {
     pub vars: RefCell<Vars>,
     // A version continues its parent's scope (a rebinding started it).
     pub version: bool,
+    // A version that keeps the names bound in it: a check's, which leaves the
+    // scope it checks for as it was.
+    pub trial: bool,
     // A scope holding a function's parameters.
     pub parameters: bool,
 }
 pub type Env = Rc<Scope>;
 
 pub fn scope(parent: Option<&Env>, version: bool) -> Env {
-    Rc::new(Scope { parent: parent.cloned(), vars: RefCell::new(Vars::default()), version, parameters: false })
+    Rc::new(Scope { parent: parent.cloned(), vars: RefCell::new(Vars::default()), version, trial: false, parameters: false })
+}
+pub fn trial(parent: &Env) -> Env {
+    Rc::new(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: true, trial: true, parameters: false })
 }
 pub fn parameters(parent: &Env) -> Env {
-    Rc::new(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: false, parameters: true })
+    Rc::new(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: false, trial: false, parameters: true })
 }
 
 impl Scope {
@@ -136,7 +142,7 @@ impl Scope {
     // The scope a version continues: the first that is no version.
     pub fn root(self: &Env) -> Env {
         let mut s = self.clone();
-        while s.version {
+        while s.version && !s.trial {
             s = s.parent.clone().unwrap();
         }
         s
@@ -151,6 +157,21 @@ pub struct Family {
     // A named subtype's base (Count = Int: Int): its values are the base's,
     // held under the name.
     pub base: Option<V>,
+    // The type an earlier input declared, which this one adds to: they are
+    // one type.
+    pub earlier: Option<Rc<Family>>,
+}
+impl Family {
+    pub fn same(a: &Rc<Family>, b: &Rc<Family>) -> bool {
+        let first = |f: &Rc<Family>| {
+            let mut f = f.clone();
+            while let Some(e) = f.earlier.clone() {
+                f = e;
+            }
+            f
+        };
+        Rc::ptr_eq(a, b) || Rc::ptr_eq(&first(a), &first(b))
+    }
 }
 
 pub struct ClauseFn {

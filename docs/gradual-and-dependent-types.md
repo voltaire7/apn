@@ -190,9 +190,9 @@ value = 41 : Dynamic
 (value : Int) + 1                     # 42; Int validates at runtime
 (("hello" : Dynamic) : Int)           # runtime error
 
-(increment : Int -> Int) <- (x -> x + 1 : Dynamic)
+increment : Int -> Int = (x -> x + 1 : Dynamic)
 increment 41                          # 42
-(bad : Int -> Int) <- (x -> "hello" : Dynamic)
+bad : Int -> Int = (x -> "hello" : Dynamic)
 bad 1                                 # runtime error: result is not an Int
 
 accept (x : Dynamic) = x               # explicit dynamic parameter
@@ -276,7 +276,7 @@ conversion rules.
 ```apn
 Ints n = Vect n Int
 xs = [10,20,30] : Ints 3
-print (typeOf xs)                 # Vect 3 Int
+print (typeOf xs)                 # Ints 3, which is Vect 3 Int
 xs 0 = 40                        # still Int, still length 3
 
 copy n (values : Ints n) = values
@@ -362,7 +362,7 @@ cellType _ = String
 (5 : SelectedType (isEven 4))          # Int: isEven 4 is True
 # SelectedType (isEven 3) 5            # static error: String is required
 # Vect (sizeFor 2) Int [1,2,3]         # static error: expected 4, got 3
-cellType 1 "text"                      # String
+("text" : cellType 1)                  # String
 ```
 
 Typing is static: outside `Dynamic`, nothing is checked when the program runs.

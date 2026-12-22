@@ -279,8 +279,8 @@ impl Engine {
         let mut env = engine.program.clone();
         engine.run_in(&do_program.statements, &do_program.fixities, &mut env)?;
         engine.program = env;
-        // The program's scope: the prelude's names, each of its own (a
-        // program's clauses for one extend it).
+        // The program's scope: the natives' and the prelude's names, each of
+        // its own (a program's clauses for one extend it).
         let program = scope(Some(&globals), false);
         let mut names: Vec<(Rc<str>, V)> = vec![];
         let mut s = Some(engine.program.clone());
@@ -296,6 +296,9 @@ impl Engine {
             s = sc.parent.clone();
         }
         let prelude_names = scope(Some(&globals), false);
+        for (k, v) in globals.vars.borrow().iter() {
+            program.set(k, v.clone());
+        }
         for (k, v) in names {
             program.set(&k, v.clone());
             prelude_names.set(&k, v);
@@ -435,7 +438,12 @@ impl Engine {
             self.budget = Some(self.budget.map_or(n, |b| b.min(n)));
         }
         let outer = self.program.clone();
-        let mut env = scope(Some(&outer), false);
+        let mut at = Some(outer.clone());
+        while let (Some(s), Some(c)) = (at.filter(|s| !Rc::ptr_eq(s, &self.prelude)), &mut self.checking) {
+            c.earlier.insert(Rc::as_ptr(&s));
+            at = s.parent.clone();
+        }
+        let mut env = trial(&outer);
         self.program = env.clone();
         // (Its value is typed too: read through, as showing it would.)
         let result = self.run_in(&program.statements, &program.fixities, &mut env).and_then(|v| {
@@ -471,7 +479,8 @@ impl Engine {
                 None => Ok(()),
             }
         });
-        let state = self.checking.take().unwrap_or_default();
+        let mut state = self.checking.take().unwrap_or_default();
+        uncomputed(std::mem::take(&mut state.held));
         if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("check: {:?} unknown={}", result.as_ref().err().map(|e| e.to_string()), state.unknown); }
         (self.instances, self.attachments, self.fixities, self.modules, self.budget) = saved;
         self.program = outer;
@@ -1098,7 +1107,9 @@ impl Engine {
     fn input(&mut self, line: bool) -> Option<String> {
         use std::io::{BufRead, IsTerminal};
         if self.stdin.is_none() {
-            let terminal = std::io::stdin().is_terminal();
+            // (A session's input is what its reader reads next, as a
+            // terminal's is.)
+            let terminal = std::io::stdin().is_terminal() || !self.file;
             if terminal && self.checking.is_some() {
                 return None;
             }
@@ -1226,14 +1237,7 @@ impl Engine {
             }
             let r = run(self);
             let path = self.checking.as_mut().map(|c| std::mem::take(&mut c.path)).unwrap_or_default();
-            for (v, code) in self.checking.as_mut().map(|c| std::mem::take(&mut c.chosen)).unwrap_or_default() {
-                let Some(v) = v.upgrade() else { continue };
-                if let Value::Thunk(cell, written) = &*v {
-                    if let Some((e, env)) = code.or_else(|| written.as_ref().map(|w| (w.expr.clone(), w.env.clone()))) {
-                        *cell.borrow_mut() = Thunk::Pending(e, env);
-                    }
-                }
-            }
+            uncomputed(self.checking.as_mut().map(|c| std::mem::take(&mut c.chosen)).unwrap_or_default());
             let unknown = self.checking.as_ref().is_some_and(|c| c.unknown);
             let decided = matches!(&r, Err(e) if e.kind == Kind::Runtime && !unknown && self.type_error(e.clone()).is_some());
             let typed = decided && matches!(&r, Err(e) if shown_failure(e) && !value_failure(&e.message));
@@ -1788,7 +1792,7 @@ impl Engine {
             return self.remembered(name, vec![], v);
         };
         let def = DataDef { name: name.clone(), parameters: vec![], variants: vec![], extends: false };
-        let family = Rc::new(Family { name: name.clone(), def, env: env.clone(), base: Some(base) });
+        let family = Rc::new(Family { name: name.clone(), def, env: env.clone(), base: Some(base), earlier: None });
         Ok(Rc::new(Value::Type(Rc::new(TypeV { name: name.clone(), arguments: vec![], family: Some(family), choices: vec![], refine: None, counts: None, description: None, read: false }))))
     }
     // A type a capitalized name gives, remembering how it was written: a
@@ -1835,7 +1839,7 @@ impl Engine {
         let Value::Type(ty) = &**t else { return Ok(false) };
         let Some(f) = &ty.family else { return Ok(false) };
         let Some(b) = self.prelude.get(name) else { return Ok(false) };
-        Ok(matches!(&*self.force(&b)?, Value::Type(u) if u.family.as_ref().is_some_and(|g| Rc::ptr_eq(f, g))))
+        Ok(matches!(&*self.force(&b)?, Value::Type(u) if u.family.as_ref().is_some_and(|g| Family::same(f, g))))
     }
     // JSON text for a value: a non-empty list of [String,value]
     // pairs, a record and a HashMap with string keys become objects, other
@@ -2159,7 +2163,7 @@ impl Engine {
         // converts a value of its base.)
         if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
             let x = self.force(arg)?;
-            if matches!(&*x, Value::Variant { family: Some(g), .. } if Rc::ptr_eq(g, f)) {
+            if matches!(&*x, Value::Variant { family: Some(g), .. } if Family::same(g, f)) {
                 return Ok(1);
             }
             return Ok(match self.member(&Rc::new(Value::Type(ty.clone())), &x) {
@@ -2602,7 +2606,7 @@ impl Engine {
                     _ => None,
                 };
                 if let Some(f) = family {
-                    return Ok(Some(holds && matches!(&*t, Value::Type(u) if u.family.as_ref().is_some_and(|g| Rc::ptr_eq(g, &f)))));
+                    return Ok(Some(holds && matches!(&*t, Value::Type(u) if u.family.as_ref().is_some_and(|g| Family::same(g, &f)))));
                 }
             }
         }
@@ -3194,7 +3198,7 @@ impl Engine {
             // (A named type's values are its own: 5 is no Count.)
             if let Some(f) = ty.family.as_ref().filter(|f| f.base.is_some()) {
                 let x = self.force(v)?;
-                return Ok(matches!(&*x, Value::Variant { family: Some(g), .. } if Rc::ptr_eq(g, f)));
+                return Ok(matches!(&*x, Value::Variant { family: Some(g), .. } if Family::same(g, f)));
             }
             // (A union's are each choice's: 4 is no (Positive | String).)
             // (A type of lists, whose choices are list forms, unfolds
@@ -4022,7 +4026,18 @@ impl Engine {
                     return err(format!("cannot redeclare value constructor {name}; it belongs to {owner}"));
                 }
             }
-            let family = Rc::new(Family { name: def.name.clone(), def: def.clone(), env: scope(Some(env), false), base: None });
+            // (Declarations naming one type make one type: in one source the
+            // parser joins them, and one an earlier input declared is added to
+            // here.)
+            let earlier = Engine::scope_binding(env, &def.name).filter(|_| def.extends).and_then(|t| match &*t {
+                Value::Type(t) if t.arguments.is_empty() => t.family.clone().filter(|f| f.base.is_none()),
+                _ => None,
+            });
+            let def = &match &earlier {
+                Some(f) => parser::extended_declaration(&f.def, def)?,
+                None => def.clone(),
+            };
+            let family = Rc::new(Family { name: def.name.clone(), def: def.clone(), env: scope(Some(env), false), base: None, earlier });
             let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: Some(family.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })));
             env.root().set(&def.name, t.clone());
             family.env.set(&def.name, t);
@@ -4158,9 +4173,20 @@ impl Engine {
                     self.exact = exact;
                     // (What a path of the check computes after a choice may
                     // come of it: the next path computes it afresh.)
-                    if let Some(c) = self.checking.as_mut().filter(|c| !c.path.is_empty()) {
-                        let same = matches!(&*v, Value::Thunk(_, Some(w)) if Rc::ptr_eq(&w.expr, &e) && Rc::ptr_eq(&w.env, &env));
-                        c.chosen.push((Rc::downgrade(&v), if same { None } else { Some((e.clone(), env.clone())) }));
+                    // (And what it computes of an earlier input's values, whose
+                    // run is over, the run after it does.)
+                    if let Some(c) = &mut self.checking {
+                        let held = !c.earlier.is_empty() && (c.earlier.contains(&Rc::as_ptr(&env)) || matches!(&r, Err(e) | Ok((Err(e), _)) if e.kind == Kind::Unknown));
+                        if held || !c.path.is_empty() {
+                            let same = matches!(&*v, Value::Thunk(_, Some(w)) if Rc::ptr_eq(&w.expr, &e) && Rc::ptr_eq(&w.env, &env));
+                            let code = if same { None } else { Some((e.clone(), env.clone())) };
+                            if held {
+                                c.held.push((Rc::downgrade(&v), code.clone()));
+                            }
+                            if !c.path.is_empty() {
+                                c.chosen.push((Rc::downgrade(&v), code));
+                            }
+                        }
                     }
                     (r, started)
                 } {
@@ -4875,7 +4901,7 @@ impl Engine {
             (None, None) => true,
             (Some(a), Some(b)) => match (&**a, &**b) {
                 (Value::Type(x), Value::Type(y)) => x.name == y.name && match (&x.family, &y.family) {
-                    (Some(f), Some(g)) => Rc::ptr_eq(f, g),
+                    (Some(f), Some(g)) => Family::same(f, g),
                     (None, None) => true,
                     _ => false,
                 },
@@ -7560,7 +7586,7 @@ impl Engine {
         let (lf, rf) = (family(l), family(r));
         match (&lf, &rf) {
             (None, None) => return Ok(None),
-            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => return Ok(None),
+            (Some(a), Some(b)) if Family::same(a, b) => return Ok(None),
             _ => {}
         }
         let left = if rf.is_some() { self.converted(l, r)? } else { None };
@@ -7796,7 +7822,7 @@ impl Engine {
                 return Ok(None);
             }
             let x = self.force(v)?;
-            if !matches!(&*x, Value::Variant { family: Some(g), .. } if Rc::ptr_eq(g, f)) {
+            if !matches!(&*x, Value::Variant { family: Some(g), .. } if Family::same(g, f)) {
                 return Ok(Some(false));
             }
             // (Each argument read only where it is used: _ reads none.)
@@ -8204,8 +8230,8 @@ impl Engine {
                 let x = self.force(v)?;
                 if let Value::Variant { family: Some(g), .. } = &*x {
                     let refined = matches!(&*self.force(&base)?, Value::Type(b) if b.refine.is_some());
-                    if g.base.is_some() && (Rc::ptr_eq(g, f) || !refined) {
-                        if !Rc::ptr_eq(g, f) {
+                    if g.base.is_some() && (Family::same(g, f) || !refined) {
+                        if !Family::same(g, f) {
                             return err(format!("{} requires explicit unwrapping of {}", f.name, g.name));
                         }
                         return Ok(Some(x));
@@ -8373,7 +8399,7 @@ impl Engine {
                 x = self.force(&x)?;
             }
             let Value::Variant { family: Some(f), tag, fields } = &*x else { return Ok(None) };
-            if !Rc::ptr_eq(f, family) {
+            if !Family::same(f, family) {
                 return Ok(None);
             }
             if ty.arguments.is_empty() {
@@ -9425,7 +9451,7 @@ impl Engine {
                     // (An indexed family's value of other indices: expected
                     // Vec 3 Int, got Vec 4 Int.)
                     if let (Value::Type(u), Value::Variant { family: Some(g), .. }) = (&*tf, &*self.force(&v)?) {
-                        if u.family.as_ref().is_some_and(|f| Rc::ptr_eq(f, g) && f.def.variants.iter().any(|w| w.result.is_some())) {
+                        if u.family.as_ref().is_some_and(|f| Family::same(f, g) && f.def.variants.iter().any(|w| w.result.is_some())) {
                             return err(format!("expected {}, got {given}", show::render(self, &tf, false)?));
                         }
                     }
@@ -9524,7 +9550,7 @@ impl Engine {
             return Ok(true);
         }
         let Value::Variant { tag, fields, family: Some(g) } = &*self.force(v)? else { return Ok(true) };
-        if !Rc::ptr_eq(family, g) {
+        if !Family::same(family, g) {
             return Ok(true);
         }
         let Some(variant) = family.def.variants.iter().find(|x| x.tag == *tag) else { return Ok(true) };
@@ -9574,7 +9600,7 @@ impl Engine {
                 // (A refinement's base may be named: Small = (n : Pos) | n < 10
                 // takes a Pos.)
                 let refined = matches!(&*self.force(f.base.as_ref().unwrap())?, Value::Type(b) if b.refine.is_some());
-                if g.base.is_some() && !Rc::ptr_eq(f, g) && !refined {
+                if g.base.is_some() && !Family::same(f, g) && !refined {
                     return Ok(None);
                 }
             }
@@ -10191,7 +10217,7 @@ impl Engine {
         // _; given a type within another, the values it holds are within:
         // List Int <= List Number.)
         let same_family = match (&x.family, &y.family) {
-            (Some(f), Some(g)) => Rc::ptr_eq(f, g),
+            (Some(f), Some(g)) => Family::same(f, g),
             (None, None) => true,
             _ => false,
         };
@@ -13022,7 +13048,11 @@ struct Checking {
     unforced: HashSet<usize>,
     // The values computed since the path's first choice, and their code where
     // they do not hold it.
-    chosen: Vec<(std::rc::Weak<Value>, Option<(E, Env)>)>,
+    chosen: Vec<Computed>,
+    // The scopes of the inputs run before this one, and what the check
+    // computed of their values: the run after it computes them itself.
+    earlier: HashSet<*const Scope>,
+    held: Vec<Computed>,
     // The operands compared whose types are shown to agree (typed::one_type),
     // by their code.
     agreeing: HashSet<(usize, usize)>,
@@ -13136,6 +13166,9 @@ fn unbound_in(statements: &[TopLevel], env: &Env, e: &mut Engine) -> Option<Stri
     let mut bound: Vec<Rc<str>> = vec![];
     for s in statements {
         let found = match s {
+            // (An item set in a list, code 1 = x * 3, is code run in the
+            // list: open, as its items are.)
+            TopLevel::Def { name, clauses } if sets_item(name, clauses, env, e) => None,
             TopLevel::Def { clauses, .. } => clauses.iter().find_map(|c| unbound_clause(c, &mut bound, env, e)),
             TopLevel::PatDef { pattern, value, .. } => unknown_constructor(pattern, &bound, env, e).or_else(|| unbound_expr(value, &mut bound, env, e)),
             TopLevel::Expr(x) => match is_use(x) {
@@ -13265,8 +13298,16 @@ fn unbound_block(stmts: &[E], bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engin
         }
     }
     let mut found = None;
+    let mut values: HashSet<Rc<str>> = HashSet::new();
     for s in stmts {
         found = match &**s {
+            // (A block's own list, as a program's: only a run knows what the
+            // name is of, so one bound to a value is taken for a list.)
+            Expr::StmDef { name, clauses, .. } if clauses[0].params.is_empty() => {
+                values.insert(name.clone());
+                clauses.iter().find_map(|c| unbound_clause(c, bound, env, e))
+            }
+            Expr::StmDef { name, .. } if values.contains(name) => None,
             Expr::StmDef { clauses, .. } => clauses.iter().find_map(|c| unbound_clause(c, bound, env, e)),
             Expr::PatDef { pattern, value, update, .. } => unknown_constructor(pattern, bound, env, e)
                 .or_else(|| unbound_expr(value, bound, env, e))
@@ -13280,6 +13321,17 @@ fn unbound_block(stmts: &[E], bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engin
     }
     bound.truncate(at);
     found
+}
+// Whether a definition sets an item of a list bound before it.
+fn sets_item(name: &str, clauses: &[Clause], env: &Env, e: &mut Engine) -> bool {
+    !clauses[0].params.is_empty() && env.get(name).and_then(|v| e.force(&v).ok()).is_some_and(|v| matches!(&*v, Value::Cons(..) | Value::Nil))
+}
+// Whether an argument is a cell's head written as code (n + 1 :: [] is
+// [n + 1]).
+fn cell_item(f: &E, a: &E, bound: &[Rc<str>], env: &Env, e: &mut Engine) -> bool {
+    let Expr::Var(n) = &**f else { return false };
+    !matches!(&**a, Expr::Var(_)) && !bound.contains(n)
+        && env.get(n).and_then(|v| e.force(&v).ok()).is_some_and(|v| matches!(&*v, Value::Native(Native { kind: NativeKind::Named(n), .. }, a) if a.is_empty() && &**n == "intrinsics.cons"))
 }
 fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
     match &**x {
@@ -13297,6 +13349,8 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
         Expr::App { types: true, .. } => None,
         // (v.x's key is no name.)
         Expr::App { f, field: true, .. } => unbound_expr(f, bound, env, e),
+        Expr::Binop { op, l, r, .. } if cell_item(&var(op), l, bound, env, e) => unbound_expr(r, bound, env, e),
+        Expr::App { f, a, .. } if cell_item(f, a, bound, env, e) => None,
         // (Code written as an argument binds names for the arguments after
         // it, as for code joined after it: for [i = 0, i < 3, i = i + 1]
         // (emit i).)
@@ -13395,6 +13449,20 @@ fn placed(mut error: Error, e: &E) -> Error {
         }
     }
     error
+}
+// A value computed, and the code it is computed from again (None where the
+// value keeps it).
+type Computed = (std::rc::Weak<Value>, Option<(E, Env)>);
+// Values as they were before they were computed.
+fn uncomputed(values: Vec<Computed>) {
+    for (v, code) in values {
+        let Some(v) = v.upgrade() else { continue };
+        if let Value::Thunk(cell, written) = &*v {
+            if let Some((e, env)) = code.or_else(|| written.as_ref().map(|w| (w.expr.clone(), w.env.clone()))) {
+                *cell.borrow_mut() = Thunk::Pending(e, env);
+            }
+        }
+    }
 }
 const UNRESOLVED: &str = "cannot establish static types: 1 unresolved dynamic boundaries; mark runtime code with Dynamic";
 

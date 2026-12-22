@@ -7,7 +7,7 @@ use crate::ast::{is_use, Expr, TopLevel};
 use crate::engine::Engine;
 use crate::error::Error;
 use crate::value::Value;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{IsTerminal, Write};
 
 pub const HELP: &str = include_str!("repl-help.txt");
 
@@ -94,8 +94,12 @@ pub fn session(engine: &mut Engine) {
     let _ = write!(out, "{prompt}");
     let _ = out.flush();
     let mut pending = String::new();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
+    // (Line by line, a program's readLine taking the one after it.)
+    loop {
+        let mut line = String::new();
+        if !matches!(std::io::stdin().read_line(&mut line), Ok(n) if n > 0) {
+            break;
+        }
         let line = line.trim_end();
         if line.is_empty() && pending.is_empty() {
             let _ = write!(out, "{prompt}");

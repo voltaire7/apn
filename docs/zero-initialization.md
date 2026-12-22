@@ -38,7 +38,7 @@ remain type descriptors; the shared template is unchanged:
 ```apn
 vec = Vector3
 vec.x = 1              # [x = 1.0, y : Float, z : Float]
-[] : vec               # [x = 1.0, y = 0.0, z = 0.0]
+([] : vec)             # [x = 1.0, y = 0.0, z = 0.0]
 ```
 
 A constructed Float field keeps its type: assigning `Int` to it fails with
@@ -81,8 +81,6 @@ isType Int Int         # False
 isType Type Int        # True
 Int == Float           # False
 (Vector3 : Type)       # [x : Float, y : Float, z : Float]
-3 * Int                # [0,1,2]
-Int * 3                # [0,1,2]
 3 * (0 : Int)          # 0
 ```
 

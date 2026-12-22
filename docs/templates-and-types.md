@@ -436,7 +436,7 @@ parameters. Adjacent clauses of one name are one definition:
 ```apn
 Pairs Zero a = []
 Pairs (Succ k) a = a :: a :: Pairs k a
-Pairs 2 Int                 # [Int,Int,Int,Int]
+Pairs 2 Int                 # Pairs 2 Int, which is [Int,Int,Int,Int]
 ```
 
 The run chooses among clauses with patterns; the checker leaves their result
