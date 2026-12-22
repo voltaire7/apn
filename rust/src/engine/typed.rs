@@ -590,6 +590,16 @@ impl Engine {
     // gives a result, the call's is their union, and one no case takes is
     // the error.
     pub(super) fn typed_call(&mut self, name: &str, args: &[V], met: Error) -> Result<Step> {
+        // (A call that fails, a budget spent midway too, decides no variable:
+        // what it tried is undone.)
+        let mark = self.var_mark();
+        let r = self.typed_case(name, args, met);
+        if r.is_err() {
+            self.var_undo(mark);
+        }
+        r
+    }
+    fn typed_case(&mut self, name: &str, args: &[V], met: Error) -> Result<Step> {
         let Some(cases) = Engine::signature(name) else { return Err(untyped(met)) };
         let cases: Vec<(Vec<Sig>, Sig)> = cases.iter().map(split).filter(|(p, _)| p.len() == args.len()).collect();
         // (The arguments some case reads: a function's parameter, or a
@@ -943,10 +953,9 @@ impl Engine {
                 Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => {
                     unknown = true;
                     let t = self.decided_type(&e.typed.unwrap());
-                    // (A variable is one shape whatever it may be: n and
+                    // (A variable is one shape, _, whatever it may be: n and
                     // n - 1 of an open n repeat the call.)
-                    let shown = if var_id(&t).is_some() { "?".into() } else { show::render(self, &t, false)? };
-                    shapes.push(shown);
+                    shapes.push(show::render(self, &t, false)?);
                 }
                 Err(e) if e.kind == Kind::Unknown => {
                     unknown = true;
@@ -1076,7 +1085,7 @@ impl Engine {
     // A value as forcing it would give, storing nothing: one not computed
     // yet is computed apart, so what it reads of a cell is still read where
     // the program reads it (p (c + 0) c, then set c 3 in p).
-    fn look(&mut self, a: &V) -> Result<V> {
+    pub(super) fn look(&mut self, a: &V) -> Result<V> {
         let pending = match &**a {
             Value::Thunk(cell, _) => match &*cell.borrow() {
                 Thunk::Pending(e, env) => Some((e.clone(), env.clone())),

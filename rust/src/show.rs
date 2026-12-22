@@ -297,6 +297,8 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
             format!("{} -> {}", if fun { format!("({})", left) } else { left }, render_in(e, &to, false, ancestors)?)
         }
         Value::Type(t) if t.description.is_some() => t.description.as_deref().unwrap_or_default().to_string(),
+        // (A type the check has not decided is any type: _.)
+        Value::Type(t) if t.read && t.name.starts_with('?') => "_".to_string(),
         Value::Type(t) => {
             let mut out = if &*t.name == "$any" || &*t.name == "_" { "_".to_string() } else { t.name.to_string() };
             for a in t.arguments.clone() {

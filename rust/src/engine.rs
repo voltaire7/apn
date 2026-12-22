@@ -528,8 +528,8 @@ impl Engine {
         }
         let mut probes: Vec<(Vec<Pattern>, E, Env)> = vec![];
         let mut seen = HashSet::new();
-        for v in names {
-            let (key, clauses, at) = match &*v {
+        for v in &names {
+            let (key, clauses, at) = match &**v {
                 Value::Clauses(cf, applied) if applied.is_empty() => (Rc::as_ptr(cf) as usize, cf.clauses.iter().map(|c| (c.params.clone(), c.body.clone())).collect::<Vec<_>>(), cf.env.clone()),
                 Value::Closure { params, at: 0, body, env, .. } => (Rc::as_ptr(body) as usize, vec![(params.iter().map(|p| Pattern::Var(p.clone())).collect(), body.clone())], env.clone()),
                 _ => continue,
@@ -573,40 +573,58 @@ impl Engine {
                     }
                 }
             }
-            let written = self.checking.as_mut().map(|c| {
-                c.probing = true;
-                std::mem::take(&mut c.cells)
-            });
-            // (A probe is a guess at what a call might do: it gets a budget
-            // of its own, a part of the check's.)
-            let budget = self.budget;
-            self.budget = Some(budget.map_or(PROBE_STEPS, |b| b.min(PROBE_STEPS)));
-            let r = self.explore(&mut |e: &mut Engine| {
+            self.probe(&mut |e: &mut Engine| {
                 let v = e.eval(&body, &here)?;
-                let v = e.reference(&v)?;
-                if !matches!(&*v, Value::Io(_) | Value::Pending(_)) {
-                    show::render(e, &v, false)?;
+                e.used(&v)
+            })?;
+        }
+        // (The actions it holds and nothing runs, each run as a call's is.)
+        for v in names {
+            if let Ok(x) = self.look(&v) {
+                if matches!(&*x, Value::Io(_)) && !self.checking.as_ref().is_some_and(|c| c.ran.contains(&(Rc::as_ptr(&x) as *const u8 as usize))) {
+                    self.probe(&mut |e: &mut Engine| e.used(&x))?;
                 }
-                Ok(())
-            });
-            let used = PROBE_STEPS - self.budget.unwrap_or(0).min(PROBE_STEPS);
-            self.budget = budget.map(|b| b.saturating_sub(used));
-            if let (Some(c), Some(written)) = (self.checking.as_mut(), written) {
-                c.probing = false;
-                c.cells = written;
-            }
-            if self.checking.as_ref().is_some_and(|c| c.unknown) {
-                return Ok(());
-            }
-            match r {
-                Err(e) if e.kind == Kind::Runtime && shown_failure(&e) && !e.message.starts_with("this call fails whenever it runs") && !e.message.ends_with(" of empty list") => {
-                    if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("probe: {} in {}", e, crate::printer::source(&body)); }
-                    return Err(e);
-                }
-                _ => {}
             }
         }
         Ok(())
+    }
+    // A value used as a caller may: an action run, any other read through.
+    fn used(&mut self, v: &V) -> Result<()> {
+        let v = self.reference(v)?;
+        match &*v {
+            Value::Io(_) => self.run_stmt(v).map(|_| ()),
+            Value::Pending(_) => Ok(()),
+            _ => self.read_through(&v, &mut vec![]),
+        }
+    }
+    // Code run on what is not known, apart from the program's own run (its
+    // cells left as they were): the type failure it reaches, if any.
+    fn probe(&mut self, run: &mut dyn FnMut(&mut Engine) -> Result<()>) -> Result<()> {
+        let written = self.checking.as_mut().map(|c| {
+            c.probing = true;
+            std::mem::take(&mut c.cells)
+        });
+        // (A probe is a guess at what a call might do: it gets a budget of its
+        // own, a part of the check's.)
+        let budget = self.budget;
+        self.budget = Some(budget.map_or(PROBE_STEPS, |b| b.min(PROBE_STEPS)));
+        let r = self.explore(run);
+        let used = PROBE_STEPS - self.budget.unwrap_or(0).min(PROBE_STEPS);
+        self.budget = budget.map(|b| b.saturating_sub(used));
+        let mut unknown = false;
+        if let (Some(c), Some(written)) = (self.checking.as_mut(), written) {
+            c.probing = false;
+            c.cells = written;
+            // (What one probe could not know says nothing of the next.)
+            unknown = std::mem::take(&mut c.unknown);
+        }
+        match r {
+            Err(e) if e.kind == Kind::Runtime && !unknown && shown_failure(&e) && !e.message.starts_with("this call fails whenever it runs") && !e.message.ends_with(" of empty list") => {
+                if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("probe: {}", e); }
+                Err(e)
+            }
+            _ => Ok(()),
+        }
     }
     // A failure a static run reached, as the check reports it: it happens
     // whenever the program runs, so it is an error before it does, unless it
@@ -1342,6 +1360,9 @@ impl Engine {
     fn run_stmt(&mut self, v: V) -> Result<V> {
         let v = self.force(&v)?;
         if let Value::Io(_) | Value::Pending(_) = &*v {
+            if let Some(c) = &mut self.checking {
+                c.ran.insert(Rc::as_ptr(&v) as *const u8 as usize);
+            }
             return self.run_io(v);
         }
         Ok(v)
@@ -12619,6 +12640,8 @@ struct Checking {
     // The operands compared whose types are shown to agree (typed::one_type),
     // by their code.
     agreeing: HashSet<(usize, usize)>,
+    // The actions run, by where they are.
+    ran: HashSet<usize>,
     // How much of the input this path has read (see input).
     stdin_read: usize,
     // Whether a function given to a native is being applied to learn the
