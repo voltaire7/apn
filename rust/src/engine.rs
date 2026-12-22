@@ -446,8 +446,9 @@ impl Engine {
         let mut env = trial(&outer);
         self.program = env.clone();
         // (Its value is typed too: read through, as showing it would.)
+        let shown = matches!(program.statements.last(), Some(TopLevel::Expr(_)));
         let result = self.run_in(&program.statements, &program.fixities, &mut env).and_then(|v| {
-            self.read_through(&v, &mut vec![])
+            self.read_through(&v, !shown, &mut vec![])
         });
         // (What it could not know, or left to the run, ends no check: the
         // rest is code of its own.)
@@ -503,13 +504,18 @@ impl Engine {
     // A value read through, as using it all would: its items and fields,
     // each computed; an action in it is not run, a function not called, and a
     // part only the run knows is of its type already.
-    fn read_through(&mut self, v: &V, within: &mut Vec<usize>) -> Result<()> {
+    // (open: a list's items not shown are code, which may read a name that
+    // only code joined before them binds: f u = [n + 1].)
+    fn read_through(&mut self, v: &V, open: bool, within: &mut Vec<usize>) -> Result<()> {
         let mut at = match self.force(v) {
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => return Ok(()),
             r => r?,
         };
         while let Some((h, t)) = if matches!(&*at, Value::Cons(..)) { self.cell(&at)? } else { None } {
-            self.read_through(&h, within)?;
+            let written = if open { self.written(&h) } else { None };
+            if !written.is_some_and(|(e, env)| unbound_expr(&e, &mut vec![], &env, self).is_some()) {
+                self.read_through(&h, open, within)?;
+            }
             at = match self.force(&t) {
                 Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => return Ok(()),
                 r => r?,
@@ -526,7 +532,7 @@ impl Engine {
             _ => return Ok(()),
         };
         within.push(key);
-        let r = parts.iter().try_for_each(|x| self.read_through(x, within));
+        let r = parts.iter().try_for_each(|x| self.read_through(x, open, within));
         within.pop();
         r
     }
@@ -711,7 +717,7 @@ impl Engine {
         match &*v {
             Value::Io(_) => self.run_stmt(v).map(|_| ()),
             Value::Pending(_) => Ok(()),
-            _ => self.read_through(&v, &mut vec![]),
+            _ => self.read_through(&v, true, &mut vec![]),
         }
     }
     // Code run on what is not known, apart from the program's own run (its
@@ -1329,7 +1335,7 @@ impl Engine {
                     // x : Int8 = 300 fails there.)
                     if self.checking.is_some() && clauses.len() == 1 && clauses[0].params.is_empty() && matches!(&*clauses[0].body, Expr::App { ascribed: true, .. }) {
                         let v = last.clone();
-                        self.read_through(&v, &mut vec![])?;
+                        self.read_through(&v, false, &mut vec![])?;
                     }
                 }
                 TopLevel::PatDef { pattern, value, eager, update } => {
