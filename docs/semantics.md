@@ -1006,7 +1006,7 @@ until the action runs. The effectful builtins all return actions: `print`,
 `debug`, `emit` and `repl` (yielding `[]`), `readFile`, `readStdin`, `readLine`, `getArgs`, `exit`,
 `set` (writing a `Mutable` cell), `bracket`, `withFile` and
 `ffi.withLibrary`. An action has no value to show until it runs, so showing one is an
-error, as in Haskell: `print (readFile "f")`, `print [print "hi"]`, `toString` of one, or
+error, as in Haskell: `print (readFile "f")`, `print [print "hi"]`, `to String` of one, or
 the REPL echoing a list holding one (run it first: `x <- readFile "f"`, then `print x`).
 The check reports it before the run where it sees the action. `typeOf` gives its type:
 `typeOf (print 1)` is `IO []`, and a do-block yields what its last statement does,

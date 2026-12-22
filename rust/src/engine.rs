@@ -25,7 +25,7 @@ pub const NATIVES: &[(&str, usize)] = &[
     ("exit", 1), ("repl", 0),
     ("intrinsics.match", 2), ("$intersection", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("compile", 2), ("typeOf", 1), ("isType", 2), ("head", 1),
     ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
-    ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("toString", 1), ("intToString", 1), ("fail", 1),
+    ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("fail", 1),
     ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3), ("intrinsics.bind", 2),
     ("intrinsics.negate", 1), ("intrinsics.range", 3), ("intrinsics.record", 1), ("intrinsics.ap", 2),
     ("intrinsics.return", 1), ("intrinsics.throw", 1), ("intrinsics.isFunction", 1), ("intrinsics.successor", 1),
@@ -5039,12 +5039,11 @@ impl Engine {
                     Err(e) if e.kind == Kind::Unknown && !spent(&e) && self.checking.is_some() => {
                         if let NativeKind::Named(name) = &n.kind {
                             let name = name.clone();
-                            if let Some(met) = self.typed_argument(&name, &args)? {
-                                return match self.typed_call(&name, &args, met) {
-                                    Err(r) if r.kind == Kind::Runtime && !r.message.starts_with("cannot show ") => Err(untyped(e)),
-                                    other => other,
-                                };
-                            }
+                            let met = self.typed_argument(&name, &args)?.unwrap_or_else(|| e.clone());
+                            return match self.typed_call(&name, &args, met) {
+                                Err(r) if r.kind == Kind::Runtime && !r.message.starts_with("cannot show ") => Err(untyped(e)),
+                                other => other,
+                            };
                         }
                         return Err(e);
                     }
@@ -11350,8 +11349,6 @@ impl Engine {
                     Ok(IoStep::Done(nil()))
                 }));
             }
-            "toString" => string(&show::render(self, &a, true)?),
-            "intToString" => string(&show::render(self, &a, true)?),
             "fail" => {
                 let text = show::render(self, &a, true)?;
                 // (A static run reaching it: the call fails whenever it runs.)
@@ -12786,15 +12783,34 @@ fn free_heads(p: &Pattern) -> Vec<Rc<str>> {
 }
 fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine) -> Option<String> {
     match p {
-        Pattern::Constr { tag, args, typed: false, head: false } => {
+        Pattern::Constr { tag, args, typed, head: false } => {
             if !known_name(tag, bound, env) {
                 return Some(format!("unknown constructor '{tag}' in a pattern"));
+            }
+            // (A name is written with the arguments it takes everywhere.)
+            if !typed && !bound.contains(tag) {
+                if let Some(Ok(made)) = env.get(tag).map(|b| e.force(&b)) {
+                    if let Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), tag, .. }, .. }, applied) = &*made {
+                        let takes = f.def.variants.iter().find(|v| v.tag == *tag).map(|v| v.arity).filter(|_| applied.is_empty());
+                        if let Some(n) = takes.filter(|n| *n != args.len()) {
+                            return Some(format!("'{tag}' in a pattern takes {n} field{}", if n == 1 { "" } else { "s" }));
+                        }
+                    }
+                }
             }
             args.iter().find_map(|a| unknown_constructor(a, bound, env, e))
         }
         Pattern::Constr { args, .. } => args.iter().find_map(|a| unknown_constructor(a, bound, env, e)),
         Pattern::List(ps) => ps.iter().find_map(|a| unknown_constructor(a, bound, env, e)),
-        Pattern::Cons { head, tail, .. } => unknown_constructor(head, bound, env, e).or_else(|| unknown_constructor(tail, bound, env, e)),
+        Pattern::Cons { head, tail, op } => {
+            if let Some(op) = op.as_ref().filter(|op| !bound.contains(op)) {
+                let made = env.get(op).map(|b| e.force(&b));
+                if !matches!(made.as_ref().map(|m| m.as_deref()), Some(Ok(Value::Native(Native { kind: NativeKind::Constructor { .. }, .. }, _)) | Err(_))) {
+                    return Some(format!("'{op}' is not a constructor, so it cannot take a value apart"));
+                }
+            }
+            unknown_constructor(head, bound, env, e).or_else(|| unknown_constructor(tail, bound, env, e))
+        }
         Pattern::As { left, right } => unknown_constructor(left, bound, env, e).or_else(|| unknown_constructor(right, bound, env, e)),
         Pattern::Schema { value, .. } | Pattern::TypeBind { value, .. } => unknown_constructor(value, bound, env, e),
         Pattern::Guarded { value, .. } => unknown_constructor(value, bound, env, e),
@@ -12911,8 +12927,24 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
         }
         // (A list's items are open code: they may read a name bound nowhere
         // where they are written, which code joined before them completes;
-        // where the run needs such an item's value it reads its names.)
-        Expr::List { .. } => None,
+        // where the run needs such an item's value it reads its names. The
+        // constructors its alternatives take are declared, or none are.)
+        Expr::List { v, .. } => {
+            let at = bound.len();
+            for item in v {
+                match &**item {
+                    Expr::StmDef { name, .. } => bound.push(name.clone()),
+                    Expr::TypeDef(def) => bound.extend(def.variants.iter().map(|v| v.tag.clone()).chain([def.name.clone()])),
+                    _ => {}
+                }
+            }
+            let found = v.iter().find_map(|item| match &**item {
+                Expr::PatternLambda { params, .. } => params.iter().find_map(|p| unknown_constructor(p, bound, env, e)),
+                _ => None,
+            });
+            bound.truncate(at);
+            found
+        }
         // (A dot's keys are no names the program must bind: r.x reads x where
         // it is bound and is the key "x" else; r.{...} reads r's fields.)
         Expr::RecordAccess { rec, .. } | Expr::Pluck { rec, .. } => unbound_expr(rec, bound, env, e),

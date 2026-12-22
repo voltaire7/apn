@@ -39,10 +39,9 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("lower", &["String -> String"], USE),
     ("chars", &["String -> List Char"], USE),
     ("fromChars", &["List Char -> String"], USE),
-    ("toString", &["a -> String"], USE),
-    ("intToString", &["Int -> String"], USE),
     ("length", &["List a -> Int", "HashMap k v -> Int"], USE),
     ("null", &["List a -> Bool", "HashMap k v -> Bool"], USE),
+    ("to", &["Type a -> b -> a"], USE),
     ("lookup", &["a -> HashMap a b -> b"], USE),
     ("has", &["a -> HashMap a b -> Bool"], USE),
     ("remove", &["a -> HashMap a b -> HashMap a b"], USE),
@@ -682,6 +681,17 @@ impl Engine {
                             break;
                         }
                         continue;
+                    }
+                    // (Type a takes a type, which a then is: to String x is a
+                    // String.)
+                    if let Sig::Name(n, given) = p {
+                        if let ("Type", [Sig::Var(a)]) = (&**n, given.as_slice()) {
+                            match self.force(&args[i]) {
+                                Ok(x) if matches!(&*x, Value::Type(_)) && !self.refines(&x)? => binds.push((a.clone(), x)),
+                                _ => return Err(untyped(met)),
+                            }
+                            continue;
+                        }
                     }
                     let Some(t) = t else { continue };
                     // (A type that fails to be worked out, as an item nothing

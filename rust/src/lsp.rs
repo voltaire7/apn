@@ -23,7 +23,7 @@ const NATIVE_EXPORTS: &[(&str, &[&str])] = &[
     ("p5", &["p5Object", "p5SketchType"]),
 ];
 // Natives that to and from spell now: not offered.
-const RETIRED_NATIVES: &[&str] = &["toString", "intToString", "chars", "fromChars", "toJson", "fromJson"];
+const RETIRED_NATIVES: &[&str] = &["chars", "fromChars", "toJson", "fromJson"];
 // Standard modules whose names repeat other modules' (decode.int and
 // random.int): a program using both imports one qualified, so they offer no
 // "add import" names.
