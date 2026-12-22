@@ -498,8 +498,8 @@ type. Its fields are named, since `_` holds them.
 
 Clauses written just before the declaration are its rules: applying the
 constructor tries them first, and the declaration is what happens otherwise,
-however specific its patterns (rules are the constructor's logic, so they give
-its type too). Symbolic terms and smart constructors are one feature:
+however specific its patterns. A rule may give any value (`sine 0 = 0`); only the
+declaration's own body gives its type. Symbolic terms and smart constructors are one feature:
 
 ```apn
 Var (s : String) : Expr = _

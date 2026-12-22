@@ -551,9 +551,16 @@ impl Engine {
             names.extend(sc.vars.borrow().values().cloned());
             s = sc.parent.clone();
         }
-        let mut probes: Vec<(Vec<Pattern>, E, Env)> = vec![];
+        // (Each clause, and the type its result is of where it is known: a
+        // constructor's own body, its last clause, gives the constructor's,
+        // a rule before it any value, sine 0 = 0.)
+        let mut probes: Vec<(Vec<Pattern>, E, Env, Option<Rc<Family>>)> = vec![];
         let mut seen = HashSet::new();
         for v in &names {
+            let (v, makes) = match &**v {
+                Value::Native(Native { kind: NativeKind::Constructor { logic: Some(l), family, .. }, .. }, applied) if applied.is_empty() => (l, family.clone()),
+                _ => (v, None),
+            };
             let (key, clauses, at) = match &**v {
                 Value::Clauses(cf, applied) if applied.is_empty() => (Rc::as_ptr(cf) as usize, cf.clauses.iter().map(|c| (c.params.clone(), c.body.clone())).collect::<Vec<_>>(), cf.env.clone()),
                 Value::Closure { params, at: 0, body, env, .. } => (Rc::as_ptr(body) as usize, vec![(params.iter().map(|p| Pattern::Var(p.clone())).collect(), body.clone())], env.clone()),
@@ -563,11 +570,12 @@ impl Engine {
             if !mine || !seen.insert(key) {
                 continue;
             }
-            for (params, body) in clauses {
-                probes.push((params, body, at.clone()));
+            let last = clauses.len() - 1;
+            for (n, (params, body)) in clauses.into_iter().enumerate() {
+                probes.push((params, body, at.clone(), makes.clone().filter(|_| n == last)));
             }
         }
-        for (params, body, at) in probes {
+        for (params, body, at, makes) in probes {
             if fails_directly(&body) {
                 continue;
             }
@@ -575,10 +583,16 @@ impl Engine {
             for p in &params {
                 // (A name a parameter before it bound stays what it is, as one
                 // its type mentions and the program defines does.)
-                let bound: Vec<Rc<str>> = pattern_names(p).into_iter().filter(|n| !here.vars.borrow().contains_key(n)).collect();
                 let captured: Vec<Rc<str>> = free_heads(p).into_iter().filter(|n| here.get(n).is_none()).collect();
-                for n in bound.into_iter().chain(captured) {
+                let bound: Vec<Rc<str>> = pattern_names(p).into_iter().filter(|n| !here.vars.borrow().contains_key(n) && !captured.contains(n)).collect();
+                for n in bound {
                     here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
+                }
+                // (A name a type captures is a type no one knows: what is
+                // wrong whatever it is, 5 : List a, is wrong.)
+                for n in captured {
+                    let t = self.fresh_var();
+                    here.set(&n, t);
                 }
                 // (n.(0 : Int) and n.(k : Int), a signature's name beside a
                 // clause's own: what it names is what the other is.)
@@ -618,6 +632,9 @@ impl Engine {
             }
             self.probe(&mut |e: &mut Engine| {
                 let v = e.eval(&body, &here)?;
+                if let Some(f) = &makes {
+                    e.makes(f, &v)?;
+                }
                 e.used(&v)
             })?;
         }
@@ -630,6 +647,27 @@ impl Engine {
             }
         }
         Ok(())
+    }
+    // A constructor's body gives a value of its type: any other is an error
+    // of the check.
+    fn makes(&mut self, family: &Rc<Family>, v: &V) -> Result<()> {
+        let x = match self.force(v) {
+            Err(e) if e.kind == Kind::Unknown => match e.typed {
+                Some(t) => self.decided_type(&t),
+                None => return Ok(()),
+            },
+            r => r?,
+        };
+        let typed = match &*x {
+            Value::Variant { family: Some(f), .. } => Family::same(f, family),
+            Value::Type(t) => t.family.as_ref().map_or(typed::var_id(&x).is_some() || takes_any(&x) || !t.choices.is_empty(), |f| Family::same(f, family)),
+            Value::Num(..) | Value::Str(..) | Value::Bool(_) | Value::Char(_) | Value::Nil | Value::Cons(..) | Value::Variant { .. } => false,
+            _ => true,
+        };
+        if typed {
+            return Ok(());
+        }
+        err(format!("cannot use {} where {} is required", if matches!(&*x, Value::Type(_)) { show::render(self, &x, false)? } else { self.type_name(&x) }, family.name))
     }
     // A function given the type from -> to, run on a value of from only the
     // run knows: what it gives must be of to (m : Int -> Int -> Int and m n =
@@ -5389,6 +5427,11 @@ impl Engine {
                             for a in args {
                                 g = self.apply_value(&g, a)?;
                             }
+                            if let (Some(f), true, Value::Clauses(cf, _)) = (family, self.checking.is_some(), &**l) {
+                                if cf.clauses.len() == 1 {
+                                    self.makes(f, &g)?;
+                                }
+                            }
                             Ok(Step::Val(g))
                         }
                         None => {
@@ -9309,6 +9352,11 @@ impl Engine {
         if let Some(x) = self.typed_ascription(&tf, &v)? {
             return Ok(x);
         }
+        // (A type no one knows may be the value's: only a call says.)
+        let tf = self.decided_type(&tf);
+        if typed::var_id(&tf).is_some() {
+            return Ok(v);
+        }
         if let Some(x) = self.decided_call(&tf, &v)? {
             return self.ascribe(&tf, x);
         }
@@ -13212,8 +13260,8 @@ fn unbound_clause(c: &Clause, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engin
     bound.truncate(at);
     found
 }
-// The names a pattern binds besides its values': a free name heading it binds
-// a type's head (t1 in t1 1 t2, which takes Vect 1 Int apart), and one in a
+// The names a pattern binds for types: a's in (a x), and a free name heading
+// it binds a type's head (t1 in t1 1 t2, which takes Vect 1 Int apart), and one in a
 // typed pattern's type captures the value's (elementType in ([item] :
 // [elementType])).
 fn free_heads(p: &Pattern) -> Vec<Rc<str>> {
@@ -13233,7 +13281,12 @@ fn free_heads(p: &Pattern) -> Vec<Rc<str>> {
             out.extend(free_heads(value));
             out
         }
-        Pattern::TypeBind { value, .. } | Pattern::Guarded { value, .. } => free_heads(value),
+        Pattern::TypeBind { name, value } => {
+            let mut out = if lower(name) { vec![name.clone()] } else { vec![] };
+            out.extend(free_heads(value));
+            out
+        }
+        Pattern::Guarded { value, .. } => free_heads(value),
         _ => vec![],
     }
 }

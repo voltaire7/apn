@@ -341,7 +341,7 @@ pub(crate) fn shown_signature(name: &str) -> Option<&'static str> {
 }
 
 // A type variable's number (?3 is 3).
-fn var_id(t: &V) -> Option<usize> {
+pub(super) fn var_id(t: &V) -> Option<usize> {
     match &**t {
         Value::Type(u) if u.family.is_none() && u.arguments.is_empty() => u.name.strip_prefix('?').and_then(|n| n.parse().ok()),
         _ => None,
@@ -529,6 +529,10 @@ impl Engine {
                     Ok(t) => Some((n.clone(), t)),
                     Err(_) => None,
                 },
+                _ => None,
+            },
+            Pattern::TypeBind { name, value } => match (&**value, env.get(name)) {
+                (Pattern::Var(n), Some(t)) => Some((n.clone(), t)),
                 _ => None,
             },
             // ((List Int) xs: the type's head given its written arguments.)
