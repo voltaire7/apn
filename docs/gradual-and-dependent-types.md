@@ -305,6 +305,15 @@ name in a type position is bound by the pattern. A length, being a value, is
 the reverse: it keeps a name bound to a value, and binds any other, such as a
 function's name (even one defined later), which no length is.
 
+The check gives a type variable one type: the first argument naming it decides
+it, and each later one is of that type or a narrower one. After `f : List a ->
+List a -> Int`, `f [1] [True]` is an error and `f [1, "a"] [2]` is not.
+
+A length the check cannot find (it is computed from input, or evaluating it
+spends the check's budget) is an error for a list written there, since nothing
+counts it when the program runs: test it first (`n == 3 ? ... : ...`) or mark
+it `Dynamic`. In a function, the length a parameter gives is each call's.
+
 ```apn
 app (xs : Vect n a) (ys : Vect m a) = xs ++ ys : Vect (n + m) a
 typeOf (app [1,2] [3])           # Vect 3 Int

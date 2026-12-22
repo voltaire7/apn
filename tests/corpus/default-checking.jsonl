@@ -1032,3 +1032,16 @@
 {"test":"== compares a union with a member's type: a parameter's","checked":true,"steps":[{"source":"f (x : Int | String) = x == \"a\"\nprint (f 1)","stdout":"False\n"}]}
 {"test":"== compares a union with a member's type: a result's","checked":true,"steps":[{"source":"f (x : Int) = (x : Int | String)\nprint (f 1 == \"a\")","stdout":"False\n"}]}
 {"test":"== takes values of one type, a declared one","checked":true,"steps":[{"source":"x : Number = 1\nprint (x == \"a\")","stdout":"","error":"type: cannot compare Int and String: they are never equal, as no value is of both types"}]}
+{"test":"a list's length is shown before the run: one past the budget","checked":true,"steps":[{"source":"fib 0 = 0; fib 1 = 1; fib n = fib (n - 1) + fib (n - 2)\nxs = [1,2,3] : Vect (fib 27) Int\nprint xs","stdout":"","error":"type: cannot show the length its type gives is 3, the list's"}]}
+{"test":"a list's length is shown before the run: one never found","checked":true,"steps":[{"source":"loop n = loop (n + 1)\nxs = [1] : Vect (loop 0) Int\nprint 1","stdout":"","error":"type: cannot show the length its type gives is 1, the list's"}]}
+{"test":"a list's length is shown before the run: a call decides a parameter","checked":true,"steps":[{"source":"f n = [1,2] : Vect n Int\nprint (f 2)","stdout":"[1,2]\n"}]}
+{"test":"a list's length is shown before the run: a call that does not fit","checked":true,"steps":[{"source":"f n = [1,2] : Vect n Int\nprint (f 3)","stdout":"","error":"type: length mismatch: expected 3, got 2"}]}
+{"test":"a type variable is one type in every list: another type","checked":true,"steps":[{"source":"f (x : List a) (y : List a) = 1\nprint (f [1] [True])","stdout":"","error":"type: cannot use Bool where Int is required"}]}
+{"test":"a type variable is one type in every list: a wider one","checked":true,"steps":[{"source":"f (x : List a) (y : List a) = 1\nprint (f [1] [1,\"a\"])","stdout":"","error":"type: cannot use String where Int is required"}]}
+{"test":"a type variable is one type in every list: a narrower one","checked":true,"steps":[{"source":"f (x : List a) (y : List a) = 1\nprint (f [1,\"a\"] [1])","stdout":"1\n"}]}
+{"test":"a type variable is one type in every list: an empty list","checked":true,"steps":[{"source":"f (x : List a) (y : List a) = 1\nprint (f [1] [])","stdout":"1\n"}]}
+{"test":"a type variable is one type in every list: functions","checked":true,"steps":[{"source":"f (x : List a) (y : List a) = 1\nprint (f [x -> x] [y -> y + 1])","stdout":"1\n"}]}
+{"test":"a type variable is one type: Vect n a and Vect m a","checked":true,"steps":[{"source":"f (xs : Vect n a) (ys : Vect m a) = xs\nprint (f [1] [True])","stdout":"","error":"type: cannot use Bool where Int is required"}]}
+{"test":"a type variable is one type: a value after a list","checked":true,"steps":[{"source":"f : List a -> a -> Int\nf x y = 1\nprint (f [1,\"a\"] 2)","stdout":"1\n"}]}
+{"test":"Succ converts its number as (n : UInt) does","checked":true,"steps":[{"source":"print (Succ -1)","stdout":"","error":"type: UInt cannot represent a negative integer"}]}
+{"test":"a constructor belongs to one type","checked":true,"steps":[{"source":"Option a = Some a | None\nSome a = | Replacement a\nprint 1","stdout":"","error":"type: cannot redeclare value constructor Some; it belongs to Option"}]}

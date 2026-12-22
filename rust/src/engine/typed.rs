@@ -1585,6 +1585,67 @@ impl Engine {
         Ok(Some(of_term(t.clone(), term)))
     }
 
+    // A list the check knows ascribed a Vect of a length it does not (one the
+    // run computes, or past the budget): of as many items where the path's
+    // facts show it, else the error, as nothing looks when it runs.
+    pub(super) fn known_length(&mut self, n: &V, v: &V, step: usize) -> Result<()> {
+        // (Over a parameter, in a function nothing calls, a call decides it.)
+        if self.checking.as_ref().is_none_or(|c| c.probing) || self.force(v).is_err() {
+            return Ok(());
+        }
+        let Err(e) = self.force(n) else { return Ok(()) };
+        // (A budget spent leaves a failure of the check's own: Engine::unknown.)
+        if e.kind != Kind::Unknown && e.message != self.unknown().message {
+            return Ok(());
+        }
+        let term = e.term.unwrap_or_else(fresh_term);
+        // (Counted within steps of its own: the length may have spent the check's.)
+        let left = self.budget.replace(UNFORCED_STEPS);
+        let items = self.finite_length(v);
+        self.budget = left;
+        let Ok(Some(items)) = items else { return Ok(()) };
+        let goal = call_term("intrinsics.eq", vec![term.clone(), known_term((items / step).to_string())]);
+        let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
+        let shown = items % step == 0 && (self.holds(&goal, true) || super::solve::proves(&facts, &super::solve::Goal::Is(goal, true)));
+        if shown || self.mentions_parameter(&term) {
+            return Ok(());
+        }
+        // (That is the program's error, whatever else was not known.)
+        if let Some(c) = &mut self.checking {
+            c.unknown = false;
+        }
+        Err(runtime(format!("cannot show the length its type gives is {items}, the list's"))
+            .hint(format!("test the length first (n == {items} ? ... : ...), or mark it Dynamic")))
+    }
+
+    // Whether a type takes any value as it is: a variable, _, or, when the
+    // program runs, one read off a value (a check compares it: one_variable).
+    pub(super) fn takes_any(&self, u: &TypeV) -> bool {
+        u.read && (self.checking.is_none() || u.name.starts_with('?')) || u.family.is_none() && (lower(&u.name) || matches!(&*u.name, "_" | "$any"))
+    }
+    // A type a variable stands for since an earlier argument (the a of List a
+    // -> List a), which a run takes any value for: in a check, each later use
+    // is of it.
+    pub(super) fn one_variable(&mut self, t: &V, x: &V) -> Result<()> {
+        if self.checking.is_none() {
+            return Ok(());
+        }
+        let t = self.force(t)?;
+        let (Value::Type(u), Some(held)) = (&*t, self.argument_type(x)?) else { return Ok(()) };
+        let held = self.decided_type(&held);
+        // (Two functions' types are told apart by what they take, not here.)
+        let function = |t: &V| matches!(&**t, Value::Type(u) if &*u.name == "->" || u.description.is_some());
+        if !u.read || is_open(&t) || is_open(&held) || function(&t) || function(&held) {
+            return Ok(());
+        }
+        let wanted: V = Rc::new(Value::Type(Rc::new(TypeV { read: false, ..clone_type(u) })));
+        if self.within(&held, &wanted)? {
+            return Ok(());
+        }
+        let (held, wanted) = (show::render(self, &held, false)?, show::render(self, &wanted, false)?);
+        err(format!("cannot use {held} where {wanted} is required"))
+    }
+
     // Why a type refuses a value only the run knows: its type is apart.
     pub(super) fn typed_refusal(&mut self, t: &V, v: &V) -> Result<Option<String>> {
         if !matches!(&**t, Value::Type(_)) || !matches!(self.typed_member(t, v)?, Some(None)) {

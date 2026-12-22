@@ -3888,6 +3888,16 @@ impl Engine {
             return Ok(None);
         }
         if def.variants.is_empty() || fresh {
+            // (A constructor belongs to one type in its scope.)
+            for name in std::iter::once(&def.name).chain(def.variants.iter().map(|v| &v.tag)) {
+                let owner = env.root().vars.borrow().get(name).and_then(|b| match &**b {
+                    Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), .. }, .. }, _) | Value::Variant { family: Some(f), .. } => Some(f.name.clone()),
+                    _ => None,
+                });
+                if let Some(owner) = owner.filter(|o| *o != def.name) {
+                    return err(format!("cannot redeclare value constructor {name}; it belongs to {owner}"));
+                }
+            }
             let family = Rc::new(Family { name: def.name.clone(), def: def.clone(), env: scope(Some(env), false), base: None });
             let t = Rc::new(Value::Type(Rc::new(TypeV { name: def.name.clone(), arguments: vec![], family: Some(family.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })));
             env.root().set(&def.name, t.clone());
@@ -6320,7 +6330,16 @@ impl Engine {
                 }
                 if &**name != "_" {
                     let t = self.type_of(v)?;
-                    binds.push((name.clone(), t));
+                    // (One an earlier argument gave is of that type: a 2 after
+                    // a [1,"a"] of List a.)
+                    match binds.iter().find(|(m, _)| m == name).map(|(_, first)| first.clone()) {
+                        Some(first) if self.is_type_value(&first)? => {
+                            if !self.within(&t, &first)? {
+                                return Ok(false);
+                            }
+                        }
+                        _ => binds.push((name.clone(), t)),
+                    }
                 }
                 self.matches(value, v, env, binds)
             }
@@ -7935,6 +7954,7 @@ impl Engine {
         }
         // (A type read off a value takes any value: it is what reading gave.)
         if matches!(&*t, Value::Type(u) if u.read) {
+            self.one_variable(&t, v)?;
             return Ok(Some(v.clone()));
         }
         // (A named subtype's member: one of its values, or a value its base
@@ -8071,7 +8091,7 @@ impl Engine {
             if items.len() as i64 != wanted {
                 return Ok(None);
             }
-            let open = matches!(&*self.force(&element)?, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any"));
+            let open = matches!(&*self.force(&element)?, Value::Type(u) if self.takes_any(u));
             let made = if items.is_empty() && !open { self.empty_of(element.clone()) } else { list_of(items) };
             self.remember_type(&made, t.clone());
             // (A Vect of text's Chars is a String.)
@@ -8209,7 +8229,7 @@ impl Engine {
                     // (An empty list made from one of other items is none of
                     // this list's: tail ["a"] is no List Int.)
                     if let (Some(element), Some(held)) = (ty.arguments.first(), self.empty_item_type(&x)) {
-                        let open = matches!(&*self.force(element)?, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any"));
+                        let open = matches!(&*self.force(element)?, Value::Type(u) if self.takes_any(u));
                         if !open && !self.within(&held, element)? {
                             return Ok(None);
                         }
@@ -8222,7 +8242,7 @@ impl Engine {
                             let name = self.text_name(element)?.flatten();
                             Some(self.named_text(x.clone(), name)?)
                         }
-                        Some(element) if !matches!(&*self.force(element)?, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any")) => {
+                        Some(element) if !matches!(&*self.force(element)?, Value::Type(u) if self.takes_any(u)) => {
                             Some(self.converted_list(element.clone(), x.clone(), t.clone()))
                         }
                         _ => Some(x.clone()),
@@ -8298,12 +8318,12 @@ impl Engine {
         if let Some(item) = self.repeated_type(&t)? {
             t = Rc::new(Value::Type(Rc::new(TypeV { name: "List".into(), arguments: vec![item], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })));
         }
-        if matches!(&*t, Value::Type(u) if u.read || u.family.is_none() && (lower(&u.name) || matches!(&*u.name, "_" | "$any" | "Dynamic"))) {
+        if matches!(&*t, Value::Type(u) if self.takes_any(u) || u.family.is_none() && &*u.name == "Dynamic") {
             return Ok(());
         }
         let x = self.force(v)?;
         match &*t {
-            Value::Type(u) if u.read || u.family.is_none() && (lower(&u.name) || matches!(&*u.name, "_" | "$any" | "Dynamic")) => {}
+            Value::Type(u) if self.takes_any(u) || u.family.is_none() && &*u.name == "Dynamic" => {}
             Value::Type(u) if u.family.is_some() && !u.arguments.is_empty() => {
                 if let Value::Variant { tag, fields, .. } = &*x {
                     if let Some(types) = field_types(u, tag) {
@@ -9042,6 +9062,7 @@ impl Engine {
         // (A family of lists checks its length first: so many items, no more.)
         if let Value::Type(ty) = &*tf {
             if let (Some(step), 2) = (ty.counts, ty.arguments.len()) {
+                self.known_length(&ty.arguments[0], &v, step)?;
                 if let Value::Num(Numeric::Int(k), _) = &*self.force(&ty.arguments[0])? {
                     let size = k.to_i64().unwrap_or(0) * step as i64;
                     if !self.is_list(&v)? {
@@ -9225,7 +9246,7 @@ impl Engine {
     // convert to another when used; another value not of the type never is.
     fn part_may_be(&mut self, t: &V, x: &V) -> Result<bool> {
         let item = self.force(t)?;
-        if !known_now(x) || matches!(&*item, Value::Type(u) if u.read || lower(&u.name) || matches!(&*u.name, "_" | "$any" | "Dynamic")) {
+        if !known_now(x) || matches!(&*item, Value::Type(u) if self.takes_any(u) || &*u.name == "Dynamic") {
             return Ok(true);
         }
         if self.member(&item, x)?.is_some() {
@@ -11098,7 +11119,7 @@ impl Engine {
                 string(&if name == "upper" { t.to_uppercase() } else { t.to_lowercase() })
             }
             "intrinsics.successor" => {
-                let n = self.number(&a)?;
+                let n = numbers::cast_numeric("UInt", &self.number(&a)?, false)?;
                 num(numbers::arithmetic("+", &n, &Numeric::Int(BigInt::from_i64(1)))?)
             }
             "intrinsics.union" => {
@@ -12706,7 +12727,7 @@ fn shown_failure(e: &Error) -> bool {
         || m.starts_with("the record has no entry ")
         || m.contains(" is not in ")
         || m.starts_with("value out of range for ")
-        || m.ends_with(" cannot represent a negative integer")
+        || m.ends_with(" cannot represent a negative integer") || m.starts_with("cannot redeclare ")
         || m.starts_with("lossy conversion to Int; round explicitly")
         || m.starts_with("unbound variable '")
         || m.starts_with("unknown module '")
