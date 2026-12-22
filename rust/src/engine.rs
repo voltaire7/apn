@@ -600,41 +600,7 @@ impl Engine {
                     let t = self.fresh_var();
                     here.set(&n, t);
                 }
-                // (n.(0 : Int) and n.(k : Int), a signature's name beside a
-                // clause's own: what it names is what the other is.)
-                let (named, p) = match p {
-                    Pattern::As { left, right } => match &**left {
-                        Pattern::Var(n) => (Some(n.clone()), &**right),
-                        _ => (None, p),
-                    },
-                    _ => (None, p),
-                };
-                // (A parameter is of a type its uses decide, one written with a
-                // type of that type: (name : String) is a String. The type may
-                // name a parameter before it: s is a String after False, for
-                // (flag : Bool) -> (flag ? Int : String).)
-                if let Some((n, t)) = self.parameter_type(p, &here)? {
-                    let v = self.of_parameter(t);
-                    here.set(&n, v);
-                }
-                // (A parameter of a record type is a record of its fields,
-                // what each holds unknown: (q : Quote) has Quote's fields.)
-                if let Pattern::Constr { tag, args, typed: true, .. } = p {
-                    if let ([Pattern::Var(n)], Some(t)) = (args.as_slice(), at.get(tag)) {
-                        let t = self.force(&t)?;
-                        if let Value::Record(slots) = &*t {
-                            if self.is_type_value(&t)? {
-                                let fields = slots.iter().map(|(k, _)| (k.clone(), deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))))).collect();
-                                let made = Rc::new(Value::Record(fields));
-                                self.remember_type(&made, t.clone());
-                                here.set(n, made);
-                            }
-                        }
-                    }
-                }
-                if let (Some(n), Some(v)) = (named, self.taken(p, &here)) {
-                    here.set(&n, v);
-                }
+                self.bind_parts(p, &here)?;
             }
             self.probe(&mut |e: &mut Engine| {
                 let v = e.eval(&body, &here)?;
@@ -651,6 +617,51 @@ impl Engine {
                     self.probe(&mut |e: &mut Engine| e.used(&x))?;
                 }
             }
+        }
+        Ok(())
+    }
+    // What a probed clause's pattern binds, each name a value of its type: one
+    // its uses decide where none is written, one of that type where one is
+    // ((name : String) is a String). The type may name a parameter before it:
+    // s is a String after False, for (flag : Bool) -> (flag ? Int : String).
+    fn bind_parts(&mut self, p: &Pattern, here: &Env) -> Result<()> {
+        if let Some((n, t)) = self.parameter_type(p, here)? {
+            let v = self.of_parameter(t);
+            here.set(&n, v);
+            return Ok(());
+        }
+        match p {
+            // (n.(0 : Int) and n.(k : Int), a signature's name beside a
+            // clause's own: what it names is what the other is.)
+            Pattern::As { left, right } => {
+                self.bind_parts(right, here)?;
+                match &**left {
+                    Pattern::Var(n) => {
+                        if let Some(v) = self.taken(right, here) {
+                            here.set(n, v);
+                        }
+                    }
+                    left => self.bind_parts(left, here)?,
+                }
+            }
+            Pattern::List(items) => {
+                for item in items {
+                    self.bind_parts(item, here)?;
+                }
+            }
+            Pattern::Cons { head, tail, op: None } => {
+                self.bind_parts(head, here)?;
+                match &**tail {
+                    Pattern::Var(n) => {
+                        let item = self.fresh_var();
+                        let v = self.of_parameter(typed::type_value("List", vec![item]));
+                        here.set(n, v);
+                    }
+                    tail => self.bind_parts(tail, here)?,
+                }
+            }
+            Pattern::Guarded { value, .. } | Pattern::Schema { value, .. } | Pattern::TypeBind { value, .. } => self.bind_parts(value, here)?,
+            _ => {}
         }
         Ok(())
     }

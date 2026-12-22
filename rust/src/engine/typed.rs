@@ -257,7 +257,7 @@ fn mentions(s: &Sig, v: &str) -> bool {
     }
 }
 
-fn type_value(name: &str, arguments: Vec<V>) -> V {
+pub(super) fn type_value(name: &str, arguments: Vec<V>) -> V {
     Rc::new(Value::Type(Rc::new(TypeV { name: name.into(), arguments, family: None, choices: vec![], refine: None, counts: None, description: None, read: false })))
 }
 
@@ -574,7 +574,12 @@ impl Engine {
         };
         let Some((n, t)) = written else { return Ok(None) };
         let Ok(t) = self.force(&t) else { return Ok(None) };
-        Ok(matches!(&*t, Value::Type(_)).then_some((n, t)))
+        let typed = match &*t {
+            Value::Type(_) => true,
+            Value::Record(_) => self.is_type_value(&t)?,
+            _ => false,
+        };
+        Ok(typed.then_some((n, t)))
     }
 
     // (Read once: a native's every call asks it.)
@@ -1007,7 +1012,11 @@ impl Engine {
                 None => true,
             };
             if computing {
-                return Ok(Call::Known(of_type(self.fresh_var())));
+                // (Still that function given these: what is asked of it is
+                // asked of them.)
+                let terms = args.iter().map(|a| self.argument_term(a)).collect();
+                let t = self.fresh_var();
+                return Ok(Call::Known(of_term(t, call_term(&format!("${function}"), terms))));
             }
             if *given == same {
                 gave = value.clone();
@@ -1169,7 +1178,21 @@ impl Engine {
 
     // A probed function's parameter: a value of the type, whose term the
     // probe leaves to the calls.
+    // (One of a record type is a record of its fields: (q : Quote) has
+    // Quote's.)
     pub(super) fn of_parameter(&mut self, t: V) -> V {
+        if let Ok(Value::Record(slots)) = self.force(&t).as_deref() {
+            let fields = slots.iter().map(|(k, slot)| {
+                let v = match self.force(slot) {
+                    Ok(t) if matches!(&*t, Value::Type(_)) => self.of_parameter(t),
+                    _ => deferred(|_| Err(Error::new(Kind::Unknown, "not known before the run", None))),
+                };
+                (k.clone(), v)
+            }).collect();
+            let made = Rc::new(Value::Record(fields));
+            self.remember_type(&made, t);
+            return made;
+        }
         let term = fresh_term();
         if let Some(c) = &mut self.checking {
             c.parameters.push(term.clone());
@@ -1576,7 +1599,11 @@ impl Engine {
             // ascribed, whether this one converts being its value's to show.
             // A refinement's condition is its own to show.)
             None => match self.force(v) {
-                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && !self.refines(t)? => Ok(Some(of_type(t.clone()))),
+                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && !self.refines(t)? => {
+                    let to = show::render(self, t, false).map_or_else(|_| fresh_term(), known_term);
+                    let term = call_term("$to", vec![to, self.argument_term(v)]);
+                    Ok(Some(of_term(t.clone(), term)))
+                }
                 _ => Ok(None),
             },
         }
