@@ -2396,7 +2396,8 @@ place, and a literal must equal it, so `(t1 1 t2 -> print [t1,t2]) (Vect 1 Int)`
 prints `[Vect,Int]` (and `withFile "notes" file -> ...` is such a lambda). A
 definition's parameter reads the same in parentheses, `f (t1 1 t2) = ...`, as
 does a type applied to its parameters (see [patterns](#patterns-variants-and-scope)).
-Such a function takes a `Type`: `typeOf f` is `Type -> ...`.
+Where it names a part's value, such a function takes only a `Type`: `typeOf f` is
+`Type -> ...`. Else its type is the one written, as a signature's is.
 
 Types differing only in their variables' names are equal: `(b -> b) == typeOf
 (x -> x)`. A function contract checks each call: its arguments decide its type

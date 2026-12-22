@@ -1015,7 +1015,18 @@ impl Engine {
         // (A static run reads each field a typed parameter converts: a record
         // given to (p : Pt) is checked whole, its unread fields too.)
         if matches!(r, Ok(true)) && self.checking.is_some() && matches!(p, Pattern::Schema { .. } | Pattern::Constr { typed: true, .. }) {
-            for (_, x) in binds[before..].to_vec() {
+            // (What its value's pattern names; a type variable is read where
+            // it is used, List a's being the type of every item.)
+            let mut names = vec![];
+            let value = match p {
+                Pattern::Schema { value, .. } => Some(&**value),
+                Pattern::Constr { args, .. } => args.last(),
+                _ => None,
+            };
+            if let Some(value) = value {
+                names = pattern_names(value);
+            }
+            for (_, x) in binds[before..].iter().filter(|(n, _)| names.contains(n)).cloned().collect::<Vec<_>>() {
                 if let Ok(x) = self.force(&x) {
                     if let Value::Record(fields) = &*x {
                         for (_, f) in fields.clone() {

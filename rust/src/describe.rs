@@ -58,6 +58,9 @@ fn letter(n: usize) -> String {
     s
 }
 
+// A type variable's key among the names in scope, no name being so spelled.
+const TYPE: &str = "type ";
+
 impl<'a> D<'a> {
     fn add(&mut self, s: S) -> usize {
         self.s.push(s);
@@ -288,6 +291,7 @@ impl<'a> D<'a> {
                     None => self.named(n, vec![]),
                 }
             }
+            Expr::Int(n) => self.named(&n.to_string(), vec![]),
             Expr::List { v, .. } if v.is_empty() => self.named("[]", vec![]),
             Expr::List { v, .. } => {
                 let items = v.iter().map(|x| self.declared(x, parameters)).collect();
@@ -323,13 +327,31 @@ impl<'a> D<'a> {
                     }
                     S::Name(n, mut args) => {
                         args.push(self.declared(a, parameters));
-                        self.add(S::Name(n, args))
+                        self.typed(&n, args)
                     }
                     _ => self.fresh(),
                 }
             }
             _ => self.fresh(),
         }
+    }
+    // A type of this name given these arguments, a list's being a list.
+    fn typed(&mut self, name: &str, args: Vec<usize>) -> usize {
+        if name == "List" && args.len() == 1 { self.list(args[0]) } else { self.named(name, args) }
+    }
+    // What a typed pattern writes, its type variables the ones the function's
+    // other types name (List a -> a), each a Type where the body reads it.
+    fn with_types(&mut self, locals: &mut Locals, read: impl FnOnce(&mut Self, &mut Locals) -> usize) -> usize {
+        let mut types: Locals = locals.iter().filter_map(|(n, t)| n.strip_prefix(TYPE).map(|n| (n.into(), *t))).collect();
+        let r = read(self, &mut types);
+        for (n, t) in types {
+            if !locals.contains_key(&n) {
+                let held = self.named("Type", vec![]);
+                locals.insert(n.clone(), held);
+            }
+            locals.insert(format!("{TYPE}{n}").into(), t);
+        }
+        r
     }
     // A pattern of a written function type, read as the type it names.
     fn written(&mut self, p: &Pattern, parameters: &mut Locals) -> usize {
@@ -358,6 +380,7 @@ impl<'a> D<'a> {
                 t
             }
             Pattern::TypeBind { name, .. } => self.declared(&var(name), parameters),
+            Pattern::Int(n) => self.named(&n.to_string(), vec![]),
             _ => self.fresh(),
         }
     }
@@ -391,13 +414,16 @@ impl<'a> D<'a> {
             Pattern::Char(_) => self.named("Char", vec![]),
             Pattern::Float(_) => self.named("Float", vec![]),
             Pattern::Schema { type_, value, .. } => {
-                // Headed by a free name (t1 1 t2), it takes a type apart: a Type.
+                // Headed by a free name and given a value (t1 1 t2), it takes a
+                // type apart: a Type. Given types (f a) x is a value of one.
                 let mut head = type_.clone();
-                while let Expr::App { f, .. } = &*head.clone() {
+                let mut literal = false;
+                while let Expr::App { f, a, .. } = &*head.clone() {
+                    literal |= matches!(&**a, Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Char(_));
                     head = f.clone();
                 }
                 match &*head {
-                    Expr::Var(n) if lower(n) && env.get(n).is_none() => {
+                    Expr::Var(n) if literal && lower(n) && env.get(n).is_none() => {
                         let t = self.named("Type", vec![]);
                         locals.insert(n.clone(), t);
                         let mut e = type_.clone();
@@ -410,12 +436,24 @@ impl<'a> D<'a> {
                         self.pattern(value, env, locals, None);
                         self.named("Type", vec![])
                     }
+                    // (A function computes it, sel flag: whatever the value is.)
+                    Expr::Var(n) if lower(n) && env.get(n).is_some_and(|v| held_type(&v).is_none()) => return self.pattern(value, env, locals, Some(expected)),
                     _ => {
-                        let r = self.declared(type_, &mut HashMap::new());
+                        let r = self.with_types(locals, |d, types| d.declared(type_, types));
                         self.pattern(value, env, locals, Some(r));
                         r
                     }
                 }
+            }
+            // ((x : Option a), a type given arguments.)
+            Pattern::Constr { tag, args, typed: true, .. } if args.len() > 1 => {
+                let (types, value) = args.split_at(args.len() - 1);
+                let r = self.with_types(locals, |d, variables| {
+                    let xs = types.iter().map(|t| d.written(t, variables)).collect();
+                    d.typed(tag, xs)
+                });
+                self.pattern(&value[0], env, locals, Some(r));
+                r
             }
             Pattern::Constr { tag, args, typed, .. } => {
                 let family = env.get(tag).and_then(|v| family_of(&v));
@@ -462,8 +500,8 @@ impl<'a> D<'a> {
                     self.pattern(value, env, locals, Some(r));
                     return r;
                 }
-                let t = self.named("Type", vec![]);
-                locals.insert(name.clone(), t);
+                let t = self.with_types(locals, |d, types| d.declared(&var(name), types));
+                self.unify(t, expected);
                 return self.pattern(value, env, locals, Some(expected));
             }
             Pattern::List(ps) => {
@@ -514,7 +552,7 @@ impl<'a> D<'a> {
     fn function(&mut self, params: &[Pattern], body: &E, env: &Env, applied: &[V], outer: &Locals) -> usize {
         let mut locals = outer.clone();
         // Parameters shadow captured names; repeated names share a type.
-        let mut bindings = Locals::new();
+        let mut bindings: Locals = outer.iter().filter(|(n, _)| n.starts_with(TYPE)).map(|(n, t)| (n.clone(), *t)).collect();
         let mut inputs = vec![];
         for (i, p) in params.iter().enumerate() {
             let given = applied.get(i).map(|a| self.inspect(a));
@@ -689,6 +727,24 @@ impl<'a> D<'a> {
                                 return self.named(&t.name, vec![]);
                             }
                         }
+                    }
+                }
+                // (value : List a) is of the type written, its value's code
+                // telling only what it reads.
+                if let Expr::App { ascribed: true, .. } = &**e {
+                    let written = crate::parser::bare_type(f);
+                    let mut head = written.clone();
+                    while let Expr::App { f, .. } = &*head.clone() {
+                        head = crate::parser::bare_type(f);
+                    }
+                    let names_type = match &*head {
+                        Expr::List { v, .. } => v.iter().all(|x| matches!(&**x, Expr::Var(_))),
+                        Expr::Var(n) => locals.contains_key(&*format!("{TYPE}{n}")) || !lower(n) && !Rc::ptr_eq(&head, &written),
+                        _ => false,
+                    };
+                    if names_type {
+                        self.expr(a, env, locals);
+                        return self.with_types(&mut locals.clone(), |d, types| d.declared(&written, types));
                     }
                 }
                 let (g, x) = (self.expr(f, env, locals), self.expr(a, env, locals));
