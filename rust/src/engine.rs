@@ -1318,7 +1318,7 @@ impl Engine {
                 c.unknown = false;
                 c.facts = known.clone();
                 c.constructed = made.clone();
-                c.entered.clear();
+                c.entered = Default::default();
                 c.unforced.clear();
                 c.stdin_read = read;
                 c.spent = false;
@@ -13326,7 +13326,7 @@ struct Checking {
     // The calls this path has made given values only the run knows: the
     // function, the types and arguments it was given, and the value it gave
     // (typed::repeated_call).
-    entered: Vec<(usize, Vec<String>, Vec<typed::Identity>, Option<V>)>,
+    entered: typed::Calls,
     // Looking at a value apart (see look): the calls it makes are not the
     // program's, so none is recorded.
     looking: bool,

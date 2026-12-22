@@ -251,6 +251,28 @@ pub(super) enum Identity {
     Shown(String),
     Held(V),
 }
+// The calls a path has entered, each with the value it gives once that is
+// made, by function and by what is known of the arguments' types.
+#[derive(Default)]
+pub(super) struct Calls {
+    values: Vec<Option<V>>,
+    alike: HashMap<(usize, Vec<String>), Alike>,
+}
+#[derive(Default)]
+struct Alike {
+    // Those not known to be over, and the last one given each arguments.
+    open: Vec<usize>,
+    given: HashMap<Vec<Identity>, usize>,
+}
+impl Eq for Identity {}
+impl std::hash::Hash for Identity {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Identity::Shown(text) => text.hash(state),
+            Identity::Held(v) => (Rc::as_ptr(v) as *const u8 as usize).hash(state),
+        }
+    }
+}
 impl PartialEq for Identity {
     fn eq(&self, other: &Identity) -> bool {
         match (self, other) {
@@ -1094,34 +1116,38 @@ impl Engine {
         }
         let same: Vec<Identity> = args.iter().map(|a| self.identity(a)).collect();
         let Some(c) = &mut self.checking else { return Ok(Call::Plain) };
-        let mut gave = None;
-        for (f, s, given, value) in &c.entered {
-            if *f != function || *s != shapes {
-                continue;
-            }
-            let computing = match value {
-                Some(v) => matches!(&**v, Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Busy)),
-                None => true,
-            };
-            if computing {
-                // (Still that function given these: what is asked of it is
-                // asked of them.)
-                let terms = args.iter().map(|a| self.argument_term(a)).collect();
-                let t = self.fresh_var();
-                return Ok(Call::Known(of_term(t, call_term(&format!("${function}"), terms))));
-            }
-            if *given == same {
-                gave = value.clone();
-            }
+        let looking = c.looking;
+        let Calls { values, alike } = &mut c.entered;
+        let calls = alike.entry((function, shapes)).or_default();
+        let state = |n: &usize| match &values[*n] {
+            Some(v) => match &**v {
+                Value::Thunk(cell, _) => match &*cell.borrow() {
+                    Thunk::Busy => (true, false),
+                    Thunk::Done(_) => (false, true),
+                    _ => (false, false),
+                },
+                _ => (false, true),
+            },
+            None => (true, false),
+        };
+        calls.open.retain(|n| !state(n).1);
+        if calls.open.iter().any(|n| state(n).0) {
+            // (Still that function given these: what is asked of it is
+            // asked of them.)
+            let terms = args.iter().map(|a| self.argument_term(a)).collect();
+            let t = self.fresh_var();
+            return Ok(Call::Known(of_term(t, call_term(&format!("${function}"), terms))));
         }
-        if let Some(v) = gave {
+        if let Some(v) = calls.given.get(&same).and_then(|n| values[*n].clone()) {
             return Ok(Call::Known(v));
         }
-        if c.looking {
+        if looking {
             return Ok(Call::Plain);
         }
-        c.entered.push((function, shapes, same, None));
-        Ok(Call::Entered(c.entered.len() - 1))
+        values.push(None);
+        calls.open.push(values.len() - 1);
+        calls.given.insert(same, values.len() - 1);
+        Ok(Call::Entered(values.len() - 1))
     }
     // What a function argument gives values of the types a signature's
     // function parameter takes, where they are decided: its result's type,
@@ -1244,8 +1270,8 @@ impl Engine {
     // The value an entered call gives, recorded for the same call again.
     pub(super) fn gives(&mut self, entered: usize, body: &E, env: &Env) -> V {
         let v = thunk(body, env);
-        if let Some(entry) = self.checking.as_mut().and_then(|c| c.entered.get_mut(entered)) {
-            entry.3 = Some(v.clone());
+        if let Some(value) = self.checking.as_mut().and_then(|c| c.entered.values.get_mut(entered)) {
+            *value = Some(v.clone());
         }
         v
     }
