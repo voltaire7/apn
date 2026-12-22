@@ -28,6 +28,11 @@ stops depends on the host, not the language).
 TypeScript interpreter does not have (inert free symbols), marked
 `"planned": true`, the Rust engine's to pass.
 
+`direct.jsonl` holds the programs the TypeScript tests gave the checker, the
+parser or the linter directly, which the extraction did not see: each as that
+interpreter answered it, or as the Rust one does where its answer was judged
+right (its wording, a failure known before the run).
+
 Sessions marked `"typescriptOnly"` record what only the TypeScript
 interpreter gave, when the Rust one replaced it: its checker's inference
 (`inference`: a type error found by inferring types the static run does not
