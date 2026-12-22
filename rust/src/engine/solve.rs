@@ -135,7 +135,7 @@ fn is_length(t: &Term) -> bool {
     matches!(t, Term::Call(op, args) if &**op == "length" && args.len() == 1)
 }
 fn length_of(t: &Rc<Term>) -> Rc<Term> {
-    Rc::new(Term::Call("length".into(), vec![t.clone()]))
+    super::typed::call_term("length", vec![t.clone()])
 }
 
 // What a fact (a term taken as true or false) says as constraints; nothing,

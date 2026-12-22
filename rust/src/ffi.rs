@@ -353,7 +353,7 @@ fn with_library(e: &mut Engine, args: &[V]) -> Result<V> {
     if handle.is_null() {
         let why = unsafe { dlerror() };
         let why = if why.is_null() { String::new() } else { unsafe { CStr::from_ptr(why) }.to_string_lossy().into_owned() };
-        return fail(format!("cannot open {}: {}", crate::json::quote(&path), why));
+        return fail(format!("cannot open {}: {}", crate::json::quote(&path), why)).map_err(crate::error::Error::of_run);
     }
     let owner = Rc::new(Cell::new(false));
     let mut bindings: Vec<(Rc<str>, V)> = vec![];

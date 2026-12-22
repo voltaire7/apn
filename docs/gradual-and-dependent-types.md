@@ -574,6 +574,16 @@ False` gives `False` for `f 1 "a"`), as with a repeated type, `(x : t) (y : t)`.
 Comparing infinite lists may not terminate. Function equality retains APN's
 existing behavior; repeated patterns do not prove function equivalence.
 
+## What the check reports
+
+The check runs the program's pure code first. A failure it reaches there, with
+nothing it does not know involved, happens whenever the program runs, so it is
+an error before it does, whatever the failure is: `1 / 0`, `[1,2] 5`, a match
+nothing fits. The run keeps only what is its own: what the program says (`fail`,
+`throw`), what the host answers (a file that is not there) and what never ends.
+Code that is not reached (a function nothing calls, a value nothing reads) is
+checked for its types alone.
+
 ## What is checked when it runs: only Dynamic
 
 As Haskell's checker, the check decides what it can and rejects what it

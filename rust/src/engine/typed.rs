@@ -284,13 +284,37 @@ fn of_term(t: V, term: Rc<Term>) -> V {
 
 // Which value only the run knows a value is: one of its own (a parameter,
 // what an effect gives), or a native given such values (null xs). A value
-// the run knows given there is one of its own too.
-#[derive(PartialEq, Debug)]
+// the run knows given there is one of its own too. Each term is made once
+// (see interned), so two are the same where they are one object, however deep.
+#[derive(Debug)]
 pub(crate) enum Term {
     Atom(usize),
     // A number, text or other scalar the run knows, as written.
     Known(String),
     Call(Rc<str>, Vec<Rc<Term>>),
+}
+impl PartialEq for Term {
+    fn eq(&self, other: &Term) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+thread_local! {
+    // The scalars and calls made, by what they are of; the parts of a call by
+    // where they are, which its own hold on them keeps.
+    static KNOWN: std::cell::RefCell<HashMap<String, Rc<Term>>> = Default::default();
+    static CALLS: std::cell::RefCell<HashMap<(Rc<str>, Vec<usize>), Rc<Term>>> = Default::default();
+}
+pub(crate) fn known_term(text: String) -> Rc<Term> {
+    KNOWN.with(|k| k.borrow_mut().entry(text.clone()).or_insert_with(|| Rc::new(Term::Known(text))).clone())
+}
+pub(crate) fn call_term(op: &str, args: Vec<Rc<Term>>) -> Rc<Term> {
+    let key = (Rc::<str>::from(op), args.iter().map(|a| Rc::as_ptr(a) as usize).collect());
+    CALLS.with(|c| c.borrow_mut().entry(key).or_insert_with(|| Rc::new(Term::Call(op.into(), args))).clone())
+}
+// A check's terms are its own.
+pub(crate) fn forget_terms() {
+    KNOWN.with(|k| k.borrow_mut().clear());
+    CALLS.with(|c| c.borrow_mut().clear());
 }
 static ATOMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 fn fresh_term() -> Rc<Term> {
@@ -473,7 +497,7 @@ impl Engine {
                 c.unknown = was;
             }
             if let Err(e) = r {
-                if e.kind == Kind::Runtime && !unknown && !value_failure(&e.message) && self.type_error(e.clone()).is_some() {
+                if e.kind == Kind::Runtime && !unknown && !value_failure(&e.message) && shown_failure(&e) {
                     return Err(e);
                 }
             }
@@ -784,7 +808,7 @@ impl Engine {
         for a in args {
             terms.push(self.argument_term(a));
         }
-        let mut term = Rc::new(Term::Call(name.into(), terms.clone()));
+        let mut term = call_term(name, terms.clone());
         for (i, t) in same {
             if let Some(a) = args.get(i) {
                 if self.argument_type(a)?.is_some_and(|a| is_named(&self.decided_type(&a), t)) {
@@ -830,7 +854,7 @@ impl Engine {
         match self.force(a) {
             Err(e) if e.kind == Kind::Unknown => e.term.unwrap_or_else(fresh_term),
             Ok(x) if matches!(&*x, Value::Num(..) | Value::Str(..) | Value::Char(_) | Value::Bool(_)) => match show::render(self, &x, false) {
-                Ok(text) => Rc::new(Term::Known(text)),
+                Ok(text) => known_term(text),
                 Err(_) => fresh_term(),
             },
             // (A list the run knows, of a length it counts, is one that long.)
@@ -841,15 +865,15 @@ impl Engine {
                     c.unknown = was;
                 }
                 match n {
-                    Ok(Some(n)) => Rc::new(Term::Call("$sized".into(), vec![Rc::new(Term::Known(n.to_string()))])),
+                    Ok(Some(n)) => call_term("$sized", vec![known_term(n.to_string())]),
                     _ => fresh_term(),
                 }
             }
             // (A function is its code where it was written: x -> x > 1 made
             // again in the same scope is the same function.)
             Ok(x) => match &*x {
-                Value::Closure { body, env, .. } => Rc::new(Term::Known(format!("{:p}/{:p}", Rc::as_ptr(body), Rc::as_ptr(env)))),
-                Value::Clauses(cf, applied) if applied.is_empty() => Rc::new(Term::Known(format!("{:p}", Rc::as_ptr(cf)))),
+                Value::Closure { body, env, .. } => known_term(format!("{:p}/{:p}", Rc::as_ptr(body), Rc::as_ptr(env))),
+                Value::Clauses(cf, applied) if applied.is_empty() => known_term(format!("{:p}", Rc::as_ptr(cf))),
                 _ => fresh_term(),
             },
             _ => fresh_term(),
@@ -861,7 +885,7 @@ impl Engine {
     // each time (event.files read twice is one list).
     pub(super) fn typed_application(&mut self, met: &Error, arg: &V) -> V {
         let Some(f) = met.term.clone() else { return of_type(self.fresh_var()) };
-        let term = Rc::new(Term::Call("$apply".into(), vec![f, self.argument_term(arg)]));
+        let term = call_term("$apply", vec![f, self.argument_term(arg)]);
         let known = self.checking.as_ref().and_then(|c| c.applied.iter().find(|(t, _)| **t == *term).map(|(_, v)| v.clone()));
         let t = match known {
             Some(t) => t,
@@ -892,7 +916,6 @@ impl Engine {
         }
         let mut shapes = vec![];
         let mut unknown = false;
-        let same: Vec<Identity> = args.iter().map(|a| self.identity(a)).collect();
         for a in args {
             // (Looking, not deciding: an argument the function never reads
             // may fail or never finish, which is no failure here.)
@@ -924,6 +947,7 @@ impl Engine {
         if !unknown {
             return Ok(Call::Plain);
         }
+        let same: Vec<Identity> = args.iter().map(|a| self.identity(a)).collect();
         let Some(c) = &mut self.checking else { return Ok(Call::Plain) };
         let mut gave = None;
         for (f, s, given, value) in &c.entered {
@@ -997,7 +1021,7 @@ impl Engine {
     // A failure met working out a type: the type error it is, if the check
     // decides it, else nothing known.
     fn decided_failure<T>(&mut self, e: Error) -> Result<Option<T>> {
-        if e.kind == Kind::Runtime && !super::value_failure(&e.message) && self.type_error(e.clone()).is_some() {
+        if e.kind == Kind::Runtime && !value_failure(&e.message) && shown_failure(&e) {
             return Err(e);
         }
         Ok(None)
@@ -1134,7 +1158,7 @@ impl Engine {
             return None;
         }
         if let Some(t) = met.term.clone() {
-            if let Some(empty) = self.shown(&Rc::new(Term::Call("null".into(), vec![t]))) {
+            if let Some(empty) = self.shown(&call_term("null", vec![t])) {
                 return Some(empty);
             }
         }
@@ -1165,7 +1189,7 @@ impl Engine {
     // That a list only the run knows is empty, or is not.
     pub(super) fn learn_empty(&mut self, met: &Error, empty: bool) {
         if let (Some(t), Some(c)) = (&met.term, self.checking.as_mut().filter(|c| !c.looking)) {
-            c.facts.push((Rc::new(Term::Call("null".into(), vec![t.clone()])), empty));
+            c.facts.push((call_term("null", vec![t.clone()]), empty));
         }
     }
     fn holds(&self, term: &Term, truth: bool) -> bool {
@@ -1206,7 +1230,7 @@ impl Engine {
             let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
             match *need {
                 "nonempty" => {
-                    if !self.holds(&Term::Call("null".into(), vec![t.clone()]), false) && !super::solve::proves(&facts, &super::solve::Goal::NotEmpty(t)) {
+                    if !self.holds(&call_term("null", vec![t.clone()]), false) && !super::solve::proves(&facts, &super::solve::Goal::NotEmpty(t)) {
                         return Err(runtime(format!("cannot show the list given to {name} is not empty"))
                             .hint(format!("take it apart (x :: rest), test it first (null xs ? ... : {name} xs), or mark it Dynamic")));
                     }
@@ -1439,8 +1463,8 @@ impl Engine {
             Ok(k) => k * step as i128,
             Err(_) => return Ok(None),
         };
-        let length = Rc::new(Term::Call("length".into(), vec![term.clone()]));
-        let goal = Rc::new(Term::Call("intrinsics.eq".into(), vec![length, Rc::new(Term::Known(wanted.to_string()))]));
+        let length = call_term("length", vec![term.clone()]);
+        let goal = call_term("intrinsics.eq", vec![length, known_term(wanted.to_string())]);
         let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
         let shown = self.holds(&goal, true) || super::solve::proves(&facts, &super::solve::Goal::Is(goal, true));
         if !shown && !self.mentions_parameter(&term) {

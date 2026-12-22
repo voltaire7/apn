@@ -28,6 +28,8 @@ pub struct Error {
     // Which value it is, for the facts the static run learns about it: null
     // xs is the term of the call given xs's.
     pub(crate) term: Option<std::rc::Rc<crate::engine::typed::Term>>,
+    // Whether it is the run's own (see of_run).
+    pub run: bool,
 }
 
 impl fmt::Debug for Error {
@@ -40,10 +42,17 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub fn new(kind: Kind, message: impl Into<String>, pos: Option<usize>) -> Error {
-        Error { kind, message: message.into(), pos, hint: None, len: None, src: None, typed: None, term: None }
+        Error { kind, message: message.into(), pos, hint: None, len: None, src: None, typed: None, term: None, run: false }
     }
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(hint.into());
+        self
+    }
+    // A failure only a run has: the program's own (fail, throw), the host's (a
+    // file that is not there) or a limit. A static run that reaches it leaves
+    // it to the run; any other it reaches is an error before the run.
+    pub fn of_run(mut self) -> Error {
+        self.run = true;
         self
     }
     pub fn kind_name(&self) -> &'static str {
