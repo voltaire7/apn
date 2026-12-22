@@ -2020,8 +2020,9 @@ print (makeOne (_ -> 7))                # => 7
 cellType 0 = Int
 cellType _ = String
 print ("text" : cellType 1)             # => text
-# A type chosen by a parameter is decided at each run: a runtime check.
-labelled n = "few" : SelectedType (n > 3)
+# A type chosen by a parameter must take the value whichever way it goes, or
+# the value is Dynamic: checked when it runs.
+labelled n = ("few" : Dynamic) : SelectedType (n > 3)
 print (labelled 2 ++ "!")               # => few!
 # labelled 5 fails when run: Int expects a number.
 # apn --check examples/types/dependent-vectors.apn checks without executing.

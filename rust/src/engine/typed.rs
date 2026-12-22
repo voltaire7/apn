@@ -541,7 +541,16 @@ impl Engine {
                                     None => return Ok(None),
                                 },
                                 Pattern::Wildcard => type_named("_"),
-                                Pattern::Var(_) => self.fresh_var(),
+                                // (A parameter before this one is itself, any
+                                // other name a variable.)
+                                Pattern::Var(v) => {
+                                    let held = env.vars.borrow().get(v).cloned();
+                                    match held.map(|x| (self.force(&x), x)) {
+                                        Some((Ok(_), x)) => x,
+                                        Some((Err(e), x)) if e.term.is_some() => x,
+                                        _ => self.fresh_var(),
+                                    }
+                                }
                                 Pattern::Int(k) => num(Numeric::Int(k.clone())),
                                 _ => return Ok(None),
                             };

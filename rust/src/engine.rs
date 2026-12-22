@@ -558,7 +558,11 @@ impl Engine {
             }
             let here = parameters(&at);
             for p in &params {
-                for n in pattern_names(p).into_iter().chain(free_heads(p)) {
+                // (A name a parameter before it bound stays what it is, as one
+                // its type mentions and the program defines does.)
+                let bound: Vec<Rc<str>> = pattern_names(p).into_iter().filter(|n| !here.vars.borrow().contains_key(n)).collect();
+                let captured: Vec<Rc<str>> = free_heads(p).into_iter().filter(|n| here.get(n).is_none()).collect();
+                for n in bound.into_iter().chain(captured) {
                     here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
                 }
                 // (n.(0 : Int) and n.(k : Int), a signature's name beside a
@@ -571,8 +575,10 @@ impl Engine {
                     _ => (None, p),
                 };
                 // (A parameter is of a type its uses decide, one written with a
-                // type of that type: (name : String) is a String.)
-                if let Some((n, t)) = self.parameter_type(p, &at)? {
+                // type of that type: (name : String) is a String. The type may
+                // name a parameter before it: s is a String after False, for
+                // (flag : Bool) -> (flag ? Int : String).)
+                if let Some((n, t)) = self.parameter_type(p, &here)? {
                     let v = self.of_parameter(t);
                     here.set(&n, v);
                 }
@@ -4074,7 +4080,7 @@ impl Engine {
             }
             let Value::Thunk(cell, _) = &*v else { return Ok(v) };
             if self.depth > STACK_LIMIT {
-                return Err(runtime("call stack overflow").of_run());
+                return Err(runtime(OVERFLOW).of_run());
             }
             if !self.failed.is_empty() {
                 if let Some((_, error)) = self.failed.get(&(Rc::as_ptr(&v) as *const u8 as usize)) {
@@ -4234,7 +4240,7 @@ impl Engine {
         self.depth += 1;
         if self.depth > STACK_LIMIT {
             self.depth -= 1;
-            return Err(runtime("call stack overflow").of_run());
+            return Err(runtime(OVERFLOW).of_run());
         }
         let r = self.eval_loop(e.clone(), env.clone());
         self.depth -= 1;
@@ -5117,7 +5123,11 @@ impl Engine {
                         };
                         let v = self.force(&v)?;
                         if self.is_type_value(&v)? {
-                            let args: Vec<V> = args.iter().map(|a| self.force(a)).collect::<Result<_>>()?;
+                            // (One only the run knows is written as it is.)
+                            let args: Vec<V> = args.iter().map(|a| match self.force(a) {
+                                Err(e) if e.kind == Kind::Unknown => Ok(a.clone()),
+                                r => r,
+                            }).collect::<Result<_>>()?;
                             return Ok(Step::Val(self.remembered(&cf.name, args, v)?));
                         }
                         return Ok(Step::Val(v));
@@ -9108,7 +9118,20 @@ impl Engine {
         let (cf, args, choices) = (cf.clone(), args.clone(), choices.clone());
         self.chosen_overload(&cf, &args, &choices, &head).map(Some)
     }
+    // A type, or a value one needs, evaluated by a check: past its steps, or
+    // nesting calls deeper than it follows, nothing tells what the type is.
+    fn of_a_type(&mut self, t: &V) -> Result<()> {
+        let Some(before) = self.checking.as_ref().map(|c| c.spent) else { return Ok(()) };
+        let deep = matches!(self.force(t), Err(e) if e.run && e.message == OVERFLOW);
+        let Some(c) = &mut self.checking else { return Ok(()) };
+        if !deep && (before || !c.spent) {
+            return Ok(());
+        }
+        c.unknown = false;
+        Err(runtime(TYPE_PAST).hint("--check-budget=N gives it more steps; a type found by the run is Dynamic"))
+    }
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
+        self.of_a_type(t)?;
         let tf = self.force(t)?;
         let x = self.ascribe_value(&tf, v)?;
         if let (Some(c), Value::Type(u)) = (&mut self.checking, &*tf) {
@@ -9301,6 +9324,11 @@ impl Engine {
     fn pattern_member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         if let Some(r) = self.typed_member(t, v)? {
             return Ok(r);
+        }
+        if let Value::Type(u) = &*self.force(t)? {
+            if u.counts.is_some() {
+                u.arguments.iter().take(1).try_for_each(|n| self.of_a_type(n))?;
+            }
         }
         let was = std::mem::replace(&mut self.implicit, true);
         let r = self.pattern_member_of(t, v);
@@ -11512,7 +11540,7 @@ impl Engine {
             // (A session on the running program, where the command line
             // gives one.)
             "repl" => {
-                return Ok(self.action(|e| match e.interactive {
+                return Ok(self.typed_action(nil(), |e| match e.interactive {
                     // (A static run opens none: what is typed there is the run's.)
                     _ if e.checking.is_some() => Err(e.unknown()),
                     Some(session) => {
@@ -12866,6 +12894,9 @@ struct Checking {
     // terms, each with its computation, for the names [..] reads of it.
     skipped: HashMap<usize, V>,
 }
+const OVERFLOW: &str = "call stack overflow";
+// (See of_a_type.)
+const TYPE_PAST: &str = "evaluating this type takes more steps or deeper calls than the check follows";
 // What a static run spending its budget fails with, until the value being
 // computed takes it (see force).
 const SPENT: &str = "the check's budget is spent here";
@@ -12925,7 +12956,7 @@ fn shown_failure(e: &Error) -> bool {
         || m.starts_with("a record's entry is replaced by a pair whose key is written here")
         || m.starts_with("cannot compare ")
         || m.starts_with("elementwise '")
-        || m == UNRESOLVED
+        || m == UNRESOLVED || m == TYPE_PAST
         || m.starts_with("cannot show ")
         || m.starts_with("the claim ")
         || m.starts_with("cannot use ") && (m.ends_with(" is required") || m.ends_with(")"))

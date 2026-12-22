@@ -390,8 +390,12 @@ unknown past them: an endless list has none to find (`rest fibs`, for
 zipWith (+) fibs (rest fibs)`). Either way checking performs no effect: the budget bounds work, not what
 the code may do.
 
-- A type chosen by an undecided condition is a static error unless the code is
-  marked `Dynamic` (`SelectedType (n > 3) [1]` with `n` from input).
+- A type chosen by an undecided condition (`SelectedType (n > 3)` with `n` a
+  parameter or from input) must take the value whichever way the condition
+  goes; else it is a static error unless the value is marked `Dynamic`.
+- A parameter's type may name the parameters before it, and a clause's literal
+  decides them: after `show : (flag : Bool) -> SelectedType flag -> String`, the
+  `n` of `show True n` is an `Int` and the `s` of `show False s` a `String`.
 - A `Vect` length evaluation cannot decide (one counted from input) is a static
   error unless the code is marked `Dynamic`.
 - A list a recursive function builds has the length evaluation finds:
@@ -402,7 +406,8 @@ the code may do.
   uses never fails.
 
 ```apn
-labelled n = "few" : SelectedType (n > 3)
+# "few" : SelectedType (n > 3)         # static error: n > 3 wants an Int
+labelled n = ("few" : Dynamic) : SelectedType (n > 3)
 labelled 2 ++ "!"                      # "few!"
 # labelled 5                           # runtime error: Int expects a number
 ```
