@@ -561,6 +561,15 @@ impl Engine {
                 for n in pattern_names(p).into_iter().chain(free_heads(p)) {
                     here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
                 }
+                // (n.(0 : Int) and n.(k : Int), a signature's name beside a
+                // clause's own: what it names is what the other is.)
+                let (named, p) = match p {
+                    Pattern::As { left, right } => match &**left {
+                        Pattern::Var(n) => (Some(n.clone()), &**right),
+                        _ => (None, p),
+                    },
+                    _ => (None, p),
+                };
                 // (A parameter is of a type its uses decide, one written with a
                 // type of that type: (name : String) is a String.)
                 if let Some((n, t)) = self.parameter_type(p, &at)? {
@@ -582,6 +591,9 @@ impl Engine {
                         }
                     }
                 }
+                if let (Some(n), Some(v)) = (named, self.taken(p, &here)) {
+                    here.set(&n, v);
+                }
             }
             self.probe(&mut |e: &mut Engine| {
                 let v = e.eval(&body, &here)?;
@@ -597,6 +609,20 @@ impl Engine {
             }
         }
         Ok(())
+    }
+    // The one value a clause's pattern takes: a literal, or its name's here.
+    fn taken(&self, p: &Pattern, here: &Env) -> Option<V> {
+        match p {
+            Pattern::Var(n) => here.get(n),
+            Pattern::Int(k) => Some(num(Numeric::Int(k.clone()))),
+            Pattern::Float(f) => Some(num(Numeric::Float(*f))),
+            Pattern::Str(x) => Some(string(x)),
+            Pattern::Char(c) => Some(Rc::new(Value::Char(*c))),
+            Pattern::Bool(b) => Some(boolean(*b)),
+            Pattern::Schema { value, .. } => self.taken(value, here),
+            Pattern::Constr { args, typed: true, .. } => self.taken(args.last()?, here),
+            _ => None,
+        }
     }
     // A value used as a caller may: an action run, any other read through.
     fn used(&mut self, v: &V) -> Result<()> {
@@ -657,7 +683,7 @@ impl Engine {
         if e.run {
             return None;
         }
-        if let Some(rest) = m.strip_prefix("Vect length mismatch: ") {
+        if let Some((_, rest)) = m.split_once(" length mismatch: ") {
             e.message = format!("length mismatch: {rest}");
         }
         // (A type refused where one of the same name is required is another
@@ -1145,6 +1171,14 @@ impl Engine {
             }
             let r = run(self);
             let path = self.checking.as_mut().map(|c| std::mem::take(&mut c.path)).unwrap_or_default();
+            for (v, code) in self.checking.as_mut().map(|c| std::mem::take(&mut c.chosen)).unwrap_or_default() {
+                let Some(v) = v.upgrade() else { continue };
+                if let Value::Thunk(cell, written) = &*v {
+                    if let Some((e, env)) = code.or_else(|| written.as_ref().map(|w| (w.expr.clone(), w.env.clone()))) {
+                        *cell.borrow_mut() = Thunk::Pending(e, env);
+                    }
+                }
+            }
             let unknown = self.checking.as_ref().is_some_and(|c| c.unknown);
             let decided = matches!(&r, Err(e) if e.kind == Kind::Runtime && !unknown && self.type_error(e.clone()).is_some());
             let typed = decided && matches!(&r, Err(e) if shown_failure(e) && !value_failure(&e.message));
@@ -2009,6 +2043,11 @@ impl Engine {
         let (tag, typed, args) = match p {
             Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_) => return Ok(1),
             Pattern::Constr { tag, typed, args, .. } => (tag, *typed, args),
+            // (n.(0 : Int) names what either side does.)
+            Pattern::As { left, right } => {
+                let (l, r) = (self.pattern_score(left, arg, env)?, self.pattern_score(right, arg, env)?);
+                return Ok(if l.min(r) < 0 { l.min(r) } else { l.max(r) });
+            }
             _ => return Ok(0),
         };
         let bound = env.get(tag);
@@ -4062,6 +4101,12 @@ impl Engine {
                     let exact = std::mem::replace(&mut self.exact, false);
                     let r = self.eval(&e, &env).map(|x| (self.reference(&x), x));
                     self.exact = exact;
+                    // (What a path of the check computes after a choice may
+                    // come of it: the next path computes it afresh.)
+                    if let Some(c) = self.checking.as_mut().filter(|c| !c.path.is_empty()) {
+                        let same = matches!(&*v, Value::Thunk(_, Some(w)) if Rc::ptr_eq(&w.expr, &e) && Rc::ptr_eq(&w.env, &env));
+                        c.chosen.push((Rc::downgrade(&v), if same { None } else { Some((e.clone(), env.clone())) }));
+                    }
                     (r, started)
                 } {
                     (Ok((Ok(x), _)), _) => x,
@@ -6945,7 +6990,8 @@ impl Engine {
                 let r = e.reference(&r)?;
                 let g = e.force(&f)?;
                 if !Engine::callable(&g) {
-                    return err(format!("'>>=' needs a function on its right, not a {}", value_noun(&g)));
+                    let t = e.type_of(&g)?;
+                    return err(format!("'>>=' needs a function on its right, not {}", show::render(e, &t, false)?));
                 }
                 let next = e.apply_value(&f, r)?;
                 Ok(IoStep::Then(e.in_monad(&next, "IO")?))
@@ -9164,7 +9210,7 @@ impl Engine {
                         // (A static run counts it: the checker knows its length.)
                         if self.checking.is_some() {
                             if let Some(n) = self.finite_length(&v)? {
-                                return err(format!("length mismatch: expected {size}, got {n}"));
+                                return err(format!("{} length mismatch: expected {size}, got {n}", ty.name));
                             }
                         }
                         return err(format!("{} length mismatch: expected {size}, got at least {}", ty.name, size + 1));
@@ -11457,7 +11503,8 @@ impl Engine {
                 let target = self.text_of(&args[1])?;
                 let f = self.force(&args[0])?;
                 if !Engine::callable(&f) {
-                    return err(format!("'>>=' needs a function on its right, not a {}", value_noun(&f)));
+                    let t = self.type_of(&f)?;
+                    return err(format!("'>>=' needs a function on its right, not {}", show::render(self, &t, false)?));
                 }
                 let r = self.apply_value(&args[0], args[2].clone())?;
                 self.in_monad(&r, &target)?
@@ -12796,6 +12843,9 @@ struct Checking {
     // The bindings nothing read that this path has checked apart, by their
     // code (typed::check_unforced).
     unforced: HashSet<usize>,
+    // The values computed since the path's first choice, and their code where
+    // they do not hold it.
+    chosen: Vec<(std::rc::Weak<Value>, Option<(E, Env)>)>,
     // The operands compared whose types are shown to agree (typed::one_type),
     // by their code.
     agreeing: HashSet<(usize, usize)>,
@@ -12855,6 +12905,7 @@ fn shown_failure(e: &Error) -> bool {
         || m.starts_with("record pattern needs ")
         || m.starts_with("the last statement of a do-block, or what '>>=' is given, must be ")
         || m.starts_with("the record has no entry ")
+        || m.starts_with("'>>=' needs a function on its right")
         || m.contains(" is not in ")
         || m.starts_with("value out of range for ")
         || m.ends_with(" cannot represent a negative integer") || m.starts_with("cannot redeclare ")
@@ -12878,7 +12929,7 @@ fn shown_failure(e: &Error) -> bool {
         || m.starts_with("cannot show ")
         || m.starts_with("the claim ")
         || m.starts_with("cannot use ") && (m.ends_with(" is required") || m.ends_with(")"))
-        || m.starts_with("Vect length mismatch: ") || m.starts_with("record has no field ")
+        || m.contains(" length mismatch: ") || m.starts_with("record has no field ")
         || m.starts_with("a list has no field ") && m.ends_with(": association lookup expects [string,value] pairs")
         || m == "head of empty list" || m == "tail of empty list"
 }

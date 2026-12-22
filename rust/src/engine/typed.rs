@@ -1599,8 +1599,7 @@ impl Engine {
     // run computes, or past the budget): of as many items where the path's
     // facts show it, else the error, as nothing looks when it runs.
     pub(super) fn known_length(&mut self, n: &V, v: &V, step: usize) -> Result<()> {
-        // (Over a parameter, in a function nothing calls, a call decides it.)
-        if self.checking.as_ref().is_none_or(|c| c.probing) || self.force(v).is_err() {
+        if self.checking.is_none() || self.force(v).is_err() {
             return Ok(());
         }
         let Err(e) = self.force(n) else { return Ok(()) };
@@ -1617,7 +1616,7 @@ impl Engine {
         let goal = call_term("intrinsics.eq", vec![term.clone(), known_term((items / step).to_string())]);
         let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
         let shown = items % step == 0 && (self.holds(&goal, true) || super::solve::proves(&facts, &super::solve::Goal::Is(goal, true)));
-        if shown || self.mentions_parameter(&term) {
+        if shown {
             return Ok(());
         }
         // (That is the program's error, whatever else was not known.)
