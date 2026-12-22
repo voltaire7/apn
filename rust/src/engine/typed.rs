@@ -408,16 +408,25 @@ impl Engine {
         out
     }
 
-    // Whether a program's to instance converts to a type (to Int East = 1
-    // makes East : Int 1): its first parameter takes the type.
-    fn declares_conversion(&mut self, t: &V) -> Result<bool> {
+    // Whether a program's to instance converts a value of a type held to
+    // another (to Int East = 1 makes East : Int 1, and says nothing of text):
+    // its parameters take them.
+    fn declares_conversion(&mut self, t: &V, held: &V, v: &V) -> Result<bool> {
         let joined = self.attachments.get(&FnKey::Native("to".into())).cloned().unwrap_or_default();
         for (g, _, _) in joined {
             if let Value::Clauses(cf, _) = &*g {
                 for c in &cf.clauses {
                     let Some(p) = c.params.first() else { continue };
                     let mut binds = vec![];
-                    if self.matches(p, t, &cf.env, &mut binds).unwrap_or(true) {
+                    if !self.matches(p, t, &cf.env, &mut binds).unwrap_or(true) {
+                        continue;
+                    }
+                    let Some(q) = c.params.get(1) else { return Ok(true) };
+                    let refused = self.typed_apart(q, v, &cf.env)? || match self.parameter_type(q, &cf.env)? {
+                        Some((_, taken)) => !self.overlaps(held, &taken)?,
+                        None => false,
+                    };
+                    if !refused {
                         return Ok(true);
                     }
                 }
@@ -1332,7 +1341,8 @@ impl Engine {
             Pattern::Constr { tag, typed: false, .. } => {
                 let Some(made) = env.get(tag) else { return Ok(false) };
                 match self.force(&made).as_deref() {
-                    Ok(Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), .. }, .. }, _)) => {
+                    // (One of no fields is its value.)
+                    Ok(Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), .. }, .. }, _) | Value::Variant { family: Some(f), .. }) => {
                         family_type(f)
                     }
                     _ => return Ok(false),
@@ -1394,7 +1404,7 @@ impl Engine {
         // (A type refuses by type alone what shares no value with it and no
         // conversion reaches: numbers convert among themselves by value, a
         // program's to instance converts to its type.)
-        if self.overlaps(&held, t)? || self.declares_conversion(t)? {
+        if self.overlaps(&held, t)? || self.declares_conversion(t, &held, v)? {
             return Ok(None);
         }
         Ok(Some(None))
