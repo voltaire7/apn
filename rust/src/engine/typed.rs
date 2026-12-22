@@ -453,7 +453,8 @@ impl Engine {
         t
     }
     fn bind_var(&mut self, id: usize, t: V) {
-        if var_id(&t) == Some(id) {
+        // (_ takes any value: it decides nothing.)
+        if var_id(&t) == Some(id) || is_named(&t, "_") {
             return;
         }
         if let Some(c) = &mut self.checking {

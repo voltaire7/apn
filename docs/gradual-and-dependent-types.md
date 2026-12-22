@@ -372,7 +372,9 @@ code `Dynamic`, never a guess: one depending on program input, or on a
 type depending on a parameter is checked with the parameter as written (`Vect
 n a` for `(xs : Vect n a)`), so a length a function declares holds for every
 value of it and on each branch: after `f : (n : Int) -> Vect n Int`, `f n =
-[1,2]` is an error though `f 2` alone is called, as is `f 1 = []`. A value a type
+[1,2]` is an error though `f 2` alone is called, as is `f 1 = []`. So does a
+function's type: after `m : Int -> Int -> Int`, `m n = k -> "a"` is an error though
+nothing calls `m 1 2`. A value a type
 needs (a `Vect`'s length, whether a value is in a refinement, the condition an
 alias chooses its type by), through a name as written in place, that does not
 finish within the step budget, or nests calls deeper than the checker follows,

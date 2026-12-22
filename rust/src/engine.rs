@@ -455,6 +455,12 @@ impl Engine {
             let r = self.probe_uncalled(&env, &outer);
             result = self.reported(r);
         }
+        // (And each function given a function's type, which may never have been
+        // called with what that type takes.)
+        while let (Ok(()), Some((_, f, from))) = (&result, self.checking.as_mut().and_then(|c| c.contracts.pop())) {
+            let r = self.probe_contract(&f, &from);
+            result = self.reported(r);
+        }
         // (Then every name the program reads, run or not, must be bound.)
         let result = result.and_then(|()| {
             if self.checking.as_ref().is_some_and(|c| c.unknown) {
@@ -615,6 +621,28 @@ impl Engine {
             }
         }
         Ok(())
+    }
+    // A function given the type from -> to, run on a value of from only the
+    // run knows: what it gives must be of to (m : Int -> Int -> Int and m n =
+    // k -> "a" is wrong though nothing calls m 1 2).
+    fn probe_contract(&mut self, f: &V, from: &V) -> Result<()> {
+        let whole = match self.force(from) {
+            Ok(t) => matches!(&*t, Value::Type(_)) && !self.has_variable(&t),
+            Err(_) => false,
+        };
+        self.probe(&mut |e: &mut Engine| {
+            let t = if whole { from.clone() } else { e.fresh_var() };
+            let x = e.of_parameter(t);
+            let v = e.apply_value(f, x)?;
+            e.used(&v)
+        })
+    }
+    // Whether a type has a variable in it (a -> [a]).
+    fn has_variable(&mut self, t: &V) -> bool {
+        match self.force(t).as_deref() {
+            Ok(t @ Value::Type(u)) => takes_any(t) || u.arguments.iter().any(|a| self.has_variable(a)),
+            _ => false,
+        }
     }
     // The one value a clause's pattern takes: a literal, or its name's here.
     fn taken(&self, p: &Pattern, here: &Env) -> Option<V> {
@@ -8171,7 +8199,18 @@ impl Engine {
                 return Ok(None);
             }
             let (from, to) = (ty.arguments[0].clone(), ty.arguments[1].clone());
-            return Ok(Some(Rc::new(Value::Native(Native { kind: NativeKind::Contract { target: x, from, to }, arity: 1 }, vec![]))));
+            let code = match &*x {
+                Value::Closure { body, .. } => Rc::as_ptr(body) as usize,
+                Value::Clauses(cf, _) => cf.clauses.first().map_or(0, |c| Rc::as_ptr(&c.body) as usize),
+                _ => 0,
+            };
+            let made = Rc::new(Value::Native(Native { kind: NativeKind::Contract { target: x, from: from.clone(), to }, arity: 1 }, vec![]));
+            if let Some(c) = &mut self.checking {
+                if code != 0 && !c.looking && c.contracted.insert(code) {
+                    c.contracts.push((code, made.clone(), from));
+                }
+            }
+            return Ok(Some(made));
         }
         // (A type variable takes any value.)
         if lower(&ty.name) && ty.family.is_none() && ty.arguments.is_empty() {
@@ -8686,6 +8725,18 @@ impl Engine {
     // A function read as a type: a lambda whose parameters name types (or
     // type variables) and whose body is one, Int -> Int, a -> List a.
     fn function_type(&mut self, f: &V) -> Result<Option<V>> {
+        // (What its body makes given type variables is no function of the
+        // program's to check.)
+        let kept = self.checking.as_ref().map(|c| c.contracts.len());
+        let t = self.function_type_now(f);
+        if let (Some(c), Some(n)) = (&mut self.checking, kept) {
+            for (code, ..) in c.contracts.drain(n..) {
+                c.contracted.remove(&code);
+            }
+        }
+        t
+    }
+    fn function_type_now(&mut self, f: &V) -> Result<Option<V>> {
         let f = self.force(f)?;
         let (from, body, env) = match &*f {
             Value::Closure { params, at, body, env, applied } if applied.is_empty() && params.len() == at + 1 => {
@@ -8830,10 +8881,8 @@ impl Engine {
     // member (an error where it is none).
     fn conform(&mut self, t: &V, v: V) -> Result<V> {
         let t = self.force(t)?;
-        if let Value::Type(ty) = &*t {
-            if lower(&ty.name) || &*ty.name == "_" {
-                return Ok(v);
-            }
+        if takes_any(&t) {
+            return Ok(v);
         }
         self.ascribe(&t, v)
     }
@@ -12819,6 +12868,10 @@ struct Checking {
     unknown: bool,
     // The functions the run called, by their clauses' (or body's) address.
     called: HashSet<usize>,
+    // The functions given a function's type and not yet run for it, each by
+    // its code with what it takes (see probe_contract); and the code of all.
+    contracts: Vec<(usize, V, V)>,
+    contracted: HashSet<usize>,
     // The values that crossed a Dynamic boundary, by address.
     dynamic: HashMap<usize, std::rc::Weak<Value>>,
     // A choice the run cannot decide (a condition or a pattern on what it
@@ -12914,6 +12967,10 @@ fn check_steps() -> Option<u64> {
     let n = CHECK_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
     (n != u64::MAX).then_some(n)
 }
+// Whether a type is a variable (a) or _, which take any value as it is.
+fn takes_any(t: &Value) -> bool {
+    matches!(t, Value::Type(u) if lower(&u.name) || &*u.name == "_")
+}
 const PROBE_STEPS: u64 = 100_000;
 // A failure of a value (its length, its range, a call that fails on it),
 // which one path's choices may cause, as opposed to a type's.
@@ -12923,6 +12980,7 @@ const PROBE_STEPS: u64 = 100_000;
 fn shown_failure(e: &Error) -> bool {
     let m = e.message.as_str();
     m.starts_with("length mismatch:")
+        || m.starts_with("function contract ")
         || m.starts_with("this call fails whenever it runs: ")
         || m == "this call reaches fail whenever it runs"
         || m.starts_with("a statement in a do-block must be an action")
