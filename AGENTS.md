@@ -44,8 +44,8 @@ APN — **A**pplicative **P**olish **N**otation — is a lazy, Haskell-like
 scripting language with default static type checking (gradual, with explicit
 `Dynamic` boundaries), implemented as a dependency-free Rust interpreter
 (`rust/`) with a REPL. It replaced a Deno/TypeScript interpreter in December
-2026 (`docs/lambda-plan.md`, step 6); the corpus (`tests/corpus/`), extracted
-from that interpreter's tests, is the language's behavior as data.
+2026; the corpus (`tests/corpus/`), extracted from that interpreter's tests,
+is the language's behavior as data.
 
 Key files (`rust/src/`):
 - `main.rs`, `cli.rs` — the command line; `apn` — sh launcher that builds the

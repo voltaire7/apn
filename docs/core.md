@@ -120,13 +120,10 @@ and HashMaps ([records](semantics.md#records)).
 leaves the names the checker cannot find there to the run
 ([record-scoped expressions](semantics.md#record-scoped-expressions)).
 
-## Order of work
-
-The next steps toward one rule for functions and types, and a lambda core,
-are in the [plan](lambda-plan.md).
+## What APN defines, and what stays native
 
 1. `Succ`, `Zero` and `Lambda` are constructors of values stored natively, with APN
-   definitions; the `view` primitive is gone (done).
+   definitions.
 2. Natives with a definition move to the prelude, which the checker types and
    evaluates as it does any prelude function; the interpreter (and the
    checker's evaluator) keep the native only as a faster way to compute.

@@ -603,11 +603,7 @@ impl Engine {
         };
         let Some((n, t)) = written else { return Ok(None) };
         let Ok(t) = self.force(&t) else { return Ok(None) };
-        let typed = match &*t {
-            Value::Type(_) => true,
-            Value::Record(_) => self.is_type_value(&t)?,
-            _ => false,
-        };
+        let typed = matches!(&*t, Value::Type(_) | Value::Record(_) | Value::Cons(..)) && self.is_type_value(&t)?;
         Ok(typed.then_some((n, t)))
     }
 
@@ -1766,6 +1762,18 @@ impl Engine {
                 return Ok(true);
             }
         }
+        // (Two written item by item, by each: [Int, Int] and [String, Int].
+        // Of two lengths, they are lists of what they hold.)
+        if let (Some(x), Some(y)) = (self.each_type(&a)?, self.each_type(&b)?) {
+            if x.len() == y.len() {
+                for (p, q) in x.iter().zip(&y) {
+                    if !self.overlaps(p, q)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+        }
         let (ka, kb) = (self.kind_of(&a)?, self.kind_of(&b)?);
         let (Some(ka), Some(kb)) = (ka, kb) else { return Ok(true) };
         // (A list of pairs is a HashMap of their parts.)
@@ -1786,6 +1794,17 @@ impl Engine {
         })
     }
 
+    // A list type's items, where it is one written item by item.
+    pub(super) fn each_type(&mut self, t: &V) -> Result<Option<Vec<V>>> {
+        if !matches!(&**t, Value::Cons(..)) || self.with_steps(300, |e| e.finite_length(t)).ok().flatten().is_none() {
+            return Ok(None);
+        }
+        let mut types = vec![];
+        for x in self.elements(t)? {
+            types.push(self.part_known(&x)?);
+        }
+        Ok(Some(types))
+    }
     // An operator whose signature gives both operands one type (a -> a ->
     // Bool, ==) given two that share no value, by what is written: 1 == "a".
     // A name a function takes may be of either (lists mix types, so contains

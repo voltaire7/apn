@@ -1,7 +1,7 @@
 # The corpus
 
-The language's observable behavior as data, the interpreter's test suite
-(`docs/lambda-plan.md`). Each `.jsonl` file holds one session per line,
+The language's observable behavior as data, the interpreter's test
+suite. Each `.jsonl` file holds one session per line,
 extracted from the TypeScript interpreter's test file of its name before that
 interpreter was removed (December 2026); sessions are now added and changed by
 hand, with the behavior they record:

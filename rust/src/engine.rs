@@ -1,4 +1,4 @@
-// The evaluator (docs/lambda-plan.md, step 6): lazy graph reduction over the
+// The evaluator: lazy graph reduction over the
 // parsed program. A value is computed only when something needs it (a
 // thunk, shared once computed); an application in tail position continues
 // the evaluation loop instead of nesting, so loops run in constant stack.
@@ -728,7 +728,7 @@ impl Engine {
     // k -> "a" is wrong though nothing calls m 1 2).
     fn probe_contract(&mut self, f: &V, from: &V) -> Result<()> {
         let whole = match self.force(from) {
-            Ok(t) => matches!(&*t, Value::Type(_)) && !self.has_variable(&t),
+            Ok(t) => matches!(&*t, Value::Type(_) | Value::Cons(..)) && !self.has_variable(&t),
             Err(_) => false,
         };
         self.probe(&mut |e: &mut Engine| {
@@ -742,6 +742,11 @@ impl Engine {
     fn has_variable(&mut self, t: &V) -> bool {
         match self.force(t).as_deref() {
             Ok(t @ Value::Type(u)) => takes_any(t) || u.arguments.iter().any(|a| self.has_variable(a)),
+            // (A list of types: an endless one, [Int..], is of the first.)
+            Ok(Value::Cons(..)) => match self.each_type(t) {
+                Ok(Some(items)) => items.iter().any(|i| self.has_variable(i)),
+                _ => self.item_type(t).ok().flatten().is_none_or(|i| self.has_variable(&i)),
+            },
             _ => false,
         }
     }

@@ -250,21 +250,33 @@ pub fn collect(shorten: bool, records: &mut Records) {
     records.retain(|_, (r, _, _)| r.strong_count() > 0);
     let made: Vec<Env> = MADE.with_borrow(|made| made.scopes.iter().filter_map(Weak::upgrade).collect());
     if shorten {
+        // (Each value met with what it comes to: a chain is followed once.)
+        let mut ends: HashMap<usize, (V, V)> = HashMap::new();
         for s in made.iter().filter(|s| s.parameters) {
-            let Ok(vars) = s.vars.try_borrow() else { continue };
-            let shorter: Vec<Option<V>> = vars.values().map(|v| {
-                let mut found = settled(v);
-                while let Some(x) = found.as_ref().and_then(settled) {
-                    found = Some(x);
+            let values: Vec<V> = match s.vars.try_borrow() {
+                Ok(vars) => vars.values().cloned().collect(),
+                Err(_) => continue,
+            };
+            let shorter: Vec<V> = values.iter().map(|v| {
+                let (mut met, mut at) = (vec![], v.clone());
+                let end = loop {
+                    if let Some((_, end)) = ends.get(&(Rc::as_ptr(&at) as usize)) {
+                        break end.clone();
+                    }
+                    met.push(at.clone());
+                    match settled(&at) {
+                        Some(x) => at = x,
+                        None => break at,
+                    }
+                };
+                for x in met {
+                    ends.insert(Rc::as_ptr(&x) as usize, (x, end.clone()));
                 }
-                found
+                end
             }).collect();
-            drop(vars);
-            let Ok(mut vars) = s.vars.try_borrow_mut() else { continue };
-            // (What each was is dropped after, with the scope free to read.)
-            let was: Vec<V> = vars.values_mut().zip(shorter).filter_map(|(v, x)| x.map(|x| std::mem::replace(v, x))).collect();
-            drop(vars);
-            drop(was);
+            if let Ok(mut vars) = s.vars.try_borrow_mut() {
+                vars.values_mut().zip(shorter).for_each(|(v, x)| *v = x);
+            }
         }
     }
     let mut g = Graph { records: Some(records), ..Graph::default() };
