@@ -8959,6 +8959,16 @@ impl Engine {
     }
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
         let tf = self.force(t)?;
+        let x = self.ascribe_value(&tf, v)?;
+        if let (Some(c), Value::Type(u)) = (&mut self.checking, &*tf) {
+            if !u.choices.is_empty() {
+                c.unions.insert(Rc::as_ptr(&x) as *const u8 as usize, (Rc::downgrade(&x), tf.clone()));
+            }
+        }
+        Ok(x)
+    }
+    fn ascribe_value(&mut self, tf: &V, v: V) -> Result<V> {
+        let tf = tf.clone();
         if let Some(x) = self.typed_ascription(&tf, &v)? {
             return Ok(x);
         }
@@ -12642,6 +12652,9 @@ struct Checking {
     agreeing: HashSet<(usize, usize)>,
     // The actions run, by where they are.
     ran: HashSet<usize>,
+    // The unions values were ascribed (x : Int | String = 1), by the value,
+    // whose own type tells less.
+    unions: HashMap<usize, (std::rc::Weak<Value>, V)>,
     // How much of the input this path has read (see input).
     stdin_read: usize,
     // Whether a function given to a native is being applied to learn the

@@ -1026,3 +1026,9 @@
 {"test":"an action a function nothing calls makes is checked","checked":true,"steps":[{"source":"f n = print (n ++ 1)\nprint 1","stdout":"","error":"type: cannot append _ and Int"}]}
 {"test":"one uncalled function's unknown leaves the next one checked","checked":true,"steps":[{"source":"f x = [act = print x]\ng (x : String) = x + 1\nprint 1","stdout":"","error":"type: operator '+' cannot combine String and Int"}]}
 {"test":"a call the check gives up on decides no variable's type","checked":true,"steps":[{"source":"std <- import \"std\"\n[..] = std.playground\nv b m = move 1 (b + 76 + m.y) (image 70 70 (m.y > 0 ? \"a\" : \"b\"))\nprint 1","stdout":"1\n"}]}
+{"test":"== reads what a cell holds","checked":true,"steps":[{"source":"c = Mutable 0\nprint (c == 0)","stdout":"True\n"}]}
+{"test":"== reads what a cell holds: a loop's","checked":true,"steps":[{"source":"c = Mutable 0\nloop {\n    set c (c + 1)\n    when (c == 50000) (throw \"stop\")\n    when (c < 3) (print c)\n}","stdout":"1\n2\n","error":"runtime: stop"}]}
+{"test":"== compares a union with a member's type: a name's","checked":true,"steps":[{"source":"x : Int | String = 1\nprint (x == \"a\")","stdout":"False\n"}]}
+{"test":"== compares a union with a member's type: a parameter's","checked":true,"steps":[{"source":"f (x : Int | String) = x == \"a\"\nprint (f 1)","stdout":"False\n"}]}
+{"test":"== compares a union with a member's type: a result's","checked":true,"steps":[{"source":"f (x : Int) = (x : Int | String)\nprint (f 1 == \"a\")","stdout":"False\n"}]}
+{"test":"== takes values of one type, a declared one","checked":true,"steps":[{"source":"x : Number = 1\nprint (x == \"a\")","stdout":"","error":"type: cannot compare Int and String: they are never equal, as no value is of both types"}]}

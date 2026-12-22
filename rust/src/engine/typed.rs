@@ -646,11 +646,11 @@ impl Engine {
         // can. The flag: whether the combination holds a one-of member.)
         let mut combinations: Vec<(Vec<Option<V>>, bool)> = vec![(vec![], false)];
         let mut open = false;
-        for t in &types {
+        for (i, t) in types.iter().enumerate() {
             let (members, one_of) = match t {
                 Some(t) => match (&**t, self.allowed_types(t)) {
                     (_, Some(members)) => (members.into_iter().map(Some).collect(), true),
-                    (Value::Type(u), None) if !u.choices.is_empty() && u.refine.is_none() => (u.choices.iter().map(|c| Some(c.clone())).collect(), false),
+                    (Value::Type(u), None) if !u.choices.is_empty() && u.refine.is_none() && !cases.iter().all(|(p, _)| matches!(p[i], Sig::Var(_))) => (u.choices.iter().map(|c| Some(c.clone())).collect(), false),
                     _ => {
                         open |= var_id(t).is_some();
                         (vec![Some(t.clone())], false)
@@ -1454,7 +1454,11 @@ impl Engine {
             let types = [self.written_as(l, env), self.written_as(r, env)];
             if let [Some(a), Some(b)] = &types {
                 if !self.overlaps(a, b)? {
-                    let (a, b) = (show::render(self, a, false)?, show::render(self, b, false)?);
+                    let (Some(a), Some(b)) = (self.operand_type(l, a, env)?, self.operand_type(r, b, env)?) else { return Ok(()) };
+                    if self.overlaps(&a, &b)? {
+                        return Ok(());
+                    }
+                    let (a, b) = (show::render(self, &a, false)?, show::render(self, &b, false)?);
                     return err(ONE_TYPE.replace("{0}", &a).replace("{1}", &b));
                 }
             }
@@ -1463,6 +1467,22 @@ impl Engine {
             c.agreeing.insert(site);
         }
         Ok(())
+    }
+    // The type an operand has, given the one it is written to have: the union
+    // its value was ascribed, where it was, and none for a cell, which an
+    // operator reads what it holds of.
+    fn operand_type(&mut self, e: &E, written: &V, env: &Env) -> Result<Option<V>> {
+        let v = self.argument(e, env)?;
+        match self.reference(&v) {
+            Ok(v) if matches!(&*v, Value::Mutable(..)) => Ok(None),
+            Ok(v) => {
+                let at = Rc::as_ptr(&v) as *const u8 as usize;
+                let union = self.checking.as_ref().and_then(|c| c.unions.get(&at)).filter(|(of, _)| of.upgrade().is_some_and(|of| Rc::ptr_eq(&of, &v)));
+                Ok(Some(union.map_or_else(|| written.clone(), |(_, t)| t.clone())))
+            }
+            Err(e) if e.kind == Kind::Unknown => Ok(Some(written.clone())),
+            Err(e) => Err(e),
+        }
     }
     // The type an expression is written to have, evaluating nothing, where
     // that is one named type.
