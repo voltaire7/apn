@@ -4397,8 +4397,60 @@ impl Engine {
                 Some(v) => crate::value::known(v, a, env),
                 None => thunk(a, env),
             },
-            _ => call_thunk(a, env),
+            _ => match self.counted(a, env) {
+                Some(n) => crate::value::known(int(n), a, env),
+                None => call_thunk(a, env),
+            },
         })
+    }
+    // Arithmetic on whole numbers already computed, which costs less than the
+    // thunk that would wait to do it, and which nothing can tell was done: it
+    // neither fails nor runs on. So a loop's counter and sum (go (n - 1)
+    // (acc + n)) hold numbers, not one thunk inside another.
+    fn counted(&self, e: &E, env: &Env) -> Option<i64> {
+        match &**e {
+            Expr::Int(n) => n.to_i64(),
+            Expr::Var(x) => {
+                let mut v = env.get(x)?;
+                loop {
+                    let next = match &*v {
+                        Value::Num(Numeric::Int(n), None) => return n.to_i64(),
+                        Value::Thunk(cell, _) => match &*cell.borrow() {
+                            Thunk::Done(x) => x.clone(),
+                            _ => return None,
+                        },
+                        _ => return None,
+                    };
+                    v = next;
+                }
+            }
+            Expr::Block { stmts, .. } => match stmts.as_slice() {
+                [one] if matches!(&**one, Expr::Binop { .. }) => self.counted(one, env),
+                _ => None,
+            },
+            Expr::Binop { op, l, r, reassociate: false } => {
+                let compute = match &**op {
+                    "+" => i64::checked_add,
+                    "-" => i64::checked_sub,
+                    "*" => i64::checked_mul,
+                    _ => return None,
+                };
+                // (With what the operator means here: the prelude's, given no
+                // clauses of a program's.)
+                let mut f = env.get(op)?;
+                while let Value::Thunk(cell, _) = &*f.clone() {
+                    let Thunk::Done(g) = &*cell.borrow() else { return None };
+                    f = g.clone();
+                }
+                let Value::Native(Native { kind: NativeKind::Named(name), .. }, applied) = &*f else { return None };
+                let own = matches!((&**op, &**name), ("+", "intrinsics.add") | ("-", "intrinsics.sub") | ("*", "intrinsics.mul"));
+                if !own || !applied.is_empty() || !self.attachments.is_empty() && self.attachments.contains_key(&FnKey::Native(name.clone())) {
+                    return None;
+                }
+                compute(self.counted(l, env)?, self.counted(r, env)?)
+            }
+            _ => None,
+        }
     }
 
     pub fn eval(&mut self, e: &E, env: &Env) -> Result<V> {
@@ -4407,13 +4459,24 @@ impl Engine {
             self.depth -= 1;
             return Err(runtime(OVERFLOW).of_run());
         }
-        let r = self.eval_loop(e.clone(), env.clone());
+        let mut tail = Tail::default();
+        let mut r = self.eval_loop(e.clone(), env.clone(), &mut tail);
+        if let Some((s, scope)) = &tail.last {
+            // (A block's value as it is: a Mutable cell stays the cell.)
+            r = r.and_then(|v| self.reference(&v));
+            r = self.read_in(r, s, scope);
+            for (t, at) in tail.results.iter().rev() {
+                r = r.and_then(|v| self.ascribe(t, v)).map_err(|error| placed(error, at));
+            }
+        }
         self.depth -= 1;
-        // (The innermost expression the program wrote places a failure.)
-        let r = r.map_err(|error| placed(error, e));
-        // (An undecided value from code inferred to be in a monad is in that
-        // monad: c ? return x : Err e is a Result.)
-        match r {
+        self.read_in(r, e, env)
+    }
+    // (The innermost expression the program wrote places a failure. An
+    // undecided value from code inferred to be in a monad is in that
+    // monad: c ? return x : Err e is a Result.)
+    fn read_in(&mut self, r: Result<V>, e: &E, env: &Env) -> Result<V> {
+        match r.map_err(|error| placed(error, e)) {
             Ok(v) if matches!(&*v, Value::Pending(_)) => self.decided(v, e, env),
             r => r,
         }
@@ -4469,8 +4532,27 @@ impl Engine {
         if known { self.realize(&v, &head) } else { Ok(v) }
     }
 
-    fn eval_loop(&mut self, mut e: E, mut env: Env) -> Result<V> {
-        loop {
+    // Whether two types are written alike: one name given the same types.
+    fn same_type(&mut self, a: &V, b: &V) -> Result<bool> {
+        let (a, b) = (self.force(a)?, self.force(b)?);
+        Ok(Rc::ptr_eq(&a, &b) || match (&*a, &*b) {
+            (Value::Type(x), Value::Type(y)) => {
+                let family = match (&x.family, &y.family) {
+                    (Some(f), Some(g)) => Family::same(f, g),
+                    (None, None) => x.choices.is_empty() && y.choices.is_empty(),
+                    _ => false,
+                };
+                let same = family && x.name == y.name && x.refine.is_none() && y.refine.is_none() && x.arguments.len() == y.arguments.len();
+                let mut pairs = x.arguments.iter().zip(&y.arguments);
+                same && pairs.try_fold(true, |same, (p, q)| Ok(same && self.same_type(p, q)?))?
+            }
+            (Value::Num(Numeric::Int(m), _), Value::Num(Numeric::Int(n), _)) => m == n,
+            _ => false,
+        })
+    }
+
+    fn eval_loop(&mut self, mut e: E, mut env: Env, tail: &mut Tail) -> Result<V> {
+        'run: loop {
             self.tick()?;
             let step = match &*e {
                 Expr::Int(v) => return Ok(num(Numeric::Int(v.clone()))),
@@ -4482,7 +4564,7 @@ impl Engine {
                 Expr::Placeholder => {
                     return Err(runtime("_ stands for nothing here: it is data as a definition's body, any as a type's argument, any value in a pattern").hint("code still to write is fail \"todo\""))
                 }
-                Expr::Var(n) => return self.lookup(n, &env),
+                Expr::Var(n) => Step::Val(self.lookup(n, &env)?),
                 Expr::Binop { op, l, r, reassociate } => {
                     if *reassociate {
                         let fixities = self.fixities.clone();
@@ -4512,7 +4594,8 @@ impl Engine {
                     let t = match t {
                         // (A failure the checker decides is that failure.)
                         Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && !e.message.starts_with("not known before the run") => {
-                            if !value_failure(&e.message) && shown_failure(&e) {
+                            // (Nor is a call too deep for the stack.)
+                            if e.run || !value_failure(&e.message) && shown_failure(&e) {
                                 return Err(e);
                             }
                             return err(UNRESOLVED);
@@ -4553,6 +4636,25 @@ impl Engine {
                 }
                 Expr::App { f, a, ascribed, .. } => {
                     let head = self.eval(f, &env)?;
+                    // (A result's type waits for the call it ends in, once
+                    // for calls that each give it: a loop f : Int -> Int
+                    // calling itself last nests none.)
+                    if *ascribed && self.checking.is_none() {
+                        let t = self.force(&head)?;
+                        if matches!(&*t, Value::Type(ty) if &*ty.name != "->") {
+                            let given = match tail.results.last() {
+                                Some((u, _)) => self.same_type(u, &t)?,
+                                None => false,
+                            };
+                            if !given {
+                                tail.results.push((t, e.clone()));
+                            }
+                            let s = a.clone();
+                            tail.last = Some((s.clone(), env.clone()));
+                            e = s;
+                            continue;
+                        }
+                    }
                     // (_ given to a type, or a constructor, is any: List _.)
                     let takes_types = matches!(&**a, Expr::Placeholder) && {
                         let h = self.force(&head)?;
@@ -4680,15 +4782,23 @@ impl Engine {
                     if stmts.is_empty() {
                         return Ok(nil());
                     }
-                    // (Its value as it is: a Mutable cell stays the cell.)
                     if stmts.len() == 1 && !binds(&stmts[0]) {
-                        let v = self.eval(&stmts[0], &env)?;
-                        return self.reference(&v);
+                        let s = stmts[0].clone();
+                        tail.last = Some((s.clone(), env.clone()));
+                        e = s;
+                        continue;
                     }
                     let mut child = scope(Some(&env), false);
                     let mut result = None;
                     for (n, s) in stmts.iter().enumerate() {
                         let last = n == stmts.len() - 1;
+                        if last && !binds(s) && self.checking.is_none() {
+                            let s = s.clone();
+                            tail.last = Some((s.clone(), child.clone()));
+                            e = s;
+                            env = child;
+                            continue 'run;
+                        }
                         if last && !binds(s) {
                             // (The values bound are typed whatever the last
                             // statement's is: one only the run knows too.)
@@ -4765,7 +4875,19 @@ impl Engine {
                 }
             };
             match step {
-                Step::Val(v) => return Ok(v),
+                // (A call's argument given back, and held nowhere else, is
+                // what the call runs last: seq x (loop y), and f y of f x = x.)
+                Step::Val(v) => {
+                    drop(env);
+                    let last = match &*v {
+                        Value::Thunk(cell, Some(w)) if w.call && Rc::strong_count(&v) == 1 && Rc::weak_count(&v) == 0 => matches!(&*cell.borrow(), Thunk::Pending(..)),
+                        _ => false,
+                    };
+                    let (true, Value::Thunk(cell, _)) = (last, &*v) else { return Ok(v) };
+                    let Thunk::Pending(body, scope) = cell.replace(Thunk::Busy) else { unreachable!() };
+                    e = body;
+                    env = scope;
+                }
                 Step::Tail(body, scope) => {
                     e = body;
                     env = scope;
@@ -13253,6 +13375,14 @@ struct Checking {
     skipped: HashMap<usize, V>,
 }
 const OVERFLOW: &str = "call stack overflow";
+// What a loop of calls in tail position leaves to do with its value: the last
+// expression it came to run, in its scope, and the types it is to be given
+// (each with the ascription writing it), the last first.
+#[derive(Default)]
+struct Tail {
+    last: Option<(E, Env)>,
+    results: Vec<(V, E)>,
+}
 // (See of_a_type.)
 const TYPE_PAST: &str = "evaluating this type takes more steps or deeper calls than the check follows";
 // What a static run spending its budget fails with, until the value being

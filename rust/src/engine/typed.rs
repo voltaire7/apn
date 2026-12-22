@@ -1925,8 +1925,9 @@ impl Engine {
             return Ok(());
         }
         let Err(e) = self.force(n) else { return Ok(()) };
-        // (A budget spent leaves a failure of the check's own: Engine::unknown.)
-        if e.kind != Kind::Unknown && e.message != self.unknown().message {
+        // (A budget spent leaves a failure of the check's own: Engine::unknown;
+        // calls too deep, the run's.)
+        if e.kind != Kind::Unknown && !e.run && e.message != self.unknown().message {
             return Ok(());
         }
         let term = e.term.unwrap_or_else(fresh_term);

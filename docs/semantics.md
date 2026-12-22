@@ -2031,10 +2031,15 @@ Directories and permission failures receive similarly short messages. The CLI us
 Fully applied APN functions reuse an execution loop for calls in tail position,
 including the chosen alternative of a `match` (so a ternary's branch), the final
 expression of a block, and pipes.
+A function's written result type is no work remaining: `go : Int -> Int` loops
+as `go` does, its result converted once. Nor is an argument its function gives
+back: `seq x (go y)` and `same (go y)`, for `same x = x`, continue with `go y`.
 Arguments remain lazy: an unused argument is not evaluated by this optimization.
-Calls with work remaining (such as `1 + recurse n`) still consume stack, and a
-large deferred accumulator can still overflow when finally forced. Use `<-` to
-compute an accumulator on each iteration when appropriate. So does an
+Calls with work remaining (such as `1 + recurse n`) still consume stack, past
+20000 of them a call stack overflow, and so may a large deferred accumulator
+when finally forced (`+`, `-` and `*` on whole numbers already computed are not
+deferred: `go (n - 1) (acc + n)` holds a number): force one on each iteration
+with `seq` or `<-`. So does an
 expression nested deeply, as a chain of hundreds of operators is: past what the
 stack holds it is a call stack overflow (a parse error for parsing it).
 
