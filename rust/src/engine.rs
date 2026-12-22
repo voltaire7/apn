@@ -589,8 +589,9 @@ impl Engine {
             for p in &params {
                 // (A name a parameter before it bound stays what it is, as one
                 // its type mentions and the program defines does.)
-                let captured: Vec<Rc<str>> = free_heads(p).into_iter().filter(|n| here.get(n).is_none()).collect();
-                let bound: Vec<Rc<str>> = pattern_names(p).into_iter().filter(|n| !here.vars.borrow().contains_key(n) && !captured.contains(n)).collect();
+                let types = free_heads(p);
+                let bound: Vec<Rc<str>> = pattern_names(p).into_iter().filter(|n| !here.vars.borrow().contains_key(n) && !types.contains(n)).collect();
+                let captured: Vec<Rc<str>> = types.into_iter().filter(|n| here.get(n).is_none()).collect();
                 for n in bound {
                     here.set(&n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None))));
                 }
@@ -5391,10 +5392,16 @@ impl Engine {
                         // its argument: with a -> a, 1 makes a Int, so the
                         // result must be one.)
                         if let Value::Type(v) = &*self.force(&from)? {
-                            if lower(&v.name) && v.arguments.is_empty() && v.family.is_none() && !matches!(&*v.name, "_" | "$any") {
-                                let x = self.force(&input)?;
-                                if !matches!(&*x, Value::Nil | Value::Cons(..) | Value::Range(..) | Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) | Value::Io(_) | Value::Pending(_)) {
-                                    let t = self.type_of(&x)?;
+                            if typed::is_variable(v) && v.arguments.is_empty() {
+                                let t = match self.force(&input) {
+                                    Err(e) if e.kind == Kind::Unknown => e.typed,
+                                    r => {
+                                        let x = r?;
+                                        let decides = !matches!(&*x, Value::Nil | Value::Cons(..) | Value::Range(..) | Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) | Value::Io(_) | Value::Pending(_));
+                                        if decides { Some(self.type_of(&x)?) } else { None }
+                                    }
+                                };
+                                if let Some(t) = t {
                                     to = self.substituted(&to, &v.name, &t)?;
                                 }
                             }
@@ -5549,7 +5556,7 @@ impl Engine {
                 None => return Err(untyped(e)),
             },
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && self.checking.is_some() => {
-                return Ok(Step::Val(self.typed_application(&e, &arg)));
+                return Ok(Step::Val(self.typed_application(&e, &arg)?));
             }
             r => r?,
         };
@@ -8375,7 +8382,7 @@ impl Engine {
         }
         // (A type variable takes any value; one given arguments, f a, one of
         // a type so applied: List a, Option a.)
-        if lower(&ty.name) && ty.family.is_none() {
+        if typed::is_variable(ty) || takes_any(&t) {
             if ty.arguments.is_empty() {
                 return Ok(Some(v.clone()));
             }
@@ -8942,7 +8949,7 @@ impl Engine {
                 let from = match &c.params[0] {
                     Pattern::Constr { tag, args, typed: false, .. } => {
                         // (A lowercase head bound to no type is a variable: f a e.)
-                        let variable = lower(tag) && cf.env.get(tag).map_or(true, |v| matches!(&*v, Value::Type(u) if lower(&u.name)));
+                        let variable = lower(tag) && cf.env.get(tag).map_or(true, |v| matches!(&*v, Value::Type(u) if typed::is_variable(u)));
                         let mut t = if variable {
                             here.set(tag, type_named(tag));
                             type_named(tag)
@@ -8966,7 +8973,7 @@ impl Engine {
                     Pattern::Schema { type_, value, .. } if matches!(**value, Pattern::Wildcard) => self.eval(type_, &cf.env)?,
                     // (f a: a type variable applied to types, any type holding
                     // an a: (a -> b) -> f a -> f b.)
-                    Pattern::Schema { type_, value, .. } if matches!(&**value, Pattern::Var(n) if lower(n)) && free_head(type_).is_some_and(|h| cf.env.get(&h).map_or(true, |v| matches!(&*v, Value::Type(u) if lower(&u.name)))) => {
+                    Pattern::Schema { type_, value, .. } if matches!(&**value, Pattern::Var(n) if lower(n)) && free_head(type_).is_some_and(|h| cf.env.get(&h).map_or(true, |v| matches!(&*v, Value::Type(u) if typed::is_variable(u)))) => {
                         let Pattern::Var(last) = &**value else { unreachable!() };
                         let mut names = vec![];
                         let mut head = parser::bare_type(type_);

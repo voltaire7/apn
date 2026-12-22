@@ -261,6 +261,18 @@ pub(super) fn type_value(name: &str, arguments: Vec<V>) -> V {
     Rc::new(Value::Type(Rc::new(TypeV { name: name.into(), arguments, family: None, choices: vec![], refine: None, counts: None, description: None, read: false })))
 }
 
+// Whether a type is a variable, or one given arguments (f a): as written, or
+// one the static run made.
+pub(super) fn is_variable(t: &TypeV) -> bool {
+    t.family.is_none() && (lower(&t.name) || t.name.starts_with('?')) && !matches!(&*t.name, "_" | "$any")
+}
+// What a function type takes and gives.
+fn function_parts(t: &V) -> Option<(V, V)> {
+    match &**t {
+        Value::Type(u) if &*u.name == "->" && u.family.is_none() => Some((u.arguments[0].clone(), u.arguments[1].clone())),
+        _ => None,
+    }
+}
 // A value of a type the static run knows and a value it does not: forcing it
 // fails as what only the run knows, carrying the type.
 pub(super) fn of_type(t: V) -> V {
@@ -525,7 +537,7 @@ impl Engine {
                 return Ok(Some((n.clone(), t)));
             }
             Pattern::Schema { type_, value, .. } => match &**value {
-                Pattern::Var(n) if !matches!(&**type_, Expr::Lambda { .. } | Expr::PatternLambda { .. }) => match self.eval(type_, env) {
+                Pattern::Var(n) => match self.eval(type_, env).and_then(|t| Ok(self.function_type(&t)?.unwrap_or(t))) {
                     Ok(t) => Some((n.clone(), t)),
                     Err(_) => None,
                 },
@@ -937,8 +949,16 @@ impl Engine {
     // A value only the run knows applied (a record's field, a function
     // parameter called): the term of the two, of a type its own, the same
     // each time (event.files read twice is one list).
-    pub(super) fn typed_application(&mut self, met: &Error, arg: &V) -> V {
-        let Some(f) = met.term.clone() else { return of_type(self.fresh_var()) };
+    pub(super) fn typed_application(&mut self, met: &Error, arg: &V) -> Result<V> {
+        // (One of a function type takes what the type does and gives what it
+        // says, as a function given the type is held to it.)
+        if let Some((from, to)) = met.typed.as_ref().and_then(|t| function_parts(&self.decided_type(t))) {
+            let t = self.fresh_var();
+            let target = of_term(t, met.term.clone().unwrap_or_else(fresh_term));
+            let held = Rc::new(Value::Native(Native { kind: NativeKind::Contract { target, from, to }, arity: 1 }, vec![]));
+            return self.apply_value(&held, arg.clone());
+        }
+        let Some(f) = met.term.clone() else { return Ok(of_type(self.fresh_var())) };
         let term = call_term("$apply", vec![f, self.argument_term(arg)]);
         let known = self.checking.as_ref().and_then(|c| c.applied.iter().find(|(t, _)| **t == *term).map(|(_, v)| v.clone()));
         let t = match known {
@@ -951,7 +971,7 @@ impl Engine {
                 t
             }
         };
-        of_term(t, term)
+        Ok(of_term(t, term))
     }
 
     pub(super) fn is_bool_type(&self, t: &V) -> bool {
@@ -1185,6 +1205,11 @@ impl Engine {
             let fields = slots.iter().map(|(k, slot)| {
                 let v = match self.force(slot) {
                     Ok(t) if matches!(&*t, Value::Type(_)) => self.of_parameter(t),
+                    // (A slot of a function's type, written as a lambda.)
+                    Ok(f) if matches!(&*f, Value::Closure { .. } | Value::Clauses(..)) => match self.function_type(&f) {
+                        Ok(Some(t)) => self.of_parameter(t),
+                        _ => f,
+                    },
                     _ => deferred(|_| Err(Error::new(Kind::Unknown, "not known before the run", None))),
                 };
                 (k.clone(), v)
@@ -1585,7 +1610,10 @@ impl Engine {
         // (An ascription is no choice between clauses: it decides a variable.)
         if let Err(e) = self.force(v) {
             if let Some(id) = e.typed.as_ref().map(|t| self.decided_type(t)).as_ref().and_then(var_id) {
-                self.bind_var(id, t.clone());
+                // (A type variable, or one given arguments, f a, says nothing.)
+                if !matches!(&**t, Value::Type(u) if is_variable(u)) {
+                    self.bind_var(id, t.clone());
+                }
                 return Ok(Some(v.clone()));
             }
         }
