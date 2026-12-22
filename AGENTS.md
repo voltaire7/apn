@@ -57,7 +57,8 @@ Key files (`rust/src/`):
   (the value's type) and the natives' signatures; `engine/solve.rs` — the
   prover the checker asks what the path's facts show;
   `engine/proofs.rs` — the inductive proofs of the indices a definition claims
-- `value.rs` — runtime `Value` enum, `Env`; `show.rs` — rendering
+- `value.rs` — runtime `Value` enum, `Env`; `collect.rs` — frees cycles of them;
+  `show.rs` — rendering
 - `numbers.rs`, `bigint.rs` — numeric tower and exact integers
 - `describe.rs` — `typeOf`'s descriptions of functions (natives' from
   `engine/typed.rs`'s signatures)

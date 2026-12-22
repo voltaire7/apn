@@ -139,7 +139,7 @@ pub struct Engine {
     instances: HashMap<&'static str, Vec<V>>,
     // The code a record was written as ([x = 1] keeps x = 1), by the
     // record, which ++ reads: [x = 1] ++ [x + 1] is the code [x = 1, x + 1].
-    record_code: HashMap<usize, (std::rc::Weak<Value>, Vec<E>, Env)>,
+    record_code: crate::collect::Records,
     record_code_kept: usize,
     // The values that failed since an action or a statement last ran.
     failed: HashMap<usize, (V, Error)>,
@@ -481,6 +481,7 @@ impl Engine {
             }
         });
         let mut state = self.checking.take().unwrap_or_default();
+        crate::collect::after(0);
         uncomputed(std::mem::take(&mut state.held));
         if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("check: {:?} unknown={}", result.as_ref().err().map(|e| e.to_string()), state.unknown); }
         (self.instances, self.attachments, self.fixities, self.modules, self.budget) = saved;
@@ -4554,6 +4555,9 @@ impl Engine {
     fn eval_loop(&mut self, mut e: E, mut env: Env, tail: &mut Tail) -> Result<V> {
         'run: loop {
             self.tick()?;
+            if crate::collect::due() {
+                crate::collect::collect(self.checking.is_none(), &mut self.record_code);
+            }
             let step = match &*e {
                 Expr::Int(v) => return Ok(num(Numeric::Int(v.clone()))),
                 Expr::Float(v) => return Ok(num(Numeric::Float(*v))),

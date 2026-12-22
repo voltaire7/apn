@@ -77,6 +77,9 @@ impl Vars {
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.entries.iter().map(|(_, v)| v)
     }
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.entries.iter_mut().map(|(_, v)| v)
+    }
     pub fn clear(&mut self) {
         self.entries.clear();
         self.index = None;
@@ -93,17 +96,19 @@ pub struct Scope {
     pub trial: bool,
     // A scope holding a function's parameters.
     pub parameters: bool,
+    // Its place among the scopes there are (see collect.rs).
+    pub place: usize,
 }
 pub type Env = Rc<Scope>;
 
 pub fn scope(parent: Option<&Env>, version: bool) -> Env {
-    Rc::new(Scope { parent: parent.cloned(), vars: RefCell::new(Vars::default()), version, trial: false, parameters: false })
+    crate::collect::made(Scope { parent: parent.cloned(), vars: RefCell::new(Vars::default()), version, trial: false, parameters: false, place: 0 })
 }
 pub fn trial(parent: &Env) -> Env {
-    Rc::new(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: true, trial: true, parameters: false })
+    crate::collect::made(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: true, trial: true, parameters: false, place: 0 })
 }
 pub fn parameters(parent: &Env) -> Env {
-    Rc::new(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: false, trial: false, parameters: true })
+    crate::collect::made(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: false, trial: false, parameters: true, place: 0 })
 }
 
 impl Scope {

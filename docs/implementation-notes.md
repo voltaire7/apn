@@ -418,6 +418,19 @@ Behavior: `docs/templates-and-types.md`, `docs/zero-initialization.md`.
   `tests/type-shape-pattern-test.ts`, `tests/repeated-pattern-test.ts`,
   `tests/pattern-functions-test.ts`.
 
+## Memory
+
+- Values are counted (`Rc`); `collect.rs` frees what only a cycle holds (a
+  block's names, a local function naming itself), when the scopes there are
+  have grown. What it cannot look into (an action's closure, a deferred
+  value) counts as holding what it holds: it frees too little, never too much.
+- A parameter whose argument is computed becomes the value at a collection,
+  losing what it was written as, or each turn of a loop would hold the one
+  before (`settled`); a static run, which reads that, keeps it.
+- Known limit: a record keeps the code it was written as and its scope
+  (`record_code`, for `++` and `toAST`), so a loop whose state is a record
+  written from the last (`[count = s.count + 1]`) keeps every state.
+
 ## Eager binding, tail calls, and loading
 
 - IO: an action is a `Value` of kind `io` whose `run` performs it. `IO_NATIVES`

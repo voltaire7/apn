@@ -13,6 +13,7 @@ pub mod ast;
 pub mod bigint;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
+pub mod collect;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compile;
 #[cfg(not(target_arch = "wasm32"))]
