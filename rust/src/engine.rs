@@ -144,7 +144,7 @@ pub struct Engine {
     // The values that failed since an action or a statement last ran.
     failed: HashMap<usize, (V, Error)>,
     // The heads of types inferred, by the code, with what its names held.
-    heads: HashMap<usize, (E, Vec<(Rc<str>, Option<V>)>, Rc<str>)>,
+    heads: HashMap<usize, (E, Vec<(Rc<str>, Option<V>)>, Option<Rc<str>>)>,
     // The natives' signatures, parsed, by their text.
     pub signatures: HashMap<&'static str, Option<E>>,
     // The type a value was made as by ascription, which typeOf gives
@@ -1381,6 +1381,9 @@ impl Engine {
 
     pub fn run_io(&mut self, v: V) -> Result<V> {
         let mut current = self.force(&v)?;
+        // (The types of what it yields, the outermost first: an action whose
+        // last step is one of the same type, as a recursive one's is, adds none.)
+        let mut yields: Vec<V> = vec![];
         loop {
             if let Value::Pending(_) = &*current {
                 current = self.realize(&current, "IO")?;
@@ -1394,8 +1397,18 @@ impl Engine {
             }
             let f = f.clone();
             match f(self)? {
-                IoStep::Done(v) => return Ok(v),
+                IoStep::Done(v) => return yields.iter().rev().try_fold(v, |v, t| self.ascribe(t, v)),
                 IoStep::Then(next) => current = self.force(&next)?,
+                IoStep::As(next, t) => {
+                    let same = match yields.last() {
+                        Some(last) => self.equal(last, &t)?,
+                        None => false,
+                    };
+                    if !same {
+                        yields.push(t);
+                    }
+                    current = next;
+                }
             }
         }
     }
@@ -4190,28 +4203,34 @@ impl Engine {
         }
     }
     // The head of an expression's inferred type, kept by its code while the
-    // names it reads hold the same values: a loop's when (c == 9) (print c)
-    // is inferred once, not at each turn.
+    // names it reads hold the same values, or plain ones of the same type: a
+    // loop's when (n == 9) (print n) is inferred once, not at each turn.
     fn inferred_head(&mut self, e: &E, env: &Env) -> Option<Rc<str>> {
         let site = Rc::as_ptr(e) as *const u8 as usize;
         if let Some((_, reads, head)) = self.heads.get(&site) {
             if reads.iter().all(|(n, v)| match (env.get(n), v) {
-                (Some(x), Some(v)) => Rc::ptr_eq(&x, v),
+                (Some(x), Some(v)) => same_typed(&x, v),
                 (x, v) => x.is_none() && v.is_none(),
             }) {
-                return Some(head.clone());
+                return head.clone();
             }
         }
-        let head = crate::describe::expr_head(self, e, env)?;
+        let head = crate::describe::expr_head(self, e, env);
         let mut names = vec![];
         names_read(e, &mut names);
         // (One it binds itself is bound nowhere here.)
-        let reads = names.into_iter().map(|n| { let v = env.get(&n); (n, v) }).collect();
+        let reads: Vec<_> = names.into_iter().map(|n| { let v = env.get(&n); (n, v) }).collect();
+        // (No head yet, for a value whose code tells nothing until it is
+        // computed, may be one later.)
+        let later = |v: &V| matches!(&**v, Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Deferred(_) | Thunk::Busy));
+        if head.is_none() && reads.iter().any(|(_, v)| v.as_ref().is_some_and(later)) {
+            return None;
+        }
         if self.heads.len() >= 1024 {
             self.heads.clear();
         }
         self.heads.insert(site, (e.clone(), reads, head.clone()));
-        Some(head)
+        head
     }
     // An undecided value made in the monad its expression is inferred to be
     // in, where that is one with instances (or IO or a list); else as it is.
@@ -6955,7 +6974,14 @@ impl Engine {
         if self.monad_head(&made).as_deref() == Some(target) {
             return Ok(made);
         }
-        let t = self.type_of(&made)?;
+        // (Some n is an Option whatever n is.)
+        let t = match self.type_of(&made) {
+            Err(e) if e.kind == Kind::Unknown => match self.monad_head(&made) {
+                Some(head) => type_named(&head),
+                None => return Err(e),
+            },
+            t => t?,
+        };
         let what = if target == "IO" { "an action".to_string() } else { format!("{} {target} value", if "AEIOU".contains(&target[..1]) { "an" } else { "a" }) };
         Err(runtime(format!("the last statement of a do-block, or what '>>=' is given, must be {what}, not {}", show::render(self, &t, false)?)).hint(if target == "IO" { "end the chain or block with an action, such as `return x`".to_string() } else { format!("give {what}, such as `return x`") }))
     }
@@ -8208,13 +8234,7 @@ impl Engine {
                 match wanted.get(n).cloned().flatten() {
                     Some(t) => {
                         let f = f.clone();
-                        checked.push(deferred(move |e| match e.member(&t, &f)? {
-                            Some(y) => Ok(y),
-                            None => {
-                                let (shown, kind) = (show::render(e, &t, false)?, show::kind_name(&*e.force(&f)?));
-                                err(format!("a {} is not a {}", kind, shown))
-                            }
-                        }));
+                        checked.push(deferred(move |e| e.ascribe(&t, f)));
                     }
                     None => checked.push(f.clone()),
                 }
@@ -8262,11 +8282,22 @@ impl Engine {
             "Variant" => matches!(&*x, Value::Variant { .. }).then_some(x.clone()),
             "Function" => Engine::callable(&x).then_some(x.clone()),
             "Pointer" => matches!(&*x, Value::Pointer(_)).then_some(x.clone()),
-            "IO" => match &*x {
-                Value::Io(_) => Some(x.clone()),
-                Value::Pending(_) => Some(self.realize(&x, "IO")?),
-                _ => None,
-            },
+            // (IO T: what it yields is converted to T when it runs.)
+            "IO" => {
+                let action = match &*x {
+                    Value::Io(_) => x.clone(),
+                    Value::Pending(_) => self.realize(&x, "IO")?,
+                    _ => return Ok(None),
+                };
+                match ty.arguments.first() {
+                    Some(t) if !matches!(&*self.force(t)?, Value::Type(u) if self.takes_any(u)) => {
+                        let wanted = t.clone();
+                        let Step::Val(v) = self.typed_action(t.clone(), move |_| Ok(IoStep::As(action.clone(), wanted.clone()))) else { unreachable!() };
+                        Some(v)
+                    }
+                    _ => Some(action),
+                }
+            }
             // (List T: each item converted to T as it is read; a String is a
             // List a as it is.)
             "List" => {
@@ -11448,7 +11479,12 @@ impl Engine {
                 let x = a.clone();
                 let newline = name == "print";
                 return Ok(self.typed_action(nil(), move |e| {
-                    let text = show::render(e, &fresh(&x), true)?;
+                    // (What only the run knows is shown by the run: what
+                    // follows is checked all the same.)
+                    let text = match show::render(e, &fresh(&x), true) {
+                        Err(met) if e.checking.is_some() && met.kind == Kind::Unknown && !spent(&met) => return Ok(IoStep::Done(nil())),
+                        text => text?,
+                    };
                     if e.checking.is_none() {
                         e.write(&text, newline);
                     }
@@ -12164,6 +12200,32 @@ fn names_read(e: &E, out: &mut Vec<Rc<str>>) {
         out.push(n);
     }
     children(e).iter().for_each(|c| names_read(c, out));
+}
+// Whether two values are one, or plain ones (a number, text, a Bool) of the
+// same type, whose types tell nothing more.
+fn same_typed(a: &V, b: &V) -> bool {
+    let computed = |v: &V| {
+        let mut v = v.clone();
+        loop {
+            let next = match &*v {
+                Value::Thunk(cell, _) => match &*cell.borrow() {
+                    Thunk::Done(x) => x.clone(),
+                    _ => return v.clone(),
+                },
+                _ => return v.clone(),
+            };
+            v = next;
+        }
+    };
+    if Rc::ptr_eq(a, b) {
+        return true;
+    }
+    let (a, b) = (computed(a), computed(b));
+    Rc::ptr_eq(&a, &b) || match (&*a, &*b) {
+        (Value::Num(x, t), Value::Num(y, u)) => numbers::numeric_type(x, t.as_deref()) == numbers::numeric_type(y, u.as_deref()),
+        (Value::Str(..), Value::Str(..)) | (Value::Char(_), Value::Char(_)) | (Value::Bool(_), Value::Bool(_)) => true,
+        _ => false,
+    }
 }
 // The names an expression reads.
 fn free_names(e: &E, out: &mut Vec<Rc<str>>) {

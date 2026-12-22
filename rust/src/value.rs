@@ -258,6 +258,8 @@ pub enum IoStep {
     Done(V),
     // The action to continue with (a do-block's last step), run by the caller's loop.
     Then(V),
+    // An action to continue with, and the type of what it yields (IO T).
+    As(V, V),
 }
 
 pub enum Value {
