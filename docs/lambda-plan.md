@@ -6,12 +6,13 @@ lambdas, rules all the way down, the Rust interpreter, static typing) are
 built. This page keeps the one option left and the decisions no other page
 records, so that none is reopened by accident.
 
-## An option: functions as SK terms
+## An option: taking functions apart as SK terms
 
-`S` and `K` are what a program means ([combinators](lambda.md)) and `apn --sk`
-runs each function as its tree; closures compute the same faster. The user
-wants this recorded as an option: if a function *is* its tree, a program takes
-it apart as data, a term being one of three constructors:
+Done: `S` and `K` are what a program means ([combinators](lambda.md)), and
+`apn --sk` runs each function as its tree; closures, the default, compute the
+same faster. Not done, and recorded as an option at the user's wish: if a
+function *is* its tree, a program takes it apart as data, a term being one of
+three constructors:
 
 ```apn
 size S = 1

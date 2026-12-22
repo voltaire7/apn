@@ -7,6 +7,11 @@
 //
 // What it cannot look into (an action, a value still to be computed by the
 // host) counts as somewhere else, so it frees too little, never too much.
+//
+// While a program runs, a collection also cuts what a loop's state would
+// hold of the turns before it: how a parameter or a field was written, once
+// it is computed or only names another value; and the code of a record that
+// is held by another record's code alone, where it is read as its fields.
 use crate::ast::{Expr, E};
 use crate::value::{ClauseFn, Env, NativeKind, Pending, Scope, Thunk, Value, Vars, V};
 use std::cell::{Cell, RefCell};
@@ -88,6 +93,15 @@ struct Graph<'a> {
     // What only one thing holds is a part of that thing.
     parts: Vec<V>,
     records: Option<&'a Records>,
+    // The records met whose code is kept: the node, the record, and the
+    // code's scope, held only while the record is reached by itself.
+    codes: Vec<(usize, usize, usize)>,
+    // While the program runs: what a value that names another comes to, and
+    // whether a record's field is its own (no clause extends get).
+    ends: Option<HashMap<usize, Weak<Value>>>,
+    // The values met settling, held while what held them changes.
+    met: Vec<V>,
+    selects: bool,
     // While emptying what is unreachable: what it held, freed at the end.
     emptied: Option<(Vec<Vars>, Vec<Thunk>, Vec<V>)>,
 }
@@ -123,12 +137,17 @@ impl Graph<'_> {
                 self.value(t);
             }
             Value::Record(fields) => {
-                fields.iter().for_each(|(_, x)| self.value(x));
-                if let Some((_, _, env)) = self.records.and_then(|r| r.get(&(Rc::as_ptr(v) as *const u8 as usize))) {
+                fields.iter().for_each(|(_, x)| self.field(x));
+                let key = Rc::as_ptr(v) as *const u8 as usize;
+                if let Some((_, _, env)) = self.records.and_then(|r| r.get(&key)) {
                     self.scope(env);
+                    if self.ends.is_some() {
+                        let scope = self.edges.pop().unwrap();
+                        self.codes.push((self.ranges.len(), key, scope));
+                    }
                 }
             }
-            Value::Variant { fields, .. } => fields.iter().for_each(|x| self.value(x)),
+            Value::Variant { fields, .. } => fields.iter().for_each(|x| self.field(x)),
             Value::Closure { env, applied, .. } => {
                 self.scope(env);
                 applied.iter().for_each(|x| self.value(x));
@@ -151,8 +170,8 @@ impl Graph<'_> {
                     Ok(Thunk::Tail(x) | Thunk::Done(x)) => self.value(x),
                     _ => {}
                 }
-                if let Some(w) = written {
-                    self.scope(&w.env);
+                if let Some(env) = written.as_ref().and_then(|w| w.env()) {
+                    self.scope(&env);
                 }
                 if let (Some((_, thunks, _)), Ok(mut x)) = (&mut self.emptied, cell.try_borrow_mut()) {
                     thunks.push(std::mem::replace(&mut *x, Thunk::Busy));
@@ -218,68 +237,138 @@ impl Graph<'_> {
     }
 }
 
-// A parameter's argument, once computed, as its value: what it was written
-// as, and the scope that was in, are a loop's turns before this one, each
-// holding the one before it. A list's item is code, and a list's written
-// expression may tell the type of its items while they are not known.
-fn settled(v: &V) -> Option<V> {
+fn computed(v: &V) -> V {
+    let mut v = v.clone();
+    loop {
+        let next = match &*v {
+            Value::Thunk(cell, _) => match cell.try_borrow().as_deref() {
+                Ok(Thunk::Done(x)) => x.clone(),
+                _ => return v.clone(),
+            },
+            _ => return v.clone(),
+        };
+        v = next;
+    }
+}
+// What a name is, or a computed record's field.
+fn named(e: &E, env: &Env, selects: bool) -> Option<V> {
+    match &**e {
+        Expr::Var(n) => env.get(n),
+        Expr::RecordAccess { rec, field, scoped: false, .. } if selects => match &*computed(&named(rec, env, selects)?) {
+            Value::Record(fields) => fields.iter().find(|(k, _)| k == field).map(|(_, x)| x.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+// An argument as the value it names, or once computed as its value: what it
+// was written as, and the scope that was in, are a loop's turns before this
+// one, each holding the one before it. A list's item is code, and a list's
+// written expression may tell the type of its items while they are not known.
+fn settled(v: &V, selects: bool) -> Option<V> {
     let Value::Thunk(cell, Some(w)) = &**v else { return None };
     if w.item.get() {
         return None;
     }
     let cell = cell.try_borrow().ok()?;
-    let Thunk::Done(x) = &*cell else { return None };
-    if let Expr::Var(n) = &*w.expr {
-        return w.env.get(n).filter(|x| !Rc::ptr_eq(x, v));
+    if !matches!(&*cell, Thunk::Done(_) | Thunk::Pending(..)) {
+        return None;
     }
-    let known = |x: &V| match &**x {
-        Value::Thunk(cell, _) => matches!(cell.try_borrow().as_deref(), Ok(Thunk::Done(_))),
-        _ => true,
-    };
+    if let Some(x) = w.env().and_then(|env| named(&w.expr, &env, selects)) {
+        return (!Rc::ptr_eq(&x, v)).then_some(x);
+    }
+    let Thunk::Done(x) = &*cell else { return None };
     match &**x {
         Value::Thunk(..) | Value::Nil => None,
-        Value::Cons(h, _) => known(h).then(|| x.clone()),
+        Value::Cons(h, _) => (!matches!(&*computed(h), Value::Thunk(..))).then(|| x.clone()),
         _ => Some(x.clone()),
     }
 }
+impl Graph<'_> {
+    // What a value settles to, each value met with its end: a chain is
+    // followed once.
+    fn end(&mut self, v: &V) -> V {
+        let Some(ends) = &mut self.ends else { return v.clone() };
+        let (first, mut at) = (self.met.len(), v.clone());
+        let end = loop {
+            if let Some(end) = ends.get(&(Rc::as_ptr(&at) as *const u8 as usize)).and_then(Weak::upgrade) {
+                break end;
+            }
+            self.met.push(at.clone());
+            match settled(&at, self.selects) {
+                Some(x) => at = x,
+                None => break at,
+            }
+        };
+        for x in &self.met[first..] {
+            ends.insert(Rc::as_ptr(x) as *const u8 as usize, Rc::downgrade(&end));
+        }
+        end
+    }
+    // A record's or a constructed value's field: one that settles to
+    // another value is that value, and forgets the scope it was written in.
+    fn field(&mut self, v: &V) {
+        if let Value::Thunk(cell, Some(w)) = &**v {
+            let end = self.end(v);
+            // (What is only met here is held by none of it.)
+            self.met.clear();
+            if !Rc::ptr_eq(&end, v) {
+                let mut lost: Vec<Env> = w.forget().into_iter().collect();
+                if let Ok(mut cell) = cell.try_borrow_mut() {
+                    if let Thunk::Pending(e, env) = &*cell {
+                        lost.push(env.clone());
+                        *cell = match &*computed(&end) {
+                            // (One not computed yet is computed there, once.)
+                            Value::Thunk(..) => {
+                                let e = match &**e {
+                                    Expr::RecordAccess { field, .. } => Rc::new(Expr::Var(field.clone())),
+                                    _ => e.clone(),
+                                };
+                                let here = crate::value::scope(None, false);
+                                if let Expr::Var(n) = &*e {
+                                    here.set(n, end.clone());
+                                }
+                                Thunk::Pending(e, here)
+                            }
+                            _ => Thunk::Done(computed(&end)),
+                        };
+                    }
+                }
+                // (Counted already if the value was read before, elsewhere.)
+                let read = self.at.get(&(Rc::as_ptr(v) as *const u8 as usize)).is_some_and(|n| *n < self.ranges.len());
+                for env in lost.iter().filter(|_| !read) {
+                    if let Some(&n) = self.at.get(&(Rc::as_ptr(env) as usize)) {
+                        self.held[n] = self.held[n].saturating_sub(1);
+                    }
+                }
+            }
+        }
+        self.value(v);
+    }
+}
 
-// shorten: whether a parameter may lose what it was written as (a static
-// run reads it).
-pub fn collect(shorten: bool, records: &mut Records) {
+// running: whether the program runs (a static run reads how values were
+// written); selects: whether a record's field is its own.
+pub fn collect(running: bool, selects: bool, records: &mut Records) {
     DUE.set(false);
     records.retain(|_, (r, _, _)| r.strong_count() > 0);
     let made: Vec<Env> = MADE.with_borrow(|made| made.scopes.iter().filter_map(Weak::upgrade).collect());
-    if shorten {
-        // (Each value met with what it comes to: a chain is followed once.)
-        let mut ends: HashMap<usize, (V, V)> = HashMap::new();
+    let mut g = Graph { records: Some(records), ends: running.then(HashMap::new), selects, ..Graph::default() };
+    if running {
         for s in made.iter().filter(|s| s.parameters) {
             let values: Vec<V> = match s.vars.try_borrow() {
                 Ok(vars) => vars.values().cloned().collect(),
                 Err(_) => continue,
             };
-            let shorter: Vec<V> = values.iter().map(|v| {
-                let (mut met, mut at) = (vec![], v.clone());
-                let end = loop {
-                    if let Some((_, end)) = ends.get(&(Rc::as_ptr(&at) as usize)) {
-                        break end.clone();
-                    }
-                    met.push(at.clone());
-                    match settled(&at) {
-                        Some(x) => at = x,
-                        None => break at,
-                    }
-                };
-                for x in met {
-                    ends.insert(Rc::as_ptr(&x) as usize, (x, end.clone()));
-                }
-                end
-            }).collect();
+            let shorter: Vec<V> = values.iter().map(|v| g.end(v)).collect();
             if let Ok(mut vars) = s.vars.try_borrow_mut() {
                 vars.values_mut().zip(shorter).for_each(|(v, x)| *v = x);
             }
         }
+        // (Or what was met would count as in use.)
+        g.met.clear();
+        g.ends = Some(HashMap::new());
     }
-    let mut g = Graph { records: Some(records), ..Graph::default() };
     for s in made {
         // (Less the one held here.)
         let count = Rc::strong_count(&s) - 1;
@@ -295,16 +384,19 @@ pub fn collect(shorten: bool, records: &mut Records) {
         g.expand(node);
         n += 1;
     }
-    let mut live: Vec<bool> = g.held.iter().map(|held| *held > 0).collect();
-    let mut todo: Vec<usize> = (0..live.len()).filter(|n| live[*n]).collect();
-    while let Some(n) = todo.pop() {
-        let (from, to) = g.ranges[n];
-        for &m in &g.edges[from..to] {
-            if !std::mem::replace(&mut live[m], true) {
-                todo.push(m);
+    let mut live = vec![false; g.nodes.len()];
+    let reach = |from: Vec<usize>, live: &mut Vec<bool>| {
+        let mut todo = from;
+        while let Some(n) = todo.pop() {
+            if !std::mem::replace(&mut live[n], true) {
+                let (from, to) = g.ranges[n];
+                todo.extend(&g.edges[from..to]);
             }
         }
-    }
+    };
+    reach((0..g.nodes.len()).filter(|n| g.held[*n] > 0).collect(), &mut live);
+    let (kept, lost): (Vec<_>, Vec<_>) = g.codes.iter().partition(|(n, _, _)| live[*n]);
+    reach(kept.iter().map(|(_, _, scope)| *scope).collect(), &mut live);
     // (As many as was read of what stays: reading
     // that again costs no more than making those scopes did.)
     let stays: usize = (0..live.len()).filter(|n| live[*n]).map(|n| g.read[n]).sum();
@@ -318,5 +410,38 @@ pub fn collect(shorten: bool, records: &mut Records) {
     let emptied = g.emptied.take();
     drop(g);
     drop(emptied);
+    lost.iter().for_each(|(_, record, _)| drop(records.remove(record)));
     after(stays);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // A loop holds its state, not the states before it, whatever the state
+    // is made of: the scopes there are at once stay near those a collection
+    // waits for.
+    #[test]
+    fn a_loops_state_is_all_it_holds() {
+        let shapes = [
+            "go n s = (n == 0) | (s.count < 0) ? s.count : go (n - 1) [count = s.count + 1]\ngo 60000 [count = 0]",
+            // (A field passed on, never read.)
+            "go n s = (n == 0) | (s.count < 0) ? s.name : go (n - 1) [count = s.count + 1, name = s.name]\ngo 60000 [count = 0, name = \"a\"]",
+            "go n s = (n == 0) | (s.at.x < 0) ? s.at.x : go (n - 1) [at = [x = s.at.x + 1]]\ngo 60000 [at = [x = 0]]",
+            "next s = [[..] = s, count = s.count + 1]\ngo n s = (n == 0) | (s.count < 0) ? s.count : go (n - 1) (next s)\ngo 60000 [count = 0, k = 1]",
+            "go n s = n == 0 ? s.count : {\n    c = s.count + 1\n    c < 0 ? c : go (n - 1) [count = c]\n}\ngo 60000 [count = 0]",
+            "P (x : Int) (y : Int) = _\ngo n (P x y) = (n == 0) | (x < 0) ? x : go (n - 1) (P (x + 1) y)\ngo 60000 (P 0 0)",
+            "go n acc x = (n == 0) | (acc < 0) ? acc + x : go (n - 1) (acc + n) x\ngo 60000 0 5",
+        ];
+        let runs = shapes.map(|source| {
+            std::thread::Builder::new().stack_size(crate::STACK).spawn(move || {
+                let made = crate::engine::Engine::with_prelude(false, true).unwrap().run(source);
+                assert!(made.is_ok(), "{source}: {}", made.err().unwrap().message);
+                (source, MADE.with_borrow(|made| made.scopes.len()))
+            }).unwrap()
+        });
+        for run in runs {
+            let (source, most) = run.join().unwrap();
+            assert!(most < 2 * FEWEST, "{most} scopes at once: {source}");
+        }
+    }
 }

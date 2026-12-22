@@ -815,7 +815,9 @@ a function's clauses join, `x = x + 1` reads the `x` before it, so
 `[x = 1, x = x + 1]` is `[x = 2]`, and `_ = e` binds nothing (`[_ = e, b = 2]`
 is `[b = 2]`). The record's fields are the names it binds,
 in the order first bound. The record keeps that code, so code joins and reads it as a list:
-`[x = 1] ++ [x + 1]` is the code `[x = 1, x + 1]` (see [code](#code)). A
+`[x = 1] ++ [x + 1]` is the code `[x = 1, x + 1]` (see [code](#code)); one made
+otherwise (an update, a join, `to Record`) is the code giving each field its
+value (after `r.x = 5`, `r ++ [x]` is `[x = 5, x]`). A
 declaration alone (`x : Float`) is a slot, which makes the record a template
 (see [templates](templates-and-types.md)); a binding holds its value, a type
 included: `[x = Float]` is a record holding `Float`, not a template. Each

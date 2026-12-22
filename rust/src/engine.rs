@@ -2980,14 +2980,13 @@ impl Engine {
             }
             // (A value not computed yet is its code.)
             if let Some(v) = found.take() {
-                match &*v {
-                    Value::Thunk(_, Some(w)) => {
-                        expr = w.expr.clone();
-                        env = w.env.clone();
+                match self.how_written(&v) {
+                    Some(w) => {
+                        (expr, env) = w;
                         level += 1;
                         continue;
                     }
-                    _ => {
+                    None => {
                         found = Some(v);
                         break;
                     }
@@ -3046,7 +3045,10 @@ impl Engine {
         let mut v = v.clone();
         loop {
             let inner = match &*v {
-                Value::Thunk(_, Some(w)) => return self.rewritten(&w.expr, &w.env, &mut vec![]).map(Some),
+                Value::Thunk(_, Some(w)) => match w.env() {
+                    Some(env) => return self.rewritten(&w.expr, &env, &mut vec![]).map(Some),
+                    None => return Ok(None),
+                },
                 Value::Thunk(cell, None) => match &*cell.borrow() {
                     Thunk::Pending(e, env) => Err((e.clone(), env.clone())),
                     Thunk::Tail(x) | Thunk::Done(x) => Ok(x.clone()),
@@ -3071,10 +3073,8 @@ impl Engine {
         };
         // (A part a call gives back, head [x + 1], is the part.)
         if let (true, Ok(v), false) = (stuck, made, matches!(&**e, Expr::Var(_))) {
-            if let Value::Thunk(_, Some(w)) = &*v {
-                if !Rc::ptr_eq(&w.expr, e) {
-                    return self.rewritten(&w.expr, &w.env, within);
-                }
+            if let Some((given, env)) = self.how_written(&v).filter(|(x, _)| !Rc::ptr_eq(x, e)) {
+                return self.rewritten(&given, &env, within);
             }
         }
         match &**e {
@@ -3084,9 +3084,9 @@ impl Engine {
                 if within.iter().any(|w| Rc::ptr_eq(w, &v)) || !stuck && !env.parameter_scope(n) {
                     return Ok(e.clone());
                 }
-                let Value::Thunk(_, Some(w)) = &*v else { return Ok(e.clone()) };
+                let Some((given, env)) = self.how_written(&v) else { return Ok(e.clone()) };
                 within.push(v.clone());
-                let term = self.rewritten(&w.expr, &w.env, within);
+                let term = self.rewritten(&given, &env, within);
                 within.pop();
                 term
             }
@@ -3139,7 +3139,7 @@ impl Engine {
     }
     fn code_item(&mut self, x: &E, here: &mut Env) -> Result<V> {
         if let Expr::PatDef { pattern, value, eager: true, .. } = &**x {
-            let item = Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(value.clone(), here.clone())), Some(Written { expr: x.clone(), env: here.clone(), item: std::cell::Cell::new(true), call: false })));
+            let item = Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(value.clone(), here.clone())), Some(Written::new(x, &here, true, false))));
             // (Its names are bound when the code runs: do joins them.)
             let after = scope(Some(here), false);
             for n in pattern_names(pattern) {
@@ -3191,7 +3191,7 @@ impl Engine {
                 *here = scope_after.clone();
                 let pairs: Vec<V> = names.iter().map(|n| list_of(vec![string(n), scope_after.get(n).unwrap()])).collect();
                 let value = if pairs.len() == 1 { pairs[0].clone() } else { list_of(pairs) };
-                return Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written { expr: x.clone(), env: before, item: std::cell::Cell::new(true), call: false }))));
+                return Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written::new(x, &before, true, false)))));
             }
         }
         self.run_statement(x, &mut scope_after)?;
@@ -3215,7 +3215,7 @@ impl Engine {
             [(n, v)] if matches!(&**x, Expr::StmDef { .. } | Expr::PatDef { .. }) || is_use(x).is_some() => list_of(vec![string(n), v.clone()]),
             _ => list_of(names.iter().map(|(n, v)| list_of(vec![string(n), v.clone()])).collect()),
         };
-        Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written { expr: x.clone(), env: before, item: std::cell::Cell::new(true), call: false }))))
+        Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(value)), Some(Written::new(x, &before, true, false)))))
     }
     // The names bound in here since base, the latest version of each.
     fn bound_since(&self, here: &Env, base: &Env) -> Vec<(Rc<str>, V)> {
@@ -3301,8 +3301,12 @@ impl Engine {
     // How an assigned value was written, where it was: its expression and
     // scope, unless it names a value already made.
     fn given(&self, v: &V) -> Option<(E, Env)> {
+        self.how_written(v).filter(|(e, _)| !matches!(&**e, Expr::Var(_)))
+    }
+    // How a value itself was written, where it was.
+    fn how_written(&self, v: &V) -> Option<(E, Env)> {
         match &**v {
-            Value::Thunk(_, Some(w)) if !matches!(&*w.expr, Expr::Var(_)) => Some((w.expr.clone(), w.env.clone())),
+            Value::Thunk(_, Some(w)) => Some((w.expr.clone(), w.env()?)),
             _ => None,
         }
     }
@@ -3518,7 +3522,7 @@ impl Engine {
         for _ in 0..64 {
             let Value::Thunk(cell, Some(w)) = &*v else { return None };
             if w.item.get() || !matches!(&*w.expr, Expr::Var(_)) {
-                return w.item.get().then(|| (w.expr.clone(), w.env.clone()));
+                return if w.item.get() { self.how_written(&v) } else { None };
             }
             let next = match &*cell.borrow() {
                 Thunk::Done(x) => Some(x.clone()),
@@ -3528,7 +3532,7 @@ impl Engine {
                 Some(x) => x,
                 None => {
                     let Expr::Var(n) = &*w.expr else { return None };
-                    w.env.get(n)?
+                    w.env()?.get(n)?
                 }
             };
             v = next;
@@ -4382,7 +4386,7 @@ impl Engine {
                     if let Some(c) = &mut self.checking {
                         let held = !c.earlier.is_empty() && (c.earlier.contains(&Rc::as_ptr(&env)) || matches!(&r, Err(e) | Ok((Err(e), _)) if e.kind == Kind::Unknown));
                         if held || !c.path.is_empty() {
-                            let same = matches!(&*v, Value::Thunk(_, Some(w)) if Rc::ptr_eq(&w.expr, &e) && Rc::ptr_eq(&w.env, &env));
+                            let same = matches!(&*v, Value::Thunk(_, Some(w)) if Rc::ptr_eq(&w.expr, &e) && w.env().is_some_and(|at| Rc::ptr_eq(&at, &env)));
                             let code = if same { None } else { Some((e.clone(), env.clone())) };
                             if held {
                                 c.held.push((Rc::downgrade(&v), code.clone()));
@@ -4507,7 +4511,7 @@ impl Engine {
             // (It keeps the term it was written as: debug (0 :: xs) shows
             // 0 :: xs.)
             Expr::Var(n) => match env.get(n) {
-                Some(v) if matches!(&*v, Value::Thunk(..)) => Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(a.clone(), env.clone())), Some(Written { expr: a.clone(), env: env.clone(), item: std::cell::Cell::new(false), call: false }))),
+                Some(v) if matches!(&*v, Value::Thunk(..)) => Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Pending(a.clone(), env.clone())), Some(Written::new(a, &env, false, false)))),
                 Some(v) => crate::value::known(v, a, env),
                 None => thunk(a, env),
             },
@@ -4669,7 +4673,8 @@ impl Engine {
         'run: loop {
             self.tick()?;
             if crate::collect::due() {
-                crate::collect::collect(self.checking.is_none(), &mut self.record_code);
+                let selects = self.selects()?;
+                crate::collect::collect(self.checking.is_none(), selects, &mut self.record_code);
             }
             let step = match &*e {
                 Expr::Int(v) => return Ok(num(Numeric::Int(v.clone()))),
@@ -5371,14 +5376,30 @@ impl Engine {
         }
         self.declared.insert(Rc::as_ptr(v) as *const u8 as usize, (Rc::downgrade(v), t));
     }
-    // The code a record was written as, as code.
+    // The code a record is: as it was written, or, of one made otherwise (an
+    // update, a join, to Record), each field given its value.
     fn record_code_of(&mut self, v: &V) -> Result<Option<V>> {
+        let Value::Record(fields) = &**v else { return Ok(None) };
         let key = Rc::as_ptr(v) as *const u8 as usize;
-        let Some((r, items, env)) = self.record_code.get(&key).cloned() else { return Ok(None) };
-        if !r.upgrade().is_some_and(|r| Rc::ptr_eq(&r, v)) {
-            return Ok(None);
+        if let Some((r, items, env)) = self.record_code.get(&key).cloned() {
+            if r.upgrade().is_some_and(|r| Rc::ptr_eq(&r, v)) {
+                return Ok(Some(self.code_list(&items, &env)?));
+            }
         }
-        Ok(Some(self.code_list(&items, &env)?))
+        // (Given, as parameters are: code joined before it rebinds none.)
+        let here = parameters(&self.prelude);
+        fields.iter().for_each(|(k, x)| here.set(k, x.clone()));
+        let mut items = vec![];
+        for (k, x) in fields {
+            let body = match &**x {
+                Value::Num(..) | Value::Bool(_) | Value::Str(..) | Value::Char(_) => self.value_expr(x)?,
+                _ => var(k),
+            };
+            let item = rc(Expr::StmDef { name: k.clone(), clauses: vec![Clause { params: vec![], body, guard: None }], declared: false });
+            let pair = list_of(vec![string(k), x.clone()]);
+            items.push(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(pair)), Some(Written::new(&item, &here, true, false)))));
+        }
+        Ok(Some(list_of(items)))
     }
 
     fn expansion(&self, e: &E) -> Option<E> {
@@ -5766,6 +5787,9 @@ impl Engine {
             for p in &family.def.parameters {
                 env.set(p, type_named("_"));
             }
+            if let Some(x) = self.converted_now(&spec, &env, &value) {
+                return x;
+            }
             let tag = tag.clone();
             deferred(move |e| {
                 let t = e.eval(&spec, &env)?;
@@ -5793,6 +5817,23 @@ impl Engine {
                 e.conform(&t, value.clone())
             })
         }).collect()
+    }
+
+    // A number, a text or a Bool already computed, as a built-in type the
+    // spec names: nothing of the program runs to tell. (Put off until it is
+    // read, a field never read would hold every one it was made from.)
+    fn converted_now(&mut self, spec: &E, env: &Env, value: &V) -> Option<V> {
+        if self.checking.is_some() || !matches!(&**spec, Expr::Var(_)) || !ready(value, 0) {
+            return None;
+        }
+        let x = self.reference(value).ok()?;
+        if !matches!(&*x, Value::Num(..) | Value::Str(..) | Value::Bool(_) | Value::Char(_)) {
+            return None;
+        }
+        let t = self.eval(spec, env).and_then(|t| self.force(&t)).ok()?;
+        let Value::Type(u) = &*t else { return None };
+        let plain = u.family.is_none() && u.refine.is_none() && u.choices.is_empty() && u.arguments.is_empty();
+        plain.then(|| self.conform(&t, x).ok()).flatten()
     }
 
     // f given two arguments at once (an operator's call), no partial
@@ -6197,6 +6238,14 @@ impl Engine {
     // name as a scope extends the prelude's: other than the prelude's own,
     // clauses defined on it. A function merely named so (get url = ...)
     // extends nothing.
+    // Whether a record's field is what it holds: no clause extends get.
+    fn selects(&mut self) -> Result<bool> {
+        let program = self.program.clone();
+        let Some(get) = self.prelude.get("get") else { return Ok(false) };
+        let get = self.force(&get)?;
+        let joined = Engine::function_key(&get).is_some_and(|key| self.attachments.contains_key(&key));
+        Ok(!joined && self.extended("get", &program)?.is_none())
+    }
     fn extended(&mut self, name: &str, scope: &Env) -> Result<Option<V>> {
         let (Some(own), Some(base)) = (scope.get(name), self.prelude.get(name)) else { return Ok(None) };
         let (own, base) = (self.force(&own)?, self.force(&base)?);
@@ -9935,7 +9984,7 @@ impl Engine {
                     if let Value::Type(u) = &*wanted {
                         let concrete = !u.read && !lower(&u.name) && !matches!(&*u.name, "_" | "$any" | "Dynamic") && u.arguments.is_empty();
                         if concrete {
-                            if let Some(item) = crate::describe::expr_item_type(self, &w.expr, &w.env) {
+                            if let Some(item) = w.env().and_then(|env| crate::describe::expr_item_type(self, &w.expr, &env)) {
                                 let numeric = numbers::numeric_type_name(&item) && numbers::numeric_type_name(&u.name);
                                 if item != u.name && !numeric {
                                     return Ok(false);
@@ -11206,7 +11255,7 @@ impl Engine {
                 let char_head = if ready(&args[0], 0) {
                     matches!(&*self.force(&args[0])?, Value::Char(_))
                 } else {
-                    matches!(&*args[0], Value::Thunk(_, Some(w)) if matches!(&*w.expr, Expr::App { f, ascribed: true, .. } if matches!(&**f, Expr::Var(n) if w.env.get(n).is_some_and(|t| matches!(&*t, Value::Type(u) if &*u.name == "Char" && u.family.is_none())))))
+                    matches!(&*args[0], Value::Thunk(_, Some(w)) if matches!(&*w.expr, Expr::App { f, ascribed: true, .. } if matches!(&**f, Expr::Var(n) if w.env().and_then(|env| env.get(n)).is_some_and(|t| matches!(&*t, Value::Type(u) if &*u.name == "Char" && u.family.is_none())))))
                 };
                 if char_head && ready(&checked, 0) && self.textual(&checked)? {
                     self.named_string(made)
@@ -11278,13 +11327,13 @@ impl Engine {
                 }
                 // (A record ++ a record written there: its items see the
                 // record's fields, as code joins code: r ++ [x = a + 1].)
-                if let (Value::Record(fields), Value::Thunk(_, Some(w))) = (&*x, &*args[1]) {
-                    if matches!(&*w.expr, Expr::Record { items: Some(_), .. }) {
-                        let here = scope(Some(&w.env), false);
+                if let (Value::Record(fields), Some((e, env))) = (&*x, self.how_written(&args[1])) {
+                    if matches!(&*e, Expr::Record { items: Some(_), .. }) {
+                        let here = scope(Some(&env), false);
                         for (k, v) in fields {
                             here.set(k, v.clone());
                         }
-                        let right = self.eval(&w.expr, &here)?;
+                        let right = self.eval(&e, &here)?;
                         let right = self.force(&right)?;
                         return Ok(Step::Val(merge_records(&x, &right)));
                     }
@@ -11362,13 +11411,13 @@ impl Engine {
                 let base = written[0].1.clone();
                 let action = args[1].clone();
                 let act = |e: &mut Engine, bound: &[(Rc<str>, V)]| -> Result<()> {
-                    let run = match &*action {
-                        Value::Thunk(_, Some(w)) => {
-                            let sc = scope(Some(&w.env), false);
+                    let run = match e.how_written(&action) {
+                        Some((written, env)) => {
+                            let sc = scope(Some(&env), false);
                             for (n, v) in bound {
                                 sc.set(n, v.clone());
                             }
-                            e.eval(&w.expr, &sc)?
+                            e.eval(&written, &sc)?
                         }
                         _ => action.clone(),
                     };
@@ -13193,7 +13242,7 @@ pub fn from_json(text: &str, name: &str) -> Result<V> {
 // expressions written in the call, not a value passed in by a name).
 fn fresh(v: &V) -> V {
     match &**v {
-        Value::Thunk(_, Some(w)) if w.call => call_thunk(&w.expr, &w.env),
+        Value::Thunk(_, Some(w)) if w.call => w.env().map_or_else(|| v.clone(), |env| call_thunk(&w.expr, &env)),
         _ => v.clone(),
     }
 }
@@ -14033,7 +14082,7 @@ fn uncomputed(values: Vec<Computed>) {
     for (v, code) in values {
         let Some(v) = v.upgrade() else { continue };
         if let Value::Thunk(cell, written) = &*v {
-            if let Some((e, env)) = code.or_else(|| written.as_ref().map(|w| (w.expr.clone(), w.env.clone()))) {
+            if let Some((e, env)) = code.or_else(|| written.as_ref().and_then(|w| Some((w.expr.clone(), w.env()?)))) {
                 *cell.borrow_mut() = Thunk::Pending(e, env);
             }
         }

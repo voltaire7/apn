@@ -1345,7 +1345,7 @@ impl Engine {
         for _ in 0..64 {
             let next = match &*v {
                 Value::Thunk(_, Some(w)) => match &*w.expr {
-                    Expr::Var(n) => w.env.get(n),
+                    Expr::Var(n) => w.env().and_then(|env| env.get(n)),
                     _ => None,
                 },
                 _ => None,

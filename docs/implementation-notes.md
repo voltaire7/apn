@@ -424,12 +424,16 @@ Behavior: `docs/templates-and-types.md`, `docs/zero-initialization.md`.
   block's names, a local function naming itself), when the scopes there are
   have grown. What it cannot look into (an action's closure, a deferred
   value) counts as holding what it holds: it frees too little, never too much.
-- A parameter whose argument is computed becomes the value at a collection,
-  losing what it was written as, or each turn of a loop would hold the one
-  before (`settled`); a static run, which reads that, keeps it.
-- Known limit: a record keeps the code it was written as and its scope
-  (`record_code`, for `++` and `toAST`), so a loop whose state is a record
-  written from the last (`[count = s.count + 1]`) keeps every state.
+- A collection cuts what a loop's state would hold of the turns before it
+  (`settled`, `field`). A parameter, or a record's or constructor's field, that
+  is computed or only names another value (`y`, `s.name`) becomes that value and
+  loses the scope it was written in; a record held only by another record's
+  kept code (`record_code`, for `++` and `toAST`) loses its own code, and is
+  then the code of its fields' values. A static run, which reads how values
+  were written, keeps all of it. `collect.rs`'s test runs such loops.
+- Known limit: a list's items are code, each keeping the scope it was written
+  in, so a loop whose state is a list written from the last
+  (`go (n - 1) [a + 1,b]`) keeps every state; a record or a constructor does not.
 
 ## Eager binding, tail calls, and loading
 
