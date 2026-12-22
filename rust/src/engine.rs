@@ -141,6 +141,8 @@ pub struct Engine {
     // record, which ++ reads: [x = 1] ++ [x + 1] is the code [x = 1, x + 1].
     record_code: HashMap<usize, (std::rc::Weak<Value>, Vec<E>, Env)>,
     record_code_kept: usize,
+    // The values that failed since an action or a statement last ran.
+    failed: HashMap<usize, (V, Error)>,
     // The heads of types inferred, by the code, with what its names held.
     heads: HashMap<usize, (E, Vec<(Rc<str>, Option<V>)>, Rc<str>)>,
     // The natives' signatures, parsed, by their text.
@@ -228,7 +230,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, sk: false, exact: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), io_types_kept: 64, implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, heads: HashMap::new(), signatures: HashMap::new(), declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, stdin_read: 0, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, sk: false, exact: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), io_types_kept: 64, implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, failed: HashMap::new(), heads: HashMap::new(), signatures: HashMap::new(), declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, stdin_read: 0, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -1182,6 +1184,7 @@ impl Engine {
             if top {
                 self.program = env.clone();
             }
+            self.failed.clear();
             match s {
                 TopLevel::Type(def) => {
                     let here = env.clone();
@@ -1383,6 +1386,7 @@ impl Engine {
                 current = self.realize(&current, "IO")?;
             }
             let Value::Io(f) = &*current else { return Ok(current) };
+            self.failed.clear();
             // (The check learns little from an action run again and again: an
             // endless loop's take its budget soon, and the program starts.)
             if let (Some(_), Some(b)) = (&self.checking, &mut self.budget) {
@@ -4020,6 +4024,11 @@ impl Engine {
             if self.depth > STACK_LIMIT {
                 return Err(runtime("call stack overflow").of_run());
             }
+            if !self.failed.is_empty() {
+                if let Some((_, error)) = self.failed.get(&(Rc::as_ptr(&v) as *const u8 as usize)) {
+                    return Err(error.clone());
+                }
+            }
             let state = std::mem::replace(&mut *cell.borrow_mut(), Thunk::Busy);
             let computed = match state {
                 Thunk::Done(x) => {
@@ -4066,6 +4075,14 @@ impl Engine {
                     }
                     (Ok((Err(error), _)) | Err(error), _) => {
                         *cell.borrow_mut() = Thunk::Pending(e, env);
+                        // (It fails the same each time it is read until an
+                        // action or a statement runs: computed anew by each
+                        // of the places that ask, a failure n calls deep
+                        // would take 2^n of them. An interrupt is no failure
+                        // of its own, and a check's budget is not either.)
+                        if self.checking.is_none() && error.message != "interrupted" {
+                            self.failed.insert(Rc::as_ptr(&v) as *const u8 as usize, (v.clone(), error.clone()));
+                        }
                         return Err(error);
                     }
                 },

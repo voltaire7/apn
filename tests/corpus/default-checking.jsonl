@@ -1045,3 +1045,4 @@
 {"test":"a type variable is one type: a value after a list","checked":true,"steps":[{"source":"f : List a -> a -> Int\nf x y = 1\nprint (f [1,\"a\"] 2)","stdout":"1\n"}]}
 {"test":"Succ converts its number as (n : UInt) does","checked":true,"steps":[{"source":"print (Succ -1)","stdout":"","error":"type: UInt cannot represent a negative integer"}]}
 {"test":"a constructor belongs to one type","checked":true,"steps":[{"source":"Option a = Some a | None\nSome a = | Replacement a\nprint 1","stdout":"","error":"type: cannot redeclare value constructor Some; it belongs to Option"}]}
+{"test":"a failure deep in a typed function is reported, not computed again at each level","checked":true,"steps":[{"source":"g : Int -> Int -> Int\ng 0 acc = acc\ng n acc = g (n - 1) (acc + 1)\nprint (g 30000 0)","stdout":"","error":"runtime: call stack overflow"}]}
