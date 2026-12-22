@@ -53,6 +53,7 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("take", &["Int -> List a -> List a"], USE),
     ("drop", &["Int -> List a -> List a"], USE),
     ("map", &["(a -> b) -> f a -> f b"], USE),
+    ("intrinsics.bind", &["f a -> (a -> f b) -> f b"], USE),
     ("filter", &["(a -> Bool) -> List a -> List a"], USE),
     ("foldl", &["(b -> a -> b) -> b -> List a -> b"], USE),
     ("foldr", &["(a -> b -> b) -> b -> List a -> b"], USE),
@@ -552,25 +553,7 @@ impl Engine {
                 Some((Pattern::Var(n), types)) => match env.get(tag) {
                     Some(mut t) => {
                         for a in types {
-                            let arg = match a {
-                                Pattern::Constr { tag, args, .. } if args.is_empty() => match env.get(tag) {
-                                    Some(x) => x,
-                                    None => return Ok(None),
-                                },
-                                Pattern::Wildcard => type_named("_"),
-                                // (A parameter before this one is itself, any
-                                // other name a variable.)
-                                Pattern::Var(v) => {
-                                    let held = env.vars.borrow().get(v).cloned();
-                                    match held.map(|x| (self.force(&x), x)) {
-                                        Some((Ok(_), x)) => x,
-                                        Some((Err(e), x)) if e.term.is_some() => x,
-                                        _ => self.fresh_var(),
-                                    }
-                                }
-                                Pattern::Int(k) => num(Numeric::Int(k.clone())),
-                                _ => return Ok(None),
-                            };
+                            let Some(arg) = self.type_argument(a, env)? else { return Ok(None) };
                             t = match self.apply_value(&t, arg) {
                                 Ok(x) => x,
                                 Err(_) => return Ok(None),
@@ -592,6 +575,37 @@ impl Engine {
             _ => false,
         };
         Ok(typed.then_some((n, t)))
+    }
+
+    // A type written as an argument in a typed pattern: List Int in
+    // ((Option (List Int)) x).
+    fn type_argument(&mut self, p: &Pattern, env: &Env) -> Result<Option<V>> {
+        Ok(match p {
+            Pattern::Constr { tag, args, .. } => {
+                let Some(mut t) = env.get(tag) else { return Ok(None) };
+                for a in args {
+                    let Some(a) = self.type_argument(a, env)? else { return Ok(None) };
+                    t = match self.apply_value(&t, a) {
+                        Ok(t) => t,
+                        Err(_) => return Ok(None),
+                    };
+                }
+                Some(t)
+            }
+            Pattern::Wildcard => Some(type_named("_")),
+            // (A parameter before this one is itself, any other name a
+            // variable.)
+            Pattern::Var(v) => {
+                let held = env.vars.borrow().get(v).cloned();
+                Some(match held.map(|x| (self.force(&x), x)) {
+                    Some((Ok(_), x)) => x,
+                    Some((Err(e), x)) if e.term.is_some() => x,
+                    _ => self.fresh_var(),
+                })
+            }
+            Pattern::Int(k) => Some(num(Numeric::Int(k.clone()))),
+            _ => None,
+        })
     }
 
     // (Read once: a native's every call asks it.)
@@ -767,7 +781,11 @@ impl Engine {
                         continue;
                     }
                     if let Some(given) = self.function_result(&args[i], p, &binds)? {
-                        if !matches!(self.fits(&given.0, &given.1, &mut binds), Ok(true)) {
+                        let fit = match self.fits(&given.0, &given.1, &mut binds) {
+                            Err(e) => self.decided_failure::<()>(e)?.is_some(),
+                            Ok(fit) => fit,
+                        };
+                        if !fit {
                             refuses = if n == 0 { i } else { refuses };
                             fits = false;
                             break;
@@ -923,17 +941,30 @@ impl Engine {
                 Ok(text) => known_term(text),
                 Err(_) => fresh_term(),
             },
-            // (A list the run knows, of a length it counts, is one that long.)
-            Ok(x) if matches!(&*x, Value::Nil | Value::Cons(..)) => {
+            // (What holds parts is what they are, so what is made of a
+            // parameter's is known to be: a list of a length the run counts,
+            // that long; any other, its first item and more.)
+            Ok(x) if matches!(&*x, Value::Nil | Value::Cons(..) | Value::Record(_) | Value::Variant { .. }) => {
                 let was = self.checking.as_ref().is_some_and(|c| c.unknown);
-                let n = self.with_steps(300, |e| e.finite_length(&x));
+                let count = self.with_steps(300, |e| e.finite_length(&x)).ok().flatten();
+                let t: Result<Rc<Term>> = self.with_steps(300, |e| {
+                    let (name, mut terms, parts): (String, Vec<Rc<Term>>, Vec<V>) = match &*x {
+                        Value::Nil | Value::Cons(..) => match (count, &*x) {
+                            (Some(n), _) => ("$sized".into(), vec![known_term(n.to_string())], e.elements(&x)?),
+                            (None, Value::Cons(h, _)) => ("$list".into(), vec![fresh_term()], vec![h.clone()]),
+                            (None, _) => return Ok(fresh_term()),
+                        },
+                        Value::Record(fields) => (format!("$record {}", fields.iter().map(|(k, _)| &**k).collect::<Vec<_>>().join(" ")), vec![], fields.iter().map(|(_, v)| v.clone()).collect()),
+                        Value::Variant { tag, fields, .. } => (format!("$made {tag}"), vec![], fields.clone()),
+                        _ => return Ok(fresh_term()),
+                    };
+                    terms.extend(parts.iter().map(|p| e.argument_term(p)));
+                    Ok(call_term(&name, terms))
+                });
                 if let Some(c) = &mut self.checking {
                     c.unknown = was;
                 }
-                match n {
-                    Ok(Some(n)) => call_term("$sized", vec![known_term(n.to_string())]),
-                    _ => fresh_term(),
-                }
+                t.unwrap_or_else(|_| fresh_term())
             }
             // (A function is its code where it was written: x -> x > 1 made
             // again in the same scope is the same function.)
@@ -958,13 +989,23 @@ impl Engine {
             let held = Rc::new(Value::Native(Native { kind: NativeKind::Contract { target, from, to }, arity: 1 }, vec![]));
             return self.apply_value(&held, arg.clone());
         }
+        // (A number or a Char takes nothing, a String and a list an index.)
+        let mut result = None;
+        if let Some(t) = met.typed.as_ref().map(|t| self.decided_type(t)) {
+            if self.allowed_types(&t).is_none() && self.takes_nothing(&t)? {
+                return Err(runtime(format!("cannot use {} where a -> b is required", show::render(self, &t, false)?)));
+            }
+            if self.argument_type(arg)?.is_some_and(|a| is_named(&self.decided_type(&a), "Int")) {
+                result = self.item_type(&t)?;
+            }
+        }
         let Some(f) = met.term.clone() else { return Ok(of_type(self.fresh_var())) };
         let term = call_term("$apply", vec![f, self.argument_term(arg)]);
         let known = self.checking.as_ref().and_then(|c| c.applied.iter().find(|(t, _)| **t == *term).map(|(_, v)| v.clone()));
         let t = match known {
             Some(t) => t,
             None => {
-                let t = self.fresh_var();
+                let t = result.unwrap_or_else(|| self.fresh_var());
                 if let Some(c) = &mut self.checking {
                     c.applied.push((term.clone(), t.clone()));
                 }
@@ -1072,11 +1113,6 @@ impl Engine {
     }
     fn function_result_now(&mut self, f: &V, p: &Sig, binds: &[(Rc<str>, V)]) -> Result<Option<(V, Sig)>> {
         let (froms, to) = parts(p);
-        // (Only what the arguments leave open: foldl's accumulator is
-        // already of the type its seed is.)
-        if binds.iter().any(|(v, _)| mentions(to, v)) {
-            return Ok(None);
-        }
         let mut v = f.clone();
         for from in froms {
             let Some(t) = self.instantiate(from, binds) else { return Ok(None) };
@@ -1089,8 +1125,11 @@ impl Engine {
                 Err(e) => return self.decided_failure(e),
             };
         }
+        // (foldl's accumulator is already of the type its seed is, which the
+        // next may widen: 0, then a Float.)
+        let decided = matches!(to, Sig::Var(v) if binds.iter().any(|(b, _)| b == v));
         match self.argument_type(&v) {
-            Ok(Some(t)) if var_id(&self.decided_type(&t)).is_none() => Ok(Some((t, to.clone()))),
+            Ok(Some(t)) if !decided && var_id(&self.decided_type(&t)).is_none() => Ok(Some((t, to.clone()))),
             Ok(_) => Ok(None),
             Err(e) => self.decided_failure(e),
         }
@@ -1198,31 +1237,103 @@ impl Engine {
 
     // A probed function's parameter: a value of the type, whose term the
     // probe leaves to the calls.
-    // (One of a record type is a record of its fields: (q : Quote) has
-    // Quote's.)
     pub(super) fn of_parameter(&mut self, t: V) -> V {
-        if let Ok(Value::Record(slots)) = self.force(&t).as_deref() {
-            let fields = slots.iter().map(|(k, slot)| {
-                let v = match self.force(slot) {
-                    Ok(t) if matches!(&*t, Value::Type(_)) => self.of_parameter(t),
-                    // (A slot of a function's type, written as a lambda.)
-                    Ok(f) if matches!(&*f, Value::Closure { .. } | Value::Clauses(..)) => match self.function_type(&f) {
-                        Ok(Some(t)) => self.of_parameter(t),
-                        _ => f,
-                    },
-                    _ => deferred(|_| Err(Error::new(Kind::Unknown, "not known before the run", None))),
-                };
-                (k.clone(), v)
-            }).collect();
-            let made = Rc::new(Value::Record(fields));
-            self.remember_type(&made, t);
-            return made;
-        }
         let term = fresh_term();
         if let Some(c) = &mut self.checking {
             c.parameters.push(term.clone());
         }
-        of_term(t, term)
+        self.held(t, term)
+    }
+    // Whether values of a type are no functions: a number's or a Char's.
+    fn takes_nothing(&mut self, t: &V) -> Result<bool> {
+        let Value::Type(u) = &**t else { return Ok(false) };
+        if u.family.is_some() || !u.choices.is_empty() || !u.arguments.is_empty() {
+            return Ok(false);
+        }
+        Ok(&*u.name == "Char" || numbers::numeric_type_name(&u.name))
+    }
+    // A value only the run knows, of a type: one of a record type is a record
+    // of its fields ((q : Quote) has Quote's).
+    fn held(&mut self, t: V, term: Rc<Term>) -> V {
+        let slots = match self.force(&t).as_deref() {
+            Ok(Value::Record(slots)) => slots.clone(),
+            // (One of IO a is an action yielding an a.)
+            Ok(Value::Type(u)) if &*u.name == "IO" && u.family.is_none() && u.arguments.len() == 1 => {
+                let made = self.held(u.arguments[0].clone(), call_term("$yield", vec![term]));
+                let Step::Val(v) = self.action(move |_| Ok(IoStep::Done(made.clone()))) else { unreachable!() };
+                self.remember_type(&v, t.clone());
+                return v;
+            }
+            _ => return of_term(t, term),
+        };
+        let fields = slots.iter().map(|(k, slot)| {
+            let part = call_term("$field", vec![term.clone(), known_term(k.to_string())]);
+            let v = match self.force(slot) {
+                Ok(t) if matches!(&*t, Value::Type(_)) => self.held(t, part),
+                // (A slot of a function's type, written as a lambda.)
+                Ok(f) if matches!(&*f, Value::Closure { .. } | Value::Clauses(..)) => match self.function_type(&f) {
+                    Ok(Some(t)) => self.held(t, part),
+                    _ => f,
+                },
+                _ => deferred(|_| Err(Error::new(Kind::Unknown, "not known before the run", None))),
+            };
+            (k.clone(), v)
+        }).collect();
+        let made = Rc::new(Value::Record(fields));
+        self.remember_type(&made, t);
+        made
+    }
+    // A value of a declared type only the run knows, met by a constructor's
+    // pattern: each of its type's constructors in turn, the fields of their
+    // declared types, one value the same on all of a path. (None: no such
+    // value, or no way left to take.)
+    pub(super) fn constructed(&mut self, met: &Error) -> Option<V> {
+        let term = met.term.clone()?;
+        let Some(c) = &self.checking else { return None };
+        if let Some((_, v)) = c.constructed.iter().find(|(t, _)| **t == *term) {
+            return Some(v.clone());
+        }
+        let t = self.decided_type(met.typed.as_ref()?);
+        let Value::Type(ty) = &*t else { return None };
+        let family = ty.family.clone().filter(|f| f.base.is_none())?;
+        // (A constructor of an indexed family says which of its types it is
+        // in, which this one's indices may refuse.)
+        if family.def.variants.is_empty() || family.def.variants.iter().any(|v| v.result.is_some()) {
+            return None;
+        }
+        let k = self.decide(family.def.variants.len())?;
+        let v = self.variant_of(&family, k, &ty.arguments, &term);
+        if let Some(c) = &mut self.checking {
+            c.constructed.push((term, v.clone()));
+        }
+        Some(v)
+    }
+    // The nth constructor of a type applied to fields only the run knows,
+    // each a part of the value the term is of.
+    fn variant_of(&mut self, family: &Rc<Family>, n: usize, arguments: &[V], term: &Rc<Term>) -> V {
+        let tag = family.def.variants[n].tag.clone();
+        let fields = self.variant_types(family, n, arguments).into_iter().enumerate()
+            .map(|(i, t)| self.held(t, call_term("$part", vec![term.clone(), known_term(format!("{tag}.{i}"))]))).collect();
+        Rc::new(Value::Variant { tag, fields, family: Some(family.clone()) })
+    }
+    // The types of its fields, given the type's arguments.
+    pub(super) fn variant_types(&mut self, family: &Rc<Family>, n: usize, arguments: &[V]) -> Vec<V> {
+        let env = scope(Some(&family.env), false);
+        for (i, p) in family.def.parameters.iter().enumerate() {
+            let t = arguments.get(i).cloned().unwrap_or_else(|| self.fresh_var());
+            env.set(p, t);
+        }
+        family.def.variants[n].fields.iter().map(|spec| {
+            let written = self.eval(&parser::bare_type(spec), &env).and_then(|t| match self.function_type(&t)? {
+                Some(f) => Ok(f),
+                None => self.force(&t),
+            });
+            // (Box x = _ holds any value: its parameter is the field's.)
+            match written {
+                Ok(t) if matches!(&*t, Value::Type(_) | Value::Record(_)) => t,
+                _ => self.fresh_var(),
+            }
+        }).collect()
     }
     fn mentions_parameter(&self, t: &Term) -> bool {
         let Some(c) = &self.checking else { return false };
@@ -1502,6 +1613,17 @@ impl Engine {
         if self.within(&a, &b)? || self.within(&b, &a)? {
             return Ok(true);
         }
+        // (One type given parts, Option Int and Option String, by its parts.)
+        if let (Value::Type(x), Value::Type(y)) = (&*a, &*b) {
+            if x.name == y.name && x.counts.is_none() && x.arguments.len() == y.arguments.len() && !x.arguments.is_empty() {
+                for (p, q) in x.arguments.clone().iter().zip(y.arguments.clone()) {
+                    if self.is_type_value(p)? && self.is_type_value(&q)? && !self.overlaps(p, &q)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+        }
         let (ka, kb) = (self.kind_of(&a)?, self.kind_of(&b)?);
         let (Some(ka), Some(kb)) = (ka, kb) else { return Ok(true) };
         Ok(match (ka.as_str(), kb.as_str()) {
@@ -1749,15 +1871,19 @@ impl Engine {
         match self.force(a) {
             Ok(_) if self.through_dynamic(a)? => Ok(Some(type_named("Dynamic"))),
             Ok(_) => {
-                let was = self.checking.as_ref().is_some_and(|c| c.unknown);
+                let was = self.checking.as_mut().map(|c| (c.unknown, std::mem::replace(&mut c.typing, true)));
                 let t = self.with_steps(300, |e| e.type_of(a));
-                if let Some(c) = &mut self.checking {
-                    c.unknown = was;
+                if let (Some(c), Some((unknown, typing))) = (&mut self.checking, was) {
+                    c.unknown = unknown;
+                    c.typing = typing;
                 }
                 match t {
+                    // (A value no context has decided yet may be any its
+                    // context takes.)
+                    Ok(t) if matches!(&*t, Value::Type(u) if u.description.is_some()) && matches!(self.force(a).as_deref(), Ok(Value::Pending(_))) => Ok(Some(self.fresh_var())),
                     Ok(t) => Ok(Some(t)),
                     Err(e) if e.kind == Kind::Unknown => Ok(e.typed),
-                    Err(_) => Ok(None),
+                    Err(e) => self.decided_failure(e),
                 }
             }
             Err(e) if e.kind == Kind::Unknown => Ok(e.typed.map(|t| self.decided_type(&t))),
@@ -1813,6 +1939,11 @@ impl Engine {
             Sig::Name(n, args) if &**n == "List" && args.len() == 1 => match self.item_type(t)? {
                 Some(_) if is_named(t, "String") && !matches!(&args[0], Sig::Var(_)) && !matches!(&args[0], Sig::Name(c, _) if &**c == "Char") => Ok(false),
                 Some(item) => self.fits(&item, &args[0], binds),
+                // (A list of several types is a list of what may be any.)
+                None if matches!(&*self.force(t)?, Value::Cons(..)) => {
+                    let item = self.fresh_var();
+                    self.fits(&item, &args[0], binds)
+                }
                 None => Ok(false),
             },
             Sig::Name(n, args) if args.is_empty() => {
@@ -1845,12 +1976,25 @@ impl Engine {
                         Value::Type(u) if !u.arguments.is_empty() => {
                             let mut rest = u.arguments.clone();
                             let last = rest.pop().unwrap();
-                            (type_value(&u.name, rest), last)
+                            (Rc::new(Value::Type(Rc::new(TypeV { name: u.name.clone(), arguments: rest, family: u.family.clone(), choices: vec![], refine: None, counts: None, description: None, read: false }))), last)
                         }
                         _ => return Ok(false),
                     },
                 };
-                if !self.fits(&head, &Sig::Var(f.clone()), binds)? {
+                // (One type's head is another's when they are of one name:
+                // List's is List's, whatever each holds.)
+                let bound = binds.iter().find(|(n, _)| n == f).map(|(_, b)| self.decided_type(b));
+                let one = match (&*head, bound.as_deref()) {
+                    (Value::Type(a), Some(Value::Type(b))) if !is_variable(a) && !is_variable(b) => {
+                        let mut one = a.name == b.name && a.arguments.len() == b.arguments.len();
+                        for (x, y) in a.arguments.iter().zip(&b.arguments) {
+                            one = one && self.overlaps(x, y)?;
+                        }
+                        one
+                    }
+                    _ => self.fits(&head, &Sig::Var(f.clone()), binds)?,
+                };
+                if !one {
                     return Ok(false);
                 }
                 self.fits(&last, &args[0], binds)
@@ -1884,7 +2028,7 @@ impl Engine {
 
     // A list type's item type: List a's a, String's Char, a positional list
     // of one type's that type; None for what is no list type.
-    fn item_type(&mut self, t: &V) -> Result<Option<V>> {
+    pub(super) fn item_type(&mut self, t: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
         match &*t {
             Value::Type(u) if u.family.is_none() && &*u.name == "List" && u.arguments.len() == 1 => Ok(Some(u.arguments[0].clone())),
@@ -1904,6 +2048,8 @@ impl Engine {
                     let h = self.force(h)?;
                     item = Some(match item {
                         None => h,
+                        Some(i) if var_id(&h).is_some() => i,
+                        Some(i) if var_id(&i).is_some() => h,
                         Some(i) if self.within(&h, &i)? => i,
                         Some(i) if self.within(&i, &h)? => h,
                         Some(_) => return Ok(None),
@@ -1976,7 +2122,7 @@ impl Engine {
                     parts.push(self.instantiate(a, binds)?);
                 }
                 let Value::Type(u) = &*head else { return None };
-                Some(type_value(&u.name, parts))
+                Some(Rc::new(Value::Type(Rc::new(TypeV { name: u.name.clone(), arguments: parts, family: u.family.clone(), choices: vec![], refine: None, counts: None, description: None, read: false }))))
             }
             Sig::Arrow(..) => None,
         }

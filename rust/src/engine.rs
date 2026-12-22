@@ -601,7 +601,7 @@ impl Engine {
                     let t = self.fresh_var();
                     here.set(&n, t);
                 }
-                self.bind_parts(p, &here)?;
+                self.bind_parts(p, None, &here)?;
             }
             self.probe(&mut |e: &mut Engine| {
                 let v = e.eval(&body, &here)?;
@@ -625,46 +625,81 @@ impl Engine {
     // its uses decide where none is written, one of that type where one is
     // ((name : String) is a String). The type may name a parameter before it:
     // s is a String after False, for (flag : Bool) -> (flag ? Int : String).
-    fn bind_parts(&mut self, p: &Pattern, here: &Env) -> Result<()> {
-        if let Some((n, t)) = self.parameter_type(p, here)? {
-            let v = self.of_parameter(t);
-            here.set(&n, v);
-            return Ok(());
+    // (t: the type the pattern's value is of, where it is written.)
+    fn bind_parts(&mut self, p: &Pattern, t: Option<V>, here: &Env) -> Result<()> {
+        // (A typed pattern's own: that of a name so typed.)
+        let written = match p {
+            Pattern::Schema { type_, value, written_first } => Some((Pattern::Schema { type_: type_.clone(), value: Box::new(Pattern::Var("$v".into())), written_first: *written_first }, &**value)),
+            Pattern::TypeBind { name, value } => Some((Pattern::TypeBind { name: name.clone(), value: Box::new(Pattern::Var("$v".into())) }, &**value)),
+            Pattern::Constr { tag, args, typed: true, head } => args.split_last().map(|(value, types)| {
+                let mut args = types.to_vec();
+                args.push(Pattern::Var("$v".into()));
+                (Pattern::Constr { tag: tag.clone(), args, typed: true, head: *head }, value)
+            }),
+            _ => None,
+        };
+        if let Some((typed, value)) = written {
+            let t = self.parameter_type(&typed, here)?.map(|(_, t)| t);
+            return self.bind_parts(value, t, here);
         }
         match p {
+            Pattern::Var(n) => {
+                let t = t.unwrap_or_else(|| self.fresh_var());
+                let v = self.of_parameter(t);
+                here.set(n, v);
+            }
             // (n.(0 : Int) and n.(k : Int), a signature's name beside a
             // clause's own: what it names is what the other is.)
             Pattern::As { left, right } => {
-                self.bind_parts(right, here)?;
-                match &**left {
-                    Pattern::Var(n) => {
-                        if let Some(v) = self.taken(right, here) {
-                            here.set(n, v);
-                        }
-                    }
-                    left => self.bind_parts(left, here)?,
+                self.bind_parts(right, t.clone(), here)?;
+                match (&**left, self.taken(right, here)) {
+                    (Pattern::Var(n), Some(v)) => here.set(n, v),
+                    (left, _) => self.bind_parts(left, t, here)?,
                 }
             }
             Pattern::List(items) => {
                 for item in items {
-                    self.bind_parts(item, here)?;
+                    let t = self.typed_item(t.as_ref())?;
+                    self.bind_parts(item, t, here)?;
                 }
             }
             Pattern::Cons { head, tail, op: None } => {
-                self.bind_parts(head, here)?;
-                match &**tail {
-                    Pattern::Var(n) => {
-                        let item = self.fresh_var();
-                        let v = self.of_parameter(typed::type_value("List", vec![item]));
-                        here.set(n, v);
+                let item = self.typed_item(t.as_ref())?.unwrap_or_else(|| self.fresh_var());
+                self.bind_parts(head, Some(item.clone()), here)?;
+                self.bind_parts(tail, Some(typed::type_value("List", vec![item])), here)?;
+            }
+            Pattern::Guarded { value, .. } => self.bind_parts(value, t, here)?,
+            // (A constructor's fields are of the types it declares.)
+            Pattern::Constr { tag, args, .. } => {
+                let family = match here.get(tag).as_deref() {
+                    Some(Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), .. }, .. }, applied)) if applied.is_empty() => Some(f.clone()),
+                    _ => None,
+                };
+                let at = family.as_ref().and_then(|f| f.def.variants.iter().position(|v| v.tag == *tag && v.arity == args.len() && v.result.is_none()));
+                let types = match (&family, at) {
+                    (Some(f), Some(n)) => {
+                        let arguments = match t.as_deref() {
+                            Some(Value::Type(u)) if u.family.as_ref().is_some_and(|g| Family::same(f, g)) => u.arguments.clone(),
+                            _ => vec![],
+                        };
+                        self.variant_types(f, n, &arguments).into_iter().map(Some).collect()
                     }
-                    tail => self.bind_parts(tail, here)?,
+                    _ => vec![None; args.len()],
+                };
+                for (a, t) in args.iter().zip(types) {
+                    self.bind_parts(a, t, here)?;
                 }
             }
-            Pattern::Guarded { value, .. } | Pattern::Schema { value, .. } | Pattern::TypeBind { value, .. } => self.bind_parts(value, here)?,
             _ => {}
         }
         Ok(())
+    }
+    // The type of a list type's items.
+    fn typed_item(&mut self, t: Option<&V>) -> Result<Option<V>> {
+        match t {
+            Some(t) => self.item_type(t),
+            None => Ok(None),
+        }
     }
     // A constructor's body gives a value of its type: any other is an error
     // of the check.
@@ -1278,6 +1313,7 @@ impl Engine {
         let mut paths: Vec<(Result<()>, bool, bool)> = vec![];
         let mut complete = false;
         let known = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
+        let made = self.checking.as_ref().map(|c| c.constructed.clone()).unwrap_or_default();
         let read = self.checking.as_ref().map_or(0, |c| c.stdin_read);
         for _ in 0..PATHS {
             if let Some(c) = &mut self.checking {
@@ -1285,6 +1321,7 @@ impl Engine {
                 c.path.clear();
                 c.unknown = false;
                 c.facts = known.clone();
+                c.constructed = made.clone();
                 c.entered.clear();
                 c.unforced.clear();
                 c.stdin_read = read;
@@ -1324,6 +1361,7 @@ impl Engine {
             c.plan.clear();
             c.unknown = unknown;
             c.facts = known;
+            c.constructed = made;
         }
         r
     }
@@ -6867,6 +6905,17 @@ impl Engine {
                     Some(b) => Some(self.force(&b)?),
                     None => None,
                 };
+                // (A value of a declared type only the run knows is one of its
+                // constructors, whichever this path takes.)
+                if self.checking.is_some() && matches!(bound.as_deref(), Some(Value::Variant { family: Some(_), .. } | Value::Native(Native { kind: NativeKind::Constructor { family: Some(_), .. }, .. }, _))) {
+                    if let Err(e) = self.force(v) {
+                        if e.kind == Kind::Unknown && !spent(&e) {
+                            if let Some(made) = self.constructed(&e) {
+                                return self.matches(p, &made, env, binds);
+                            }
+                        }
+                    }
+                }
                 // (So does a type applied to types alone, the type it makes:
                 // List Int takes typeOf [1,2,3], Pairs Int typeOf [1,2].)
                 if let Some(b) = bound.clone().filter(|_| !args.is_empty()) {
@@ -7085,7 +7134,7 @@ impl Engine {
                 }
                 Some((h, t)) => {
                     let tail = Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Busy), None));
-                    let out = cons(deferred(move |e| e.type_of(&h)), tail.clone());
+                    let out = cons(self.part_type(&h), tail.clone());
                     made.borrow_mut().insert(key, (spine.clone(), out.clone()));
                     link(&mut first, &mut open, out);
                     open = Some(tail);
@@ -7166,7 +7215,11 @@ impl Engine {
                 // (What m yields is referenced before f takes it: x <- m is
                 // m >>= x -> ..., and return (c + 0) reads c as it runs.)
                 let r = e.run_io(m.clone())?;
-                let r = e.reference(&r)?;
+                // (What only the run knows is passed on as it is.)
+                let r = match e.reference(&r) {
+                    Err(met) if met.kind == Kind::Unknown && !spent(&met) => r,
+                    known => known?,
+                };
                 let g = e.force(&f)?;
                 if !Engine::callable(&g) {
                     let t = e.type_of(&g)?;
@@ -8737,6 +8790,16 @@ impl Engine {
         Ok(())
     }
 
+    // A part's, when it is read: where the check types an argument, one only
+    // the run knows is of the type it is known by.
+    fn part_type(&self, v: &V) -> V {
+        let typing = self.checking.as_ref().is_some_and(|c| c.typing);
+        let v = v.clone();
+        deferred(move |e| match e.type_of(&v) {
+            Err(Error { kind: Kind::Unknown, typed: Some(t), .. }) if typing => Ok(e.decided_type(&t)),
+            r => r,
+        })
+    }
     pub fn type_of(&mut self, v: &V) -> Result<V> {
         // (A cell is a Mutable, whatever it holds.)
         if let Value::Mutable(_) = &*self.reference(v)? {
@@ -8755,7 +8818,9 @@ impl Engine {
                 }
             }
             Value::Io(_) => {
-                if let Some(t) = self.yields(&v, 0)? {
+                // (What the check cannot tell is some type.)
+                let typing = self.checking.as_ref().is_some_and(|c| c.typing);
+                if let Some(t) = self.yields(&v, 0)?.or_else(|| typing.then(|| self.fresh_var())) {
                     return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "IO".into(), arguments: vec![t], family: None, choices: vec![], refine: None, counts: None, description: None, read: false }))));
                 }
             }
@@ -8774,7 +8839,8 @@ impl Engine {
             }
             Value::Pending(p) => {
                 if let Pending::Return(x) = &**p {
-                    let t = self.type_of(&x.clone())?;
+                    let t = self.part_type(x);
+                    let t = self.force(&t)?;
                     return Ok(Rc::new(Value::Type(Rc::new(TypeV { name: "m".into(), arguments: vec![t], family: None, choices: vec![], refine: None, counts: None, description: None, read: false }))));
                 }
             }
@@ -8818,8 +8884,7 @@ impl Engine {
             // when it is: typeOf [x = 1] is [x : Int].)
             Value::Record(fields) if !fields.is_empty() => {
                 let out: Vec<(Rc<str>, V)> = fields.iter().map(|(k, x)| {
-                    let x = x.clone();
-                    (k.clone(), deferred(move |e| e.type_of(&x)))
+                    (k.clone(), self.part_type(x))
                 }).collect();
                 return Ok(Rc::new(Value::Record(out)));
             }
@@ -8844,14 +8909,18 @@ impl Engine {
                 if def.parameters.is_empty() {
                     if def.name == *tag {
                         for x in fields.clone() {
-                            arguments.push(self.type_of(&x)?);
+                            let t = self.part_type(&x);
+                            arguments.push(self.force(&t)?);
                         }
                     }
                 } else {
                     for p in &def.parameters {
                         let at = variant.as_ref().and_then(|v| v.fields.iter().position(|e| matches!(&**e, Expr::Var(n) if n == p)));
                         arguments.push(match at {
-                            Some(i) => self.type_of(&fields[i])?,
+                            Some(i) => {
+                                let t = self.part_type(&fields[i]);
+                                self.force(&t)?
+                            }
                             None => type_named(p),
                         });
                     }
@@ -13089,6 +13158,10 @@ struct Checking {
     // What this path has learned about values only the run knows: a term
     // and the truth it took (null xs taken as False).
     facts: Vec<(Rc<typed::Term>, bool)>,
+    // Whether an argument's type is being worked out.
+    typing: bool,
+    // The constructor this path takes each value of a declared type as.
+    constructed: Vec<(Rc<typed::Term>, V)>,
     // The types of the applications of values only the run knows, by term.
     applied: Vec<(Rc<typed::Term>, V)>,
     // The terms of the parameters of the function probed: what it needs of

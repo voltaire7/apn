@@ -182,7 +182,7 @@ fn measures(t: &Rc<Term>) -> Option<Vec<Constraint>> {
             vec![ge(d.clone()), ge(d.scaled(Q::int(-1))?)]
         }
         ("filter", [_, xs]) => vec![ge(minus(&len(xs), &me)?)],
-        ("$sized", [n]) => {
+        ("$sized", [n, ..]) => {
             let d = minus(&me, &linear(n)?)?;
             vec![ge(d.clone()), ge(d.scaled(Q::int(-1))?)]
         }
