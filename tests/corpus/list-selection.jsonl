@@ -39,4 +39,4 @@
 {"test":"one template slot never broadcasts: to [Int] [1,2]","checked":false,"steps":[{"source":"to [Int] [1,2]","stdout":""}]}
 {"test":"one template slot never broadcasts: ([x = [1,2]] : [x : [Int]])","checked":false,"steps":[{"source":"([x = [1,2]] : [x : [Int]])","stdout":""}]}
 {"test":"singleton schema membership has exact length","checked":false,"steps":[{"source":"[isType [Int] [], isType [Int] [1], isType [Int] [1,2]]","stdout":"","value":"[False,True,False]"}]}
-{"test":"cast still requires types, not arbitrary functions","checked":false,"steps":[{"source":"cast [(* 2)] [1]","stdout":"","error":"runtime: unbound variable 'cast'"}]}
+{"test":"cast still requires types, not arbitrary functions","checked":false,"steps":[{"source":"cast [(* 2)] [1]","stdout":"","value":"cast [(* 2)] [1]"}]}

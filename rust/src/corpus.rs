@@ -127,7 +127,7 @@ pub fn run(args: &[String]) -> bool {
     files.sort();
     let listed = read_passing(&list);
     let mut passing = if named.is_empty() { BTreeMap::new() } else { listed.clone() };
-    let (mut total, mut passed, mut planned, mut regressed) = (0, 0, 0, 0);
+    let (mut total, mut passed, mut regressed) = (0, 0, 0);
     // (Sessions only the TypeScript interpreter gave, by kind: its checker's
     // inference, its count of unresolved boundaries, its wording, its display
     // and its limits. Kept as a record, not run.)
@@ -144,9 +144,6 @@ pub fn run(args: &[String]) -> bool {
                 continue;
             }
             total += 1;
-            if session.get("planned").is_some_and(|p| p.bool()) {
-                planned += 1;
-            }
             match wrong[n].take() {
                 None => {
                     passed += 1;
@@ -169,7 +166,7 @@ pub fn run(args: &[String]) -> bool {
         }
     }
     let kinds: Vec<String> = typescript.iter().map(|(k, n)| format!("{n} {k}")).collect();
-    println!("{} of {} sessions pass ({} of them planned), {} regressed; {} TypeScript-only ({})", passed, total, planned, regressed, typescript.values().sum::<usize>(), kinds.join(", "));
+    println!("{} of {} sessions pass, {} regressed; {} TypeScript-only ({})", passed, total, regressed, typescript.values().sum::<usize>(), kinds.join(", "));
     if update {
         write_passing(&list, &passing);
     }

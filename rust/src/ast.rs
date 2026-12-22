@@ -334,6 +334,25 @@ pub fn rename_names(e: &E, names: &std::collections::HashMap<Rc<str>, Rc<str>>) 
     }
 }
 
+// Code with the names it reads from outside renamed: a name a lambda, a
+// block or a record in it binds is its own there.
+pub fn rename_free(e: &E, names: &std::collections::HashMap<Rc<str>, Rc<str>>) -> E {
+    let own: Vec<Rc<str>> = match &**e {
+        Expr::Var(_) => return rename_names(e, names),
+        Expr::Lambda { params, .. } => params.clone(),
+        Expr::PatternLambda { params, .. } => params.iter().flat_map(pattern_names).collect(),
+        Expr::Block { .. } | Expr::Record { .. } | Expr::List { .. } => children(e).iter().flat_map(|s| match &**s {
+            Expr::StmDef { name, .. } => vec![name.clone()],
+            Expr::PatDef { pattern, .. } => pattern_names(pattern),
+            _ => vec![],
+        }).collect(),
+        _ => vec![],
+    };
+    let mut names = names.clone();
+    names.retain(|n, _| !own.contains(n));
+    map_children(e, &mut |c| rename_free(c, &names))
+}
+
 // The names a pattern binds.
 pub fn pattern_names(p: &Pattern) -> Vec<Rc<str>> {
     match p {

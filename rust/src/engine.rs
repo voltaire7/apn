@@ -1396,7 +1396,15 @@ impl Engine {
                         return Ok(());
                     }
                     let here = env.clone();
-                    let v = self.eval(e, &here)?;
+                    let v = match self.eval(e, &here).and_then(|v| self.force(&v)) {
+                        // (An input's value may be a term no rule finishes.)
+                        Err(error) if error.unbound() && n + 1 == count && top && !self.file && self.checking.is_none() => {
+                            (self.ran_action, *ran) = (false, true);
+                            *last = item(e, &here);
+                            return Ok(());
+                        }
+                        made => made?,
+                    };
                     if n + 1 < count || self.file && top && *ran {
                         self.dropped(&v).map_err(|mut error| {
                             if let (None, Some((start, end, src))) = (error.pos, crate::ast::location(e)) {
@@ -3018,6 +3026,97 @@ impl Engine {
             other => var(&format!("<{}>", show::kind_name(other))),
         })
     }
+    // The term a value is when a name with no rule stopped it: rewritten as
+    // far as the rules go (None for one stopped by anything else).
+    pub fn finished(&mut self, v: &V, stopped: &Error) -> Result<Option<E>> {
+        if !stopped.unbound() || self.checking.is_some() {
+            return Ok(None);
+        }
+        let mut v = v.clone();
+        loop {
+            let inner = match &*v {
+                Value::Thunk(_, Some(w)) => return self.rewritten(&w.expr, &w.env, &mut vec![]).map(Some),
+                Value::Thunk(cell, None) => match &*cell.borrow() {
+                    Thunk::Pending(e, env) => Err((e.clone(), env.clone())),
+                    Thunk::Tail(x) | Thunk::Done(x) => Ok(x.clone()),
+                    _ => return Ok(None),
+                },
+                _ => return Ok(None),
+            };
+            match inner {
+                Ok(x) => v = x,
+                Err((e, env)) => return self.rewritten(&e, &env, &mut vec![]).map(Some),
+            }
+        }
+    }
+    // (within: the names being rewritten; one met again stays, x = y + x.)
+    fn rewritten(&mut self, e: &E, env: &Env, within: &mut Vec<V>) -> Result<E> {
+        let made = self.eval(e, env);
+        let stuck = match made.clone().and_then(|v| self.force(&v)) {
+            Ok(v) if matches!(&*v, Value::Num(..) | Value::Bool(_) | Value::Str(..) | Value::Char(_)) => return self.value_expr(&v),
+            Ok(_) => false,
+            Err(error) if error.unbound() => true,
+            Err(error) => return Err(error),
+        };
+        // (A part a call gives back, head [x + 1], is the part.)
+        if let (true, Ok(v), false) = (stuck, made, matches!(&**e, Expr::Var(_))) {
+            if let Value::Thunk(_, Some(w)) = &*v {
+                if !Rc::ptr_eq(&w.expr, e) {
+                    return self.rewritten(&w.expr, &w.env, within);
+                }
+            }
+        }
+        match &**e {
+            Expr::Var(n) => {
+                let Some(v) = env.get(n) else { return Ok(e.clone()) };
+                // (A definition is its name, a parameter what it was given.)
+                if within.iter().any(|w| Rc::ptr_eq(w, &v)) || !stuck && !env.parameter_scope(n) {
+                    return Ok(e.clone());
+                }
+                let Value::Thunk(_, Some(w)) = &*v else { return Ok(e.clone()) };
+                within.push(v.clone());
+                let term = self.rewritten(&w.expr, &w.env, within);
+                within.pop();
+                term
+            }
+            Expr::Block { stmts, .. } if stmts.len() == 1 && !binds(&stmts[0]) => self.rewritten(&stmts[0], env, within),
+            Expr::Lambda { .. } | Expr::PatternLambda { .. } | Expr::Block { .. } | Expr::Record { .. } | Expr::StmDef { .. } | Expr::PatDef { .. } | Expr::TypeDef(_) => Ok(e.clone()),
+            Expr::Ternary { cond, then, els } if stuck => match self.eval(cond, env).and_then(|v| self.force(&v)) {
+                Ok(v) => self.rewritten(if matches!(&*v, Value::Bool(true)) { then } else { els }, env, within),
+                Err(_) => self.rewritten_parts(e, env, within),
+            },
+            _ => {
+                if let Some((body, child)) = stuck.then(|| self.entered(e, env)).flatten() {
+                    return self.rewritten(&body, &child, within);
+                }
+                self.rewritten_parts(e, env, within)
+            }
+        }
+    }
+    fn rewritten_parts(&mut self, e: &E, env: &Env, within: &mut Vec<V>) -> Result<E> {
+        let mut failed = Ok(());
+        let made = crate::ast::map_children(e, &mut |c| self.rewritten(c, env, within).unwrap_or_else(|error| {
+            failed = Err(error);
+            c.clone()
+        }));
+        failed.map(|()| made)
+    }
+    // The clause a call takes: its body, and the scope of its parameters.
+    fn entered(&mut self, e: &E, env: &Env) -> Option<(E, Env)> {
+        let mut args = vec![];
+        let mut f = e.clone();
+        while let Expr::App { f: g, a, ascribed: false, .. } = &*f.clone() {
+            args.insert(0, self.argument(a, env).ok()?);
+            f = g.clone();
+        }
+        let f = self.eval(&f, env).and_then(|v| self.force(&v)).ok()?;
+        let Value::Clauses(cf, applied) = &*f else { return None };
+        let args = [applied.clone(), args].concat();
+        match (args.len() == cf.arity).then(|| self.try_clauses(cf, &args).ok().flatten())?? {
+            Step::Tail(body, child) => Some((body, child)),
+            Step::Val(_) => None,
+        }
+    }
     fn code_list(&mut self, items: &[E], env: &Env) -> Result<V> {
         let mut values = vec![];
         let mut here = env.clone();
@@ -3518,7 +3617,10 @@ impl Engine {
     }
     // debug: the outer layer of a value, its parts as the terms that make them.
     pub fn layer_text(&mut self, v: &V) -> Result<String> {
-        let value = self.force(v)?;
+        let value = match self.force(v) {
+            Err(error) => return show::term_text(self, v, error),
+            Ok(value) => value,
+        };
         if let Some(text) = self.literal_text(&value) {
             return Ok(text);
         }
@@ -10560,11 +10662,25 @@ impl Engine {
     // text ((+ 1) reads as x -> x + 1, f x = x + 1 as f = x -> x + 1), with
     // the names it reads from outside.
     fn clause_code(&self, c: &Clause, env: &Env) -> (String, Vec<Rc<str>>) {
-        let c = self.flat_clause(c.clone(), env);
+        self.body_code(&self.flat_clause(c.clone(), env), env, None)
+    }
+    // (within: a clause this one takes all the arguments of, as whose own it
+    // reads: x -> x + 1 within (n : Int) is (n : Int) -> n + 1. A name the
+    // other has none for stays apart, as x does within 0.)
+    fn body_code(&self, c: &Clause, env: &Env, within: Option<&Clause>) -> (String, Vec<Rc<str>>) {
         let lambda = self.prelude.get("Lambda");
         let is_lambda = |n: &str| env.get(n).zip(lambda.clone()).is_some_and(|(x, y)| Rc::ptr_eq(&x, &y));
         let (mut names, mut count) = (HashMap::new(), 0);
-        let params: Vec<Pattern> = c.params.iter().map(|p| canonical_pattern(p, &mut names, &mut count, &is_lambda)).collect();
+        let params: Vec<Pattern> = within.unwrap_or(c).params.iter().map(|p| canonical_pattern(p, &mut names, &mut count, &is_lambda)).collect();
+        if let Some(a) = within {
+            let theirs = std::mem::take(&mut names);
+            for (q, p) in c.params.iter().zip(&a.params) {
+                same_places(q, p, &mut |x, n| {
+                    let place = n.and_then(|n| theirs.get(&n).cloned()).unwrap_or_else(|| format!("#only {x}").into());
+                    names.insert(x, place);
+                });
+            }
+        }
         let guard = c.guard.as_ref().map(|g| canonical_code(g, &names, &mut count, &is_lambda));
         let body = canonical_code(&c.body, &names, &mut count, &is_lambda);
         // (A name from outside is its place, compared by its value.)
@@ -10634,8 +10750,31 @@ impl Engine {
         }
         Ok(false)
     }
-    // Whether every clause of a is one of b's, both given equal arguments so
-    // far: a <= b for functions. A pair already being compared counts as
+    // Whether a clause is covered by others: the first of them to take every
+    // argument it takes (the most specific) has no guard or the same, and the
+    // same body.
+    fn covered(&mut self, c: &Clause, ec: &Env, others: &[Clause], eo: &Env) -> Result<bool> {
+        if self.has_clause(c, ec, others, eo)? {
+            return Ok(true);
+        }
+        let c = self.flat_clause(c.clone(), ec);
+        let mut first: Option<Clause> = None;
+        for d in others {
+            let d = self.flat_clause(d.clone(), eo);
+            if self.takes_all(&d, &c, eo)? && match &first {
+                Some(f) => self.more_specific(&d, f, eo)?,
+                None => true,
+            } {
+                first = Some(d);
+            }
+        }
+        let Some(d) = first else { return Ok(false) };
+        let bare = Clause { guard: c.guard.clone().filter(|_| d.guard.is_some()), ..c.clone() };
+        let ((text, free), (other, names)) = (self.body_code(&bare, ec, None), self.body_code(&d, eo, Some(&c)));
+        Ok(text == other && self.same_names(&free, ec, &names, eo)?)
+    }
+    // Whether every clause of a is covered by b's, both given equal arguments
+    // so far: a <= b for functions. A pair already being compared counts as
     // within (a function naming itself).
     fn functions_within(&mut self, a: &V, b: &V) -> Result<bool> {
         let (fa, fb) = (self.force(a)?, self.force(b)?);
@@ -10671,7 +10810,7 @@ impl Engine {
                 }
             }
             for c in &x {
-                if !self.has_clause(c, &ex, &y, &ey)? {
+                if !self.covered(c, &ex, &y, &ey)? {
                     return Ok(false);
                 }
             }
@@ -10679,6 +10818,38 @@ impl Engine {
         })();
         self.comparing.retain(|x| *x != pair);
         within
+    }
+    // Clauses written in one scope brought to another: a name they read that
+    // is another there gets one of its own, in a scope over it.
+    fn brought(&mut self, clauses: &mut [Clause], from: &Env, to: &Env) -> Env {
+        let here = scope(Some(to), false);
+        let mut names: HashMap<Rc<str>, Rc<str>> = HashMap::new();
+        for c in clauses.iter() {
+            let bound: Vec<Rc<str>> = c.params.iter().flat_map(pattern_names).collect();
+            let mut free = vec![];
+            for e in c.guard.iter().chain(std::iter::once(&c.body)) {
+                free_names(e, &mut free);
+            }
+            for n in free {
+                let Some(v) = from.get(&n).filter(|_| !bound.contains(&n) && !names.contains_key(&n)) else { continue };
+                if to.get(&n).is_some_and(|w| Rc::ptr_eq(&v, &w)) {
+                    continue;
+                }
+                let new: Rc<str> = match to.get(&n) {
+                    None => n.clone(),
+                    Some(_) => (2..).map(|k| format!("{n}{k}")).find(|m| here.get(m).is_none() && from.get(m).is_none()).unwrap().into(),
+                };
+                here.set(&new, v);
+                names.insert(n, new);
+            }
+        }
+        for c in clauses {
+            let mut names = names.clone();
+            names.retain(|n, _| !c.params.iter().flat_map(pattern_names).any(|p| p == *n));
+            c.guard = c.guard.as_ref().map(|g| crate::ast::rename_free(g, &names));
+            c.body = crate::ast::rename_free(&c.body, &names);
+        }
+        here
     }
     fn function_of(&mut self, clauses: Vec<Clause>, env: Env) -> V {
         let arity = clauses[0].params.len();
@@ -10697,11 +10868,14 @@ impl Engine {
             if m != n {
                 return err(format!("'|' joins functions taking as many arguments: {m} and {n}"));
             }
+            let mut missing = vec![];
             for c in y {
                 if !self.has_clause(&c, &ey, &x, &env)? {
-                    x.push(c);
+                    missing.push(c);
                 }
             }
+            let env = self.brought(&mut missing, &ey, &env);
+            x.extend(missing);
             return Ok(self.function_of(x, env));
         }
         if ka != kb {
@@ -10752,11 +10926,19 @@ impl Engine {
         if ka == Some("function") {
             if let (Some((x, env)), Some((y, ey))) = (self.function_clauses(a)?, self.function_clauses(b)?) {
                 let mut shared = vec![];
-                for c in x {
-                    if self.has_clause(&c, &env, &y, &ey)? {
-                        shared.push(c);
+                for c in &x {
+                    if self.covered(c, &env, &y, &ey)? {
+                        shared.push(c.clone());
                     }
                 }
+                let mut others = vec![];
+                for c in y {
+                    if self.covered(&c, &ey, &x, &env)? && !self.has_clause(&c, &ey, &shared, &env)? {
+                        others.push(c);
+                    }
+                }
+                let env = self.brought(&mut others, &ey, &env);
+                shared.extend(others);
                 if !shared.is_empty() {
                     return Ok(self.function_of(shared, env));
                 }
@@ -13099,6 +13281,60 @@ fn canonical_code(e: &E, names: &HashMap<Rc<str>, Rc<str>>, count: &mut usize, i
             rc(Expr::PatternLambda { params, body: canonical_code(body, &inner, count, is_lambda), guard })
         }
         _ => map_children(e, &mut |c| canonical_code(c, names, count, is_lambda)),
+    }
+}
+// The names a pattern q binds with the name p, which it takes all of, binds
+// at the same place, if any.
+fn same_places(q: &Pattern, p: &Pattern, each: &mut dyn FnMut(Rc<str>, Option<Rc<str>>)) {
+    // (The name a pattern gives the whole value.)
+    fn whole(p: &Pattern) -> Option<Rc<str>> {
+        match p {
+            Pattern::Var(n) | Pattern::TypeBind { name: n, .. } => Some(n.clone()),
+            Pattern::As { left, right } => whole(left).or_else(|| whole(right)),
+            Pattern::Schema { value, .. } | Pattern::Guarded { value, .. } => whole(value),
+            Pattern::Constr { args, typed: true, .. } if args.len() == 1 => whole(&args[0]),
+            _ => None,
+        }
+    }
+    let typed = |p: &Pattern| match p {
+        Pattern::Schema { value, .. } => (**value).clone(),
+        Pattern::Constr { args, typed: true, .. } if args.len() == 1 => args[0].clone(),
+        _ => p.clone(),
+    };
+    match (q, p) {
+        (Pattern::Var(x), _) => each(x.clone(), whole(p)),
+        (Pattern::TypeBind { name, value }, _) => {
+            each(name.clone(), whole(p));
+            same_places(value, p, each);
+        }
+        (Pattern::As { left, right }, _) => {
+            same_places(left, p, each);
+            same_places(right, p, each);
+        }
+        (Pattern::Schema { .. } | Pattern::Constr { typed: true, .. }, _) => same_places(&typed(q), &typed(p), each),
+        (_, Pattern::As { left, right }) => {
+            // (Each name of q is where one side has it.)
+            let mut found: Vec<(Rc<str>, Option<Rc<str>>)> = vec![];
+            for side in [left, right] {
+                same_places(q, side, &mut |x, n| match found.iter_mut().find(|(y, _)| *y == x) {
+                    Some((_, m)) => *m = m.take().or(n),
+                    None => found.push((x, n)),
+                });
+            }
+            found.into_iter().for_each(|(x, n)| each(x, n));
+        }
+        (Pattern::List(qs), Pattern::List(ps)) => qs.iter().zip(ps).for_each(|(q, p)| same_places(q, p, each)),
+        (Pattern::Constr { args: qs, .. }, Pattern::Constr { args: ps, .. }) => qs.iter().zip(ps).for_each(|(q, p)| same_places(q, p, each)),
+        (Pattern::Cons { head, tail, .. }, Pattern::Cons { head: h, tail: t, .. }) => {
+            same_places(head, h, each);
+            same_places(tail, t, each);
+        }
+        (Pattern::Cons { head, tail, .. }, Pattern::List(ps)) if !ps.is_empty() => {
+            same_places(head, &ps[0], each);
+            same_places(tail, &Pattern::List(ps[1..].to_vec()), each);
+        }
+        (Pattern::RecPat(qs), Pattern::RecPat(ps)) => qs.iter().for_each(|(k, x)| each(x.clone(), ps.iter().find(|(o, _)| o == k).map(|(_, n)| n.clone()))),
+        _ => pattern_names(q).into_iter().for_each(|x| each(x, None)),
     }
 }
 fn renamed(n: &Rc<str>, names: &mut HashMap<Rc<str>, Rc<str>>, count: &mut usize) -> Rc<str> {

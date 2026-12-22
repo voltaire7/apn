@@ -1,0 +1,20 @@
+{"test":"a term over a free symbol is finished","checked":false,"steps":[{"source":"x + 1","stdout":"","value":"x + 1"}]}
+{"test":"an application no rule takes stays as written","checked":false,"steps":[{"source":"f 2","stdout":"","value":"f 2"}]}
+{"test":"a binding item gives a free symbol a rule","checked":false,"steps":[{"source":"do ([x = 2] ++ [x + 1])","stdout":"","value":"3"}]}
+{"test":"a symbol's binding wins in joined code; a parameter is given","checked":false,"steps":[{"source":"y = 5\nf n = [n + 1]\n[do ([y = 1] ++ [y + 1]), do ([n = 7] ++ f 2)]","stdout":"","value":"[2,3]"}]}
+{"test":"a name with a rule is rewritten in a term","checked":false,"steps":[{"source":"y = 5\nx + y","stdout":"","value":"x + 5"}]}
+{"test":"a term's parts keep their grouping","checked":false,"steps":[{"source":"y = x + 1\ny * 2","stdout":"","value":"(x + 1) * 2"}]}
+{"test":"a call is rewritten by its clause","checked":false,"steps":[{"source":"g n = n * 2\ng (x + 1)","stdout":"","value":"(x + 1) * 2"}]}
+{"test":"a call whose clause a free symbol leaves open stays","checked":false,"steps":[{"source":"h 0 = 1\nh n = n * h (n - 1)\nh x","stdout":"","value":"h x"}]}
+{"test":"calls are rewritten as far as their rules go","checked":false,"steps":[{"source":"h n = n == 0 ? 1 : x * h (n - 1)\nh 3","stdout":"","value":"x * (x * (x * 1))"}]}
+{"test":"a name met again within its own term stays","checked":false,"steps":[{"source":"x = missing + x\nx","stdout":"","value":"missing + x"}]}
+{"test":"a parameter is what it was given, a name bound to a list its name","checked":false,"steps":[{"source":"ys = [1, 2]\ng zs = [x ++ zs, x ++ ys]\ng [3]","stdout":"","value":"[x ++ [3], x ++ ys]"}]}
+{"test":"a free symbol inside a value","checked":false,"steps":[{"source":"[Some (x + 1), None]","stdout":"","value":"[Some (x + 1), None]"}]}
+{"test":"a record's field may be a term","checked":false,"steps":[{"source":"[a = x + 1, b = 2]","stdout":"","value":"[a = x + 1, b = 2]"}]}
+{"test":"a list's item that is a term","checked":false,"steps":[{"source":"y = [x]\ny 0","stdout":"","value":"x"}]}
+{"test":"a term prints","checked":false,"steps":[{"source":"y = x + 1\nprint y","stdout":"x + 1\n"}]}
+{"test":"debug shows a finished term","checked":false,"steps":[{"source":"debug (x + 1)","stdout":"x + 1\n"}]}
+{"test":"a failure in a term's part is a failure","checked":false,"steps":[{"source":"1 / 0 + x","stdout":"","error":"runtime: division by zero"}]}
+{"test":"running a free symbol is an error","checked":false,"steps":[{"source":"y <- foo 1","stdout":"","error":"runtime: unbound variable 'foo'"}]}
+{"test":"code marked Dynamic may hold free symbols","checked":true,"steps":[{"source":"print ([x + 1] : Dynamic)","stdout":"[x + 1]\n"}]}
+{"test":"the check reports a name with no rule","checked":true,"steps":[{"source":"print [x + 1]","stdout":"","error":"type: unbound variable 'x'"}]}

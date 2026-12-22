@@ -155,8 +155,19 @@ pub fn items_text(items: &[String]) -> String {
     items.join(if spaced { ", " } else { "," })
 }
 
+// A value a name with no rule leaves unfinished, as the term it is.
+pub fn term_text(e: &mut Engine, v: &V, error: crate::error::Error) -> Result<String> {
+    match e.finished(v, &error)? {
+        Some(term) => Ok(crate::printer::item_source(&term)),
+        None => Err(error),
+    }
+}
+
 fn compound(e: &mut Engine, v: &V) -> Result<bool> {
-    let v = e.force(v)?;
+    let v = match e.force(v) {
+        Err(error) => return Ok(term_text(e, v, error)?.contains(char::is_whitespace)),
+        Ok(v) => v,
+    };
     Ok(match &*v {
         Value::Variant { family: Some(f), fields, .. } if f.base.is_some() && fields.len() == 1 => {
             let inner = fields[0].clone();
@@ -179,7 +190,10 @@ pub fn render(e: &mut Engine, v: &V, raw: bool) -> Result<String> {
 // Nested values (not successive cells of a list, which may stream) are
 // tracked: a value holding itself has no first element to show.
 fn render_in(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Result<String> {
-    let v = e.force(v)?;
+    let v = match e.force(v) {
+        Err(error) => return term_text(e, v, error),
+        Ok(v) => v,
+    };
     let key = Rc::as_ptr(&v) as usize;
     if ancestors.contains(&key) {
         return Err(runtime("cannot display a cyclic nested value"));
@@ -269,9 +283,12 @@ fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) ->
         Value::Record(fields) => {
             let mut parts = vec![];
             for (k, x) in fields.clone() {
-                let field = e.force(&x)?;
-                let slot = e.slot_field(v, &k, &field, 0)?;
-                parts.push(format!("{}{}{}", key_source(&k), if slot { " : " } else { " = " }, render_in(e, &field, false, ancestors)?));
+                let text = render_in(e, &x, false, ancestors)?;
+                let slot = match e.force(&x) {
+                    Ok(field) => e.slot_field(v, &k, &field, 0)?,
+                    Err(_) => false,
+                };
+                parts.push(format!("{}{}{}", key_source(&k), if slot { " : " } else { " = " }, text));
             }
             format!("[{}]", parts.join(", "))
         }

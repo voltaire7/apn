@@ -507,9 +507,15 @@ Code that has no value, because evaluating it needs a name it uses that is
 unbound where it was written (a parameter, in the code of a function's body),
 is itself, so it compares as written, names unbound on both sides compared by
 spelling; code that has a value compares by that value, so `[x + 1] == [2]`
-is `True` where `x` is 1 ([equality](#values-are-sets)). Showing values still
-needs them (`print [x + 1]` with `x` unbound is an error); `debug` shows code,
-and what needs no item's value takes it as any list (`length [x + 1]` is 1).
+is `True` where `x` is 1 ([equality](#values-are-sets)). What needs no item's
+value takes code as any list (`length [x + 1]` is 1).
+
+A name with no definition is inert: a term over it is rewritten as far as the
+other names' definitions go and is then finished, so it shows as it is
+(`print [x + 1]` prints `[x + 1]`; with `y = 5` and `g n = n * y`, `g (x + 1)`
+is `(x + 1) * 5`). The checker reports such a name as a misspelling wherever it
+checks, so a program meets one only in code marked `Dynamic`
+(`print ([x + 1] : Dynamic)`). Running one as an action is an error.
 
 A list item may be a binding, as a group's statement may: it binds for the
 items after it, as in a block, and is its field, `[key, value]`, as a record's
@@ -588,8 +594,8 @@ print code                  # [["x", 10], 11]
 A list function passes the items it keeps on as written, with their values
 (`(take 1 code : Dynamic) ++ [x * 5]` prints `[["x", 10], 50]`); only `++` and an
 update run items again. One that makes new items (`map f xs`) makes values.
-Using an open list's values (`print [x + 1]`) is an error naming the unbound
-name where it is written, also after code the check cannot follow (a list a
+Using an open list's values (`print [x + 1]`) is a static error naming the
+unbound name where it is written, also after code the check cannot follow (a list a
 function made, as `take` does): what such code binds is known only when it
 runs, so it is marked `Dynamic` there.
 `toAST` gives code as terms (`Sym` names and `App` applications) and
@@ -2237,9 +2243,10 @@ to is written alike. A constructor's value is its constructor applied to its
 fields, so two are equal when one constructor made both of equal fields
 (`Some (1 + 1) == Some 2`; a record's fields in any order); a number is its
 value in the tower, one set (`1 == 1.0`); a function is its clauses, under
-which nothing is evaluated, so two functions are equal when they have the
-same clauses, in any order: written alike, parameters renamed alike, each name
-used from outside equal on both sides, and the arguments given so far equal
+which nothing is evaluated, so two functions are equal when the clauses of each
+are [within](#values-are-sets) the other, in any order: written alike,
+parameters renamed alike, each name used from outside equal on both sides, and
+the arguments given so far equal
 (`(+ 1) == x -> x + 1`, as `f x = x + 1` is `f = x -> x + 1`, while `(+ 1) ==
 (+ 2)` and `(x -> x + n) == x -> x + m`, for `n = 1`, `m = 2`, are `False`);
 and code evaluation cannot take further, as it names something unbound where
@@ -2279,9 +2286,13 @@ Both are functions written as clauses (lambdas or definitions) given no
 arguments yet and taking as many, or `|` is an error. The checker types the
 result as the choice of both, as it types a definition's clauses. `<=` and
 `&` read the same clauses: `z <= g` for `z = 0 -> "zero"` is `True`, and
-`g & z` is `z`. A clause counts only written alike, so `(0 -> 0) <= x -> x`
-is `False`, though `x -> x` gives 0 for 0 too; functions with no clause in
-common have no `&`, an error.
+`g & z` is `z`. A clause is within a function when the function's most
+specific clause taking all its arguments has no guard, or the same one, and the
+same body, names compared by place: `(0 -> 1) <= x -> 1` and
+`((n : Int) -> n + 1) <= x -> x + 1` are `True`. Bodies are compared as
+written, so `(0 -> 0) <= x -> x` is `False`, though `x -> x` gives 0 for 0 too.
+`f <= g` is every clause of `f` being within `g`, and `&` the clauses of each
+within the other; functions sharing none have no `&`, an error.
 
 A list or record is a value, whatever it holds: `[Int] <= [Int,Int]` is `True`
 (a prefix) and `[Int] | [Int,Int]` is `[Int,Int]`. It is read as a type where a

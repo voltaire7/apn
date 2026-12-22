@@ -51,8 +51,7 @@ pub fn run_chunk(engine: &mut Engine, source: &str) -> Result<Option<String>, Er
     if quiet || engine.is_module(&v) {
         return Ok(None);
     }
-    let v = engine.force(&v)?;
-    if engine.ran_action && matches!(&*v, Value::Nil) {
+    if engine.ran_action && matches!(&*engine.force(&v)?, Value::Nil) {
         return Ok(None);
     }
     crate::show::render(engine, &v, false).map(Some)

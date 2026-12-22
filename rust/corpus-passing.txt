@@ -32,6 +32,7 @@ flexible-float.jsonl 1-30
 float-construction.jsonl 1-16
 float-range.jsonl 1-20
 float32-format.jsonl 1
+free-symbols.jsonl 1-20
 function-display.jsonl 1-18
 function-left-iteration.jsonl 1-11
 function-types.jsonl 1-17
@@ -69,7 +70,6 @@ p5js-examples.jsonl 1-7
 package-import.jsonl 1-5
 pattern-functions.jsonl 1-54
 placeholder.jsonl 1-8
-planned.jsonl 4-5
 polar-literal.jsonl 1-20
 record-assignment.jsonl 1-22
 record-flattening.jsonl 1-41
@@ -83,7 +83,7 @@ repl-regressions.jsonl 1-10
 repl-session.jsonl 1
 scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
-semantics.jsonl 1-175
+semantics.jsonl 1-184
 single-field-assignment.jsonl 1-9
 sk.jsonl 1-14
 slot-replacement.jsonl 1-14

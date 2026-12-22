@@ -55,6 +55,11 @@ impl Error {
         self.run = true;
         self
     }
+    // Whether a name with no rule stopped it: the value is a finished term
+    // (see Engine::finished).
+    pub fn unbound(&self) -> bool {
+        self.kind == Kind::Runtime && (self.message.starts_with("unbound variable '") || self.message.starts_with("unbound operator '"))
+    }
     pub fn kind_name(&self) -> &'static str {
         match self.kind {
             Kind::Lex => "lex",

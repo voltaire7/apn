@@ -24,10 +24,6 @@ a fresh interpreter reproduces it exactly, so it needs nothing outside APN,
 and only if no step was stopped by an interrupt (where a run that never ends
 stops depends on the host, not the language).
 
-`planned.jsonl` is written by hand: sessions for decided behavior the
-TypeScript interpreter does not have (inert free symbols), marked
-`"planned": true`, the Rust engine's to pass.
-
 `direct.jsonl` holds the programs the TypeScript tests gave the checker, the
 parser or the linter directly, which the extraction did not see: each as that
 interpreter answered it, or as the Rust one does where its answer was judged

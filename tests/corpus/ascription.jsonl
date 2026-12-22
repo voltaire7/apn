@@ -35,7 +35,7 @@
 {"test":"ascription rejects: mine t (x : source) = x : t\nmine Int (.2 : Complex)","checked":false,"steps":[{"source":"mine t (x : source) = x : t\nmine Int (.2 : Complex)","stdout":"","error":"runtime: lossy conversion to Int; round explicitly before applying the type"}]}
 {"test":"ascription rejects: ([1] : String)","checked":false,"steps":[{"source":"([1] : String)","stdout":"","error":"runtime: a String is a list of Char values"}]}
 {"test":"ascription rejects: ([\"h\"] : String)","checked":false,"steps":[{"source":"([\"h\"] : String)","stdout":"","error":"runtime: a String is a list of Char values"}]}
-{"test":"ascription rejects: (['h',missing] : String)","checked":false,"steps":[{"source":"(['h',missing] : String)","stdout":"","error":"runtime: unbound variable 'missing'"}]}
+{"test":"ascription leaves a term: (['h',missing] : String)","checked":false,"steps":[{"source":"(['h',missing] : String)","stdout":"","value":"(['h',missing] : String)"}]}
 {"test":"ascription rejects: ((.2 : Float) : Int)","checked":false,"steps":[{"source":"((.2 : Float) : Int)","stdout":"","error":"runtime: lossy conversion to Int; round explicitly before applying the type"}]}
 {"test":"ascription rejects: f (x : Int) = x\nf (.2 : Float)","checked":false,"steps":[{"source":"f (x : Int) = x\nf (.2 : Float)","stdout":"","error":"runtime: no clause of 'f' matches the given arguments"}]}
 {"test":"ascription rejects: func (x : Int) = print Int\nfunc .2","checked":false,"steps":[{"source":"func (x : Int) = print Int\nfunc .2","stdout":"","error":"runtime: no clause of 'func' matches the given arguments"}]}
@@ -50,6 +50,6 @@
 {"test":"ascription rejects: [1..4] * Int32","checked":false,"steps":[{"source":"[1..4] * Int32","stdout":"","error":"runtime: Int32 is a type, not a function"}]}
 {"test":"ascription rejects: f g = g 5\nf Float","checked":false,"steps":[{"source":"f g = g 5\nf Float","stdout":"","error":"runtime: Float is a type, not a function"}]}
 {"test":"ascription rejects: HashMap [[\"a\", 1]]","checked":false,"steps":[{"source":"HashMap [[\"a\", 1]]","stdout":"","error":"runtime: HashMap is a type, not a function"}]}
-{"test":"ascription rejects: cast Int 1","checked":false,"steps":[{"source":"cast Int 1","stdout":"","error":"runtime: unbound variable 'cast'"}]}
+{"test":"ascription leaves a term: cast Int 1","checked":false,"steps":[{"source":"cast Int 1","stdout":"","value":"cast Int 1"}]}
 {"test":"checked ascription to a parameter: ascribe t x : t = x\nascribe (HashMap _ _) [[\"a\", 1]]","checked":false,"steps":[{"source":"ascribe t x : t = x\nascribe (HashMap _ _) [[\"a\", 1]]","stdout":"","value":"[[\"a\", 1]]"}]}
 {"test":"checked ascription to a parameter: ascribe t x : t = x\nascribe Int (2 / 2)","checked":false,"steps":[{"source":"ascribe t x : t = x\nascribe Int (2 / 2)","stdout":"","value":"1"}]}
