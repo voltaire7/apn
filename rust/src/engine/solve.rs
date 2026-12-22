@@ -207,6 +207,14 @@ pub(super) enum Goal {
 
 // Whether the facts show the goal.
 pub(super) fn proves(facts: &[(Rc<Term>, bool)], goal: &Goal) -> bool {
+    // (Equal: neither more nor less.)
+    if let Goal::Is(t, truth) = goal {
+        if let Term::Call(op, args) = &**t {
+            if matches!((&**op, truth), ("intrinsics.eq", true) | ("intrinsics.ne", false)) {
+                return ["intrinsics.gt", "intrinsics.lt"].iter().all(|op| proves(facts, &Goal::Is(super::typed::call_term(op, args.clone()), false)));
+            }
+        }
+    }
     // (A value shown unequal to zero, the fact itself: d == 0 taken false.)
     if let Goal::NotZero(x) = goal {
         if let Some(lx) = linear(x) {

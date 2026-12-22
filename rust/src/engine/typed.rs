@@ -1614,7 +1614,9 @@ impl Engine {
         self.budget = left;
         let Ok(Some(items)) = items else { return Ok(()) };
         let goal = call_term("intrinsics.eq", vec![term.clone(), known_term((items / step).to_string())]);
-        let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
+        let mut facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
+        // (A length is not negative, or its type is none.)
+        facts.push((call_term("intrinsics.ge", vec![term.clone(), known_term("0".into())]), true));
         let shown = items % step == 0 && (self.holds(&goal, true) || super::solve::proves(&facts, &super::solve::Goal::Is(goal, true)));
         if shown {
             return Ok(());

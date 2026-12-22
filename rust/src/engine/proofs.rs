@@ -2,7 +2,8 @@
 // (app (VNil : Vec n a) (ys : Vec m a) = ys : Vec (n + m) a). Indices are
 // affine sums over naturals: Zero, Succ k, literals, +, and * by a literal. A
 // constructor pattern refines its parameter's index (VNil makes n 0; VCons x r
-// makes n one more than r's). A recursive call whose arguments shrink is
+// makes n one more than r's), and a number is its own index: f 0 = [] claims
+// Vect n for n = 0, f (n - 1) makes n - 1 items. A recursive call whose arguments shrink is
 // assumed to meet the claim of the clause it takes, one case per clause
 // (induction). A claim that differs from its body's index by a constant in a
 // case that can happen is wrong: the static run reports it at the definition.
@@ -284,13 +285,18 @@ struct ClaimFailure {
     at: E,
 }
 
+// The family of numbers, each its own index.
+const NUMBER: &str = "#";
+type Parts = HashMap<Rc<str>, (usize, bool)>;
+
 struct Prover<'a> {
     name: Rc<str>,
     clauses: &'a [Clause],
     families: HashMap<Rc<str>, DataDef>,
     positions: HashMap<Rc<str>, Vec<usize>>,
     proven: &'a HashMap<Rc<str>, Vec<Clause>>,
-    shrinking: Option<usize>,
+    // Every mention of the function in its clauses is a call.
+    direct: bool,
 }
 
 impl<'a> Prover<'a> {
@@ -316,11 +322,11 @@ impl<'a> Prover<'a> {
             Expr::Var(n) if &**n == "Zero" => Some(constant(0)),
             Expr::Var(n) => env(n),
             Expr::App { f, a, ascribed: false, .. } if head_name(f).as_deref() == Some("Succ") => self.affine(a, env).map(|x| plus(&x, &constant(1), 1)),
-            Expr::Binop { op, l, r, .. } if &**op == "+" || &**op == "*" => {
+            Expr::Binop { op, l, r, .. } if matches!(&**op, "+" | "-" | "*") => {
                 let l = self.affine(l, env)?;
                 let r = self.affine(r, env)?;
-                if &**op == "+" {
-                    Some(plus(&l, &r, 1))
+                if &**op != "*" {
+                    Some(plus(&l, &r, if &**op == "+" { 1 } else { -1 }))
                 } else if l.v.is_empty() {
                     Some(times(&r, l.c))
                 } else if r.v.is_empty() {
@@ -366,7 +372,7 @@ impl<'a> Prover<'a> {
     // A parameter pattern bound, given the family and index its value has;
     // depth > 0 marks a part of the argument (r in Cons x r).
     #[allow(clippy::too_many_arguments)]
-    fn bind(&self, w: &mut World, parts: &mut HashMap<Rc<str>, usize>, p: &Pattern, at: usize, depth: usize, family: Option<&Rc<str>>, index: Option<&Index>) {
+    fn bind(&self, w: &mut World, parts: &mut Parts, p: &Pattern, at: usize, depth: usize, family: Option<&Rc<str>>, index: Option<&Index>) {
         let meet = |w: &mut World, mine: &Index| {
             if let Some(index) = index {
                 for (i, x) in mine.iter().enumerate() {
@@ -382,12 +388,20 @@ impl<'a> Prover<'a> {
             Pattern::Var(n) => {
                 if let Some(f) = family {
                     let index = index.cloned().unwrap_or_else(|| self.positions[f].iter().map(|_| None).collect());
+                    if let (NUMBER, Some(Some(x))) = (&**f, index.first()) {
+                        match w.names.get(n).cloned() {
+                            Some(y) => w.equate(x, &y),
+                            None => { w.names.insert(n.clone(), x.clone()); }
+                        }
+                    }
                     w.values.insert(n.clone(), (f.clone(), index));
                 }
-                if depth > 0 {
-                    parts.insert(n.clone(), at);
-                }
+                parts.insert(n.clone(), (at, depth > 0));
             }
+            Pattern::Int(k) if family.is_some_and(|f| &**f == NUMBER) => match (k.to_i64(), index.and_then(|x| x.first().cloned().flatten())) {
+                (Some(k), Some(x)) => w.equate(&x, &constant(k as i128)),
+                _ => w.certain = false,
+            },
             Pattern::Wildcard => {}
             Pattern::As { left, right } => {
                 self.bind(w, parts, left, at, depth, family, index);
@@ -399,6 +413,10 @@ impl<'a> Prover<'a> {
                     // (A type that is no indexed family: x : Int says nothing
                     // of an index, a type variable's value keeps its own.)
                     if let Pattern::TypeBind { value, .. } = p {
+                        self.bind(w, parts, value, at, depth, family, index);
+                        return;
+                    }
+                    if let (Some((_, _, value)), Some(NUMBER)) = (&read, family.map(|f| &**f)) {
                         self.bind(w, parts, value, at, depth, family, index);
                         return;
                     }
@@ -442,7 +460,7 @@ impl<'a> Prover<'a> {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    fn bind_constructor(&self, w: &mut World, parts: &mut HashMap<Rc<str>, usize>, tag: &str, args: &[Pattern], at: usize, depth: usize, family: Option<&Rc<str>>, _index: Option<&Index>, meet: &dyn Fn(&mut World, &Index)) {
+    fn bind_constructor(&self, w: &mut World, parts: &mut Parts, tag: &str, args: &[Pattern], at: usize, depth: usize, family: Option<&Rc<str>>, _index: Option<&Index>, meet: &dyn Fn(&mut World, &Index)) {
         let Some(own) = self.family_of(tag).filter(|own| family.is_none_or(|f| f == own)) else {
             w.certain = false;
             return;
@@ -464,17 +482,38 @@ impl<'a> Prover<'a> {
             self.bind(w, parts, arg, at, depth + 1, f.as_ref().map(|_| &own), f.as_ref());
         }
     }
-    fn begin(&self, c: &Clause, world: World, given: Option<&[Option<(Rc<str>, Index)>]>) -> (World, HashMap<Rc<str>, usize>) {
+    fn begin(&self, c: &Clause, world: World, given: Option<&[Option<(Rc<str>, Index)>]>) -> (World, Parts) {
         let mut w = world;
         let mut parts = HashMap::new();
         for (n, p) in c.params.iter().enumerate() {
-            let arg = given.and_then(|g| g.get(n).cloned().flatten());
+            // (One a number may be: its name's index is the number.)
+            let plain = self.plain(p);
+            let arg = given.and_then(|g| g.get(n).cloned().flatten()).filter(|a| plain || &*a.0 != NUMBER).or_else(|| {
+                let shown = pattern_names(p).first().cloned().unwrap_or_else(|| "i".into());
+                plain.then(|| (NUMBER.into(), vec![Some(w.fresh(&shown))]))
+            });
             self.bind(&mut w, &mut parts, p, n, 0, arg.as_ref().map(|a| &a.0), arg.as_ref().map(|a| &a.1));
         }
         if c.guard.is_some() {
             w.certain = false;
         }
         (w, parts)
+    }
+    // A pattern that says nothing of its value but that it is a number: n, 0,
+    // (n : Int).
+    fn plain(&self, p: &Pattern) -> bool {
+        match p {
+            Pattern::Var(_) | Pattern::Int(_) => true,
+            Pattern::As { left, right } => self.plain(left) && self.plain(right),
+            _ => typed_pattern(p).is_some_and(|(own, _, value)| !self.families.contains_key(&own) && self.plain(&value)),
+        }
+    }
+    fn number_at(p: &Pattern) -> Option<BigInt> {
+        match p {
+            Pattern::Int(k) => Some(k.clone()),
+            Pattern::As { left, right } => Self::number_at(left).or_else(|| Self::number_at(right)),
+            _ => Self::number_at(&typed_pattern(p)?.2),
+        }
     }
     fn tag_at(p: &Pattern) -> Option<Rc<str>> {
         if let Some((_, _, value)) = typed_pattern(p) {
@@ -489,10 +528,15 @@ impl<'a> Prover<'a> {
         }
     }
     // A clause can be chosen for some arguments: simple patterns, no guard,
-    // and each earlier clause differs from it in a constructor somewhere.
+    // and each earlier clause differs from it in a constructor somewhere, or
+    // takes one number alone.
     fn reachable(&self, fs: &[Clause], j: usize) -> bool {
         self.begin(&fs[j], World::new(), None).0.certain
-            && fs[..j].iter().all(|earlier| earlier.params.iter().enumerate().any(|(n, p)| matches!((Self::tag_at(p), fs[j].params.get(n).and_then(Self::tag_at)), (Some(a), Some(b)) if a != b)))
+            && fs[..j].iter().all(|earlier| earlier.params.iter().enumerate().any(|(n, p)| {
+                let Some(q) = fs[j].params.get(n) else { return false };
+                let number = Self::number_at(p);
+                number.is_some() && number != Self::number_at(q) || matches!((Self::tag_at(p), Self::tag_at(q)), (Some(a), Some(b)) if a != b)
+            }))
     }
     // The claim every clause makes of its parameters' indices, keyed
     // parameter:position, if they all make the same.
@@ -502,6 +546,11 @@ impl<'a> Prover<'a> {
             let claim = self.claim_of(c)?;
             let mut keys: HashMap<Rc<str>, Affine> = HashMap::new();
             for (n, p) in c.params.iter().enumerate() {
+                if self.plain(p) {
+                    for name in pattern_names(p) {
+                        keys.entry(name).or_insert_with(|| variable(&format!("{n}:0")));
+                    }
+                }
                 let Some((h, args, _)) = typed_pattern(p).filter(|t| self.families.contains_key(&t.0)) else { continue };
                 for (at, &i) in self.positions[&h].iter().enumerate() {
                     if let Some(name) = args.get(i).and_then(lower) {
@@ -530,14 +579,15 @@ impl<'a> Prover<'a> {
                 return Some(vec![Outcome { world: w, family, index }]);
             }
         }
+        let names = w.names.clone();
+        if let Some(x) = self.affine(&e, &mut |n| names.get(n).cloned()) {
+            return Some(vec![Outcome { world: w, family: NUMBER.into(), index: vec![Some(x)] }]);
+        }
         // (A condition's value: any of its branches'.)
         if let Expr::Ternary { then, els, .. } = &*e {
             let mut all = vec![];
             for branch in [then, els] {
-                for mut o in self.outcomes(branch, w.clone(), depth + 1)? {
-                    o.world.certain = false;
-                    all.push(o);
-                }
+                all.extend(self.outcomes(branch, w.clone(), depth + 1)?);
             }
             return Some(all);
         }
@@ -589,7 +639,9 @@ impl<'a> Prover<'a> {
         // claim.)
         let recursive = head == self.name;
         let callee: &[Clause] = if recursive {
-            self.shrinking?;
+            if !self.direct {
+                return None;
+            }
             self.clauses
         } else {
             self.proven.get(&head)?
@@ -662,7 +714,7 @@ impl<'a> Prover<'a> {
 
 // Recursive calls of name, and whether every mention of it is one of arity
 // arguments.
-fn scan(e: &E, name: &str, arity: usize, parts: &HashMap<Rc<str>, usize>, calls: &mut Vec<(Vec<E>, HashMap<Rc<str>, usize>)>, direct: &mut bool) {
+fn scan(e: &E, name: &str, arity: usize, parts: &Parts, calls: &mut Vec<(Vec<E>, Parts)>, direct: &mut bool) {
     match &**e {
         Expr::App { .. } | Expr::Pipe { .. } => {
             let (head, args) = spine(e);
@@ -848,6 +900,9 @@ impl Engine {
             at.sort();
             positions.insert(f.clone(), at);
         }
+        let mut families = families;
+        families.insert(NUMBER.into(), DataDef { name: NUMBER.into(), parameters: vec!["n".into()], variants: vec![], extends: false });
+        positions.insert(NUMBER.into(), vec![0]);
         let arity = clauses.first().map_or(0, |c| c.params.len());
         if arity == 0 || clauses.iter().any(|c| c.params.len() != arity) {
             return (None, false);
@@ -859,7 +914,7 @@ impl Engine {
             return (None, false);
         }
         let nothing = HashMap::new();
-        let mut prover = Prover { name: name.clone(), clauses, families, positions, proven: &nothing, shrinking: None };
+        let mut prover = Prover { name: name.clone(), clauses, families, positions, proven: &nothing, direct: false };
         if !clauses.iter().any(|c| prover.claim_of(c).is_some()) {
             return (None, false);
         }
@@ -867,20 +922,21 @@ impl Engine {
         let proven = self.proven_callees(clauses, env, busy);
         busy.pop();
         prover.proven = &proven;
-        // (Recursive calls count only where one argument shrinks in every
-        // one of them.)
         let mut calls = vec![];
         let mut direct = true;
         for c in clauses {
             let parts = prover.begin(c, World::new(), None).1;
             scan(&c.body, name, arity, &parts, &mut calls, &mut direct);
         }
-        prover.shrinking = if direct {
-            (0..arity).find(|&n| calls.iter().all(|(args, parts)| matches!(&*unwrap(&args[n]), Expr::Var(a) if parts.get(a) == Some(&n))))
-        } else {
-            None
+        prover.direct = direct;
+        let shrinks = |e: &E, parts: &Parts, n: usize| match &*unwrap(e) {
+            Expr::Var(a) => parts.get(a) == Some(&(n, true)),
+            Expr::Binop { op, l, r, .. } if &**op == "-" => matches!((&*unwrap(l), &*unwrap(r)), (Expr::Var(a), Expr::Int(k)) if parts.get(a).is_some_and(|p| p.0 == n) && k.to_i64().is_some_and(|k| k > 0)),
+            _ => false,
         };
-        let mut all = true;
+        // (A claim is proven where one argument shrinks in every recursive
+        // call; a wrong one is wrong however it recurs.)
+        let mut all = (0..arity).any(|n| calls.iter().all(|(args, parts)| shrinks(&args[n], parts, n)));
         let mut errors: Vec<(usize, Vec<usize>, ClaimFailure)> = vec![];
         for (n, c) in clauses.iter().enumerate() {
             let Some(claim) = prover.claim_of(c) else {
