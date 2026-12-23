@@ -4721,7 +4721,13 @@ impl Engine {
                 self.reduced(&fx, &gx, left)
             }
             (NativeKind::Tree(crate::sk::Tree::K, _), [k]) => Some(k.clone()),
-            (NativeKind::Tree(crate::sk::Tree::Elaborate(_), _), []) => self.settled(x, left).filter(|v| !matches!(&**v, Value::Pending(_))),
+            (NativeKind::Tree(crate::sk::Tree::Quote(code, names), here), _) => {
+                Some(thunk(code, &code_scope(names, &[applied, std::slice::from_ref(x)].concat(), here)))
+            }
+            (NativeKind::Tree(crate::sk::Tree::Elaborate(code, names), here), _) => {
+                let v = self.settled(x, left).filter(|v| !matches!(&**v, Value::Pending(_)))?;
+                Some(known(v, code, &code_scope(names, applied, here)))
+            }
             (NativeKind::Named(_), [l]) => {
                 let compute = self.counts(&Rc::new(Value::Native(native.clone(), vec![])))?;
                 let mut whole = |v: &V| match &*self.settled(v, left)? {
@@ -4939,16 +4945,9 @@ impl Engine {
                         },
                         other => other?,
                     };
-                    // (Clauses a program adds to get may take a Bool given
-                    // its handlers.)
-                    let plain = matches!(&*t, Value::Bool(_)) && self.extended("get", &env)?.is_none();
-                    match &*t {
-                        Value::Bool(true) if plain => Step::Tail(then.clone(), env.clone()),
-                        Value::Bool(false) if plain => Step::Tail(els.clone(), env.clone()),
-                        _ => {
-                            let handlers = Rc::new(Value::Record(vec![("True".into(), thunk(then, &env)), ("False".into(), thunk(els, &env))]));
-                            self.apply(&t, handlers)?
-                        }
+                    match self.chosen(&t, &env)? {
+                        Some(holds) => Step::Tail(if holds { then } else { els }.clone(), env.clone()),
+                        None => self.apply(&t, handlers(thunk(then, &env), thunk(els, &env)))?,
                     }
                 }
                 // (| and & written where a type goes join types: [Int] |
@@ -5882,7 +5881,11 @@ impl Engine {
                             self.apply_value(&fx, self.reduced_or_later(&g, &x, &mut REDUCTIONS.clone()))?
                         }
                         crate::sk::Tree::K => args[0].clone(),
-                        crate::sk::Tree::Elaborate(e) => Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Read(args[0].clone(), e.clone(), here.clone())), None)),
+                        crate::sk::Tree::Quote(code, names) => thunk(code, &code_scope(names, &args, here)),
+                        crate::sk::Tree::Elaborate(code, names) => {
+                            let here = code_scope(names, &args, here);
+                            Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Read(args[names.len()].clone(), code.clone(), here.clone())), Some(Written::new(code, &here, false, false))))
+                        }
                         _ => unreachable!("only a leaf is a native"),
                     })),
                     NativeKind::Run(f) => {
@@ -6118,8 +6121,7 @@ impl Engine {
                         for x in applied.iter().cloned().chain(std::iter::once(arg)) {
                             g = self.apply_value(&g, x)?;
                         }
-                        // (Its value's outer layer, as a closure's body gives.)
-                        return Ok(Step::Val(self.reference(&g)?));
+                        return Ok(Step::Val(g));
                     }
                 }
                 let child = parameters(env);
@@ -6483,6 +6485,14 @@ impl Engine {
         let (Some(own), Some(base)) = (scope.get(name), self.prelude.get(name)) else { return Ok(None) };
         let (own, base) = (self.force(&own)?, self.force(&base)?);
         Ok((!Rc::ptr_eq(&own, &base) && self.extends(&own, &base)?).then_some(own))
+    }
+    // The way a conditional takes on a condition's truth, unless clauses a
+    // program adds to get may take a Bool given its handlers.
+    fn chosen(&mut self, t: &V, env: &Env) -> Result<Option<bool>> {
+        Ok(match &**t {
+            Value::Bool(b) if self.extended("get", env)?.is_none() => Some(*b),
+            _ => None,
+        })
     }
     // Whether f extends base: clauses joining or falling back to it, however many.
     fn extends(&mut self, f: &V, base: &V) -> Result<bool> {
@@ -6874,16 +6884,14 @@ impl Engine {
     // A value's text, when it is text or a list of Chars no longer than a
     // bound (one longer, or endless, stays a list).
     pub fn short_text(&mut self, v: &V) -> Result<Option<String>> {
-        let v = self.force(v)?;
-        if let Value::Str(s, at) = &*v {
-            return Ok(Some(s[*at..].to_string()));
-        }
         let mut out = String::new();
         let mut cur = v.clone();
         for _ in 0..100_000 {
             let c = self.force(&cur)?;
             match &*c {
                 Value::Nil => return Ok(Some(out)),
+                // (A String, or what Chars go before: 'a' :: "bc".)
+                Value::Str(s, at) => return Ok(Some(out + &s[*at..])),
                 Value::Cons(h, t) => match &*self.force(h)? {
                     Value::Char(ch) => {
                         out.push(*ch);
@@ -13333,6 +13341,7 @@ fn type_variables(t: &E, inner: bool, out: &mut Vec<Rc<str>>) {
             type_variables(f, inner, out);
         }
         Expr::List { v, .. } => v.iter().for_each(|x| type_variables(x, true, out)),
+        Expr::Record { v, .. } => v.iter().for_each(|(_, x)| type_variables(x, true, out)),
         Expr::Block { stmts, .. } if stmts.len() == 1 => type_variables(&stmts[0], inner, out),
         _ => {}
     }
@@ -14569,9 +14578,9 @@ enum HostSpec {
     Binds(Pattern, Vec<Rc<str>>, Rc<str>),
     // The clauses in the run's order for these arguments.
     Tries(Vec<Clause>, String),
-    Fix,
-    // A form's own meaning, whatever a program calls so.
-    Own(crate::sk::Own),
+    Fix(usize),
+    // A condition, as a program writes one or not.
+    Condition(bool),
 }
 struct EngineHost<'a> {
     engine: &'a mut Engine,
@@ -14587,9 +14596,8 @@ impl EngineHost<'_> {
     }
 }
 impl crate::sk::Host for EngineHost<'_> {
-    // (A call may make an undecided value, which its context decides.)
-    fn elaborates(&mut self, e: &E) -> bool {
-        matches!(&**e, Expr::App { .. } | Expr::Binop { .. } | Expr::Ternary { .. } | Expr::Pipe { .. })
+    fn runs(&self) -> bool {
+        true
     }
     fn test(&mut self, p: &Pattern, before: &[Rc<str>]) -> (Rc<str>, Vec<(Rc<str>, Rc<str>)>) {
         // (It binds its names and the type variables it introduces, not those
@@ -14668,11 +14676,11 @@ impl crate::sk::Host for EngineHost<'_> {
     fn visible(&self, name: &str) -> bool {
         self.env.get(name).is_some()
     }
-    fn fix(&mut self) -> Rc<str> {
-        self.add(HostSpec::Fix)
+    fn fix(&mut self, n: usize) -> Rc<str> {
+        self.add(HostSpec::Fix(n))
     }
-    fn own(&mut self, form: crate::sk::Own) -> Rc<str> {
-        self.add(HostSpec::Own(form))
+    fn condition(&mut self, written: bool) -> Rc<str> {
+        self.add(HostSpec::Condition(written))
     }
 }
 // f x, applied when it is read.
@@ -14685,7 +14693,8 @@ fn run_native(arity: usize, f: impl Fn(&mut Engine, Vec<V>) -> Result<V> + 'stat
 // A pattern matched against the last of args, the names before it the others.
 fn host_match(e: &mut Engine, p: &Pattern, before: &[Rc<str>], env: &Env, args: &[V]) -> Result<Option<Vec<(Rc<str>, V)>>> {
     let mut binds: Vec<_> = before.iter().cloned().zip(args.iter().cloned()).collect();
-    Ok(e.matches(p, args.last().unwrap(), env, &mut binds)?.then(|| binds.split_off(before.len())))
+    let fits = e.matches(p, args.last().unwrap(), env, &mut binds)? && e.consistent(&binds)?;
+    Ok(fits.then(|| binds.split_off(before.len())))
 }
 fn host_value(spec: &HostSpec, env: &Env) -> V {
     let env = env.clone();
@@ -14693,54 +14702,70 @@ fn host_value(spec: &HostSpec, env: &Env) -> V {
         HostSpec::Fits(p, before) => run_native(before.len() + 1, move |e, args| Ok(boolean(host_match(e, &p, &before, &env, &args)?.is_some()))),
         HostSpec::Binds(p, before, name) => run_native(before.len() + 1, move |e, args| {
             let binds = host_match(e, &p, &before, &env, &args)?.unwrap_or_default();
-            Ok(binds.into_iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v).unwrap_or_else(|| type_named(&name)))
+            Ok(binds.into_iter().find(|(n, _)| *n == name).map(|(_, v)| v).unwrap_or_else(|| type_named(&name)))
         }),
         HostSpec::Tries(clauses, failure) => {
             let arity = clauses[0].params.len();
             let cf = Rc::new(ClauseFn { name: "<tree>".into(), clauses, arity, env, fallback: None, shape: Default::default() });
-            run_native(arity + 1, move |e, args| {
+            run_native(arity + cf.clauses.len(), move |e, args| {
                 let (values, tried) = args.split_at(arity);
-                let tried = e.elements(&tried[0])?;
                 let order = e.clause_sequence(&cf, values)?;
                 let message = failure.clone();
                 let failed: V = deferred(move |_| Err(runtime(message)));
                 Ok(order.into_iter().rev().fold(failed, |rest, n| later(&tried[n], &rest)))
             })
         }
-        HostSpec::Own(crate::sk::Own::Cons) => run_native(2, |_, args| Ok(Rc::new(Value::Cons(args[0].clone(), args[1].clone())))),
-        HostSpec::Own(crate::sk::Own::Record) => Rc::new(Value::Native(Native { kind: NativeKind::Named("intrinsics.record".into()), arity: 1 }, vec![])),
-        HostSpec::Own(crate::sk::Own::Truthy) => run_native(2, |e, args| {
-            let holds = e.truthy(&args[0])?;
-            e.builtin_get(&boolean(holds), args[1].clone())
-        }),
-        HostSpec::Own(crate::sk::Own::Field(name)) => run_native(1, move |e, args| {
-            let here = scope(Some(&env), false);
-            here.set("it", args[0].clone());
-            e.eval(&rc(Expr::RecordAccess { rec: var("it"), field: name.clone(), argument: None, scoped: false }), &here)
+        HostSpec::Condition(written) => run_native(3, move |e, args| {
+            if !written {
+                return Ok(args[if e.truthy(&args[0])? { 1 } else { 2 }].clone());
+            }
+            let truthy = e.lookup("truthy", &env)?;
+            let t = e.apply_value(&truthy, args[0].clone())?;
+            let t = e.force(&t)?;
+            match e.chosen(&t, &env)? {
+                Some(holds) => Ok(args[if holds { 1 } else { 2 }].clone()),
+                None => e.apply_value(&t, handlers(args[1].clone(), args[2].clone())),
+            }
         }),
         // (fix f is f (fix f), the one value: a cycle, shared.)
-        HostSpec::Fix => run_native(1, |_, args| {
-            let f = args[0].clone();
-            let cell: Rc<std::cell::RefCell<Option<V>>> = Default::default();
-            let held = cell.clone();
-            let fixed = deferred(move |e| {
-                let me = held.borrow().clone().unwrap();
-                e.apply_value(&f, me)
-            });
-            *cell.borrow_mut() = Some(fixed.clone());
-            Ok(fixed)
+        HostSpec::Fix(n) => run_native(n + 1, |e, mut args| {
+            let body = args.pop().unwrap();
+            let cell: Rc<std::cell::RefCell<Vec<V>>> = Default::default();
+            let fixed = |e: &mut Engine, f: V, all: Vec<V>| all.into_iter().try_fold(f, |g, x| e.apply_value(&g, x));
+            let values: Vec<V> = args.into_iter().map(|f| {
+                let held = cell.clone();
+                deferred(move |e| {
+                    let all = held.borrow().clone();
+                    fixed(e, f, all)
+                })
+            }).collect();
+            *cell.borrow_mut() = values.clone();
+            fixed(e, body, values)
         }),
     }
+}
+// What a conditional gives a condition: truthy c [True = a, False = b].
+fn handlers(then: V, els: V) -> V {
+    Rc::new(Value::Record(vec![("True".into(), then), ("False".into(), els)]))
+}
+// The scope of code a tree was given, its names these values.
+fn code_scope(names: &[Rc<str>], values: &[V], here: &Env) -> Env {
+    let inner = parameters(here);
+    for (n, x) in names.iter().zip(values) {
+        inner.set(n, x.clone());
+    }
+    inner
 }
 fn tree_value(t: &crate::sk::Tree, here: &Env) -> V {
     use crate::sk::Tree;
     let leaf = |arity| Rc::new(Value::Native(Native { kind: NativeKind::Tree(t.clone(), here.clone()), arity }, vec![]));
     match t {
-        Tree::Leaf(e) => thunk(e, here),
+        Tree::Leaf(e) => literal_value(e).unwrap_or_else(|| thunk(e, here)),
         Tree::Name(n) => thunk(&var(n), here),
         Tree::S => leaf(3),
         Tree::K => leaf(2),
-        Tree::Elaborate(_) => leaf(1),
+        Tree::Elaborate(_, names) => leaf(names.len() + 1),
+        Tree::Quote(_, names) => leaf(names.len()),
         Tree::App(f, a) => Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tree(f.clone(), a.clone(), here.clone())), None)),
     }
 }

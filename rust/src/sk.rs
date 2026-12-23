@@ -1,10 +1,12 @@
 // The translation of a function to its tree of S and K (docs/lambda.md, "The
 // translation"), which the tree runner (apn --sk) applies in place of the
 // closure. A body is translated through the core: applications, the names a
-// lambda binds, lambdas, written lists, clauses and matches (by the pattern
-// table), and any part that mentions none of those names, a leaf the host
-// evaluates in the function's scope. A body with another form around a bound
-// name (a block with an action) has no tree here, and runs as a closure.
+// lambda binds, conditions, clauses and matches (by the pattern table), values
+// defined in a block, and any part that mentions none of the bound names, a
+// leaf the host evaluates in the function's scope. What is code where it is
+// written (a list, a record, a function) is the host's quote, given the bound
+// names it mentions. A body with another form around a bound name (a block with
+// an action) has no tree here, and runs as a closure.
 
 use crate::ast::*;
 use std::collections::HashSet;
@@ -18,15 +20,19 @@ pub enum Tree {
     Leaf(E),
     App(Rc<Tree>, Rc<Tree>),
     // What the run decides of an expression's value (an undecided return's
-    // monad), as a function applied to the tree's: Haskell's elaboration.
-    Elaborate(E),
+    // monad) and the code it keeps of it, a function of the names given and
+    // then the tree's value: Haskell's elaboration.
+    Elaborate(E, Rc<[Rc<str>]>),
+    // Code as it is written, a function of the names given.
+    Quote(E, Rc<[Rc<str>]>),
 }
 
 // What the tree takes from the run, each a name in the leaves' scope (no
 // program can write one).
 pub trait Host {
-    // Whether the run may decide something of e's value (see Elaborate).
-    fn elaborates(&mut self, e: &E) -> bool;
+    // Whether a run reads what is written (see Elaborate): with none, a
+    // function in another is its tree.
+    fn runs(&self) -> bool;
     // The run's test of one pattern, given the values of the names bound
     // before it that it mentions and then the value: whether the value fits
     // it, the names it binds there, and the name of each one's value.
@@ -39,20 +45,12 @@ pub trait Host {
     fn tries(&mut self, clauses: &[Clause], failure: &str) -> Rc<str>;
     // Whether a name is bound where the function was written.
     fn visible(&self, name: &str) -> bool;
-    // The fixed point (fix f is f (fix f)), a cycle the host ties.
-    fn fix(&mut self) -> Rc<str>;
-    // What a form means, whatever a program calls :: or truthy, or makes get.
-    fn own(&mut self, form: Own) -> Rc<str>;
-}
-#[derive(Clone)]
-pub enum Own {
-    Cons,
-    // truthy c [True = a, False = b]
-    Truthy,
-    // intrinsics.record
-    Record,
-    // r -> r.name
-    Field(Rc<str>),
+    // The fixed point of n values, each a function of all of them, given to a
+    // function of all of them: a cycle the host ties.
+    fn fix(&mut self, n: usize) -> Rc<str>;
+    // A condition and what follows from it, true and false: a pattern's test
+    // or a guard, or a conditional as a program writes it (its own truthy).
+    fn condition(&mut self, written: bool) -> Rc<str>;
 }
 
 thread_local! {
@@ -71,27 +69,20 @@ fn tapp(f: Tree, a: Tree) -> Tree {
     Tree::App(Rc::new(f), Rc::new(a))
 }
 
-// A function's clauses as a tree (lambda.md, "Patterns").
+// A function's clauses as a tree (lambda.md, "Patterns"): one lambda over a
+// fresh name per parameter, whose body gives the arguments and the clauses
+// (see attempt) to the run's order of trying them. (A name written twice, or
+// the function's own, is no name to bind but a value to equal: it has no tree.)
 pub fn clauses_tree(name: &str, clauses: &[Clause], arity: usize, host: &mut dyn Host) -> Option<Tree> {
-    let code = clauses_code(name, clauses, arity, &format!("no clause of '{name}' matches the given arguments"), host)?;
-    translate(&code, &HashSet::new(), host, true)
+    clauses_code(clauses, arity, name, &format!("no clause of '{name}' matches the given arguments"), &HashSet::new(), host)
 }
 
 // The core form an expression's sugar expands to, if it has one.
-fn core_of(e: &E, host: &mut dyn Host) -> Option<E> {
+fn core_of(e: &E) -> Option<E> {
     Some(match &**e {
         Expr::Unop { op, e: x } => app(var(if *op == UnOp::Not { "not" } else { "negate" }), x.clone()),
         Expr::Binop { op, l, r, reassociate: false } => app(app(var(op), l.clone()), r.clone()),
         Expr::Pipe { x, f } => app(app(var("$"), f.clone()), x.clone()),
-        Expr::Ternary { cond, then, els } => app(
-            app(var(&host.own(Own::Truthy)), cond.clone()),
-            rc(Expr::Record { v: vec![("True".into(), then.clone()), ("False".into(), els.clone())], items: None, declared: None }),
-        ),
-        Expr::Record { v, items: None, declared: None } if !v.iter().any(|(k, _)| &**k == "_") => {
-            let pairs = v.iter().map(|(k, x)| list(vec![rc(Expr::Str(k.clone())), x.clone()])).collect();
-            app(var(&host.own(Own::Record)), list(pairs))
-        }
-        Expr::RecordAccess { rec, field: name, argument: None, scoped: false } => app(var(&host.own(Own::Field(name.clone()))), rec.clone()),
         Expr::Range { lo, second, hi } => {
             let name = match (second.is_some(), hi.is_some()) {
                 (false, false) => "enumFrom",
@@ -141,80 +132,88 @@ fn is_definition(e: &E) -> bool {
     matches!(&**e, Expr::StmDef { .. } | Expr::TypeDef(_) | Expr::PatDef { .. })
 }
 
-// ⟦e⟧, the names in bound being the enclosing lambdas' parameters. (The
-// outermost function is translated even though it mentions no bound name.)
-fn translate(e: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host, outermost: bool) -> Option<Tree> {
-    let written = e.clone();
-    let mut e = e.clone();
-    loop {
-        // ((e) is e.)
-        if let Expr::Block { stmts, style: '(' } = &*e.clone() {
-            if stmts.len() == 1 && !is_definition(&stmts[0]) {
-                e = stmts[0].clone();
-                continue;
-            }
-        }
-        match core_of(&e, host) {
-            Some(x) => e = x,
-            None => break,
+// ⟦e⟧, the names in bound being those the lambdas around it bind.
+fn translate(e: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tree> {
+    // ((e) is e.)
+    if let Expr::Block { stmts, style: '(' } = &**e {
+        if stmts.len() == 1 && !is_definition(&stmts[0]) {
+            return translate(&stmts[0], bound, host);
         }
     }
-    if !outermost && !mentions(&e, bound) {
-        return Some(Tree::Leaf(e));
+    if !mentions(e, bound) {
+        return Some(Tree::Leaf(e.clone()));
     }
-    let tree = core(&e, bound, host)?;
-    Some(if host.elaborates(&written) { tapp(Tree::Elaborate(written), tree) } else { tree })
-}
-fn core(e: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tree> {
-    match &**e {
-        Expr::Var(n) => Some(Tree::Name(n.clone())),
-        Expr::App { f, a, ascribed, types, .. } => {
-            // (A value given a type is ascribed, not applied: x : T.)
-            if *ascribed || *types {
-                return None;
+    let mut core = e.clone();
+    while let Some(x) = core_of(&core) {
+        core = x;
+    }
+    let tree = match &*core {
+        Expr::Var(n) => Tree::Name(n.clone()),
+        // (A value given a type is ascribed, not applied: x : T.)
+        Expr::App { f, a, ascribed: false, types: false, .. } => match host.written_match(&core) {
+            Some((value, alternatives)) => {
+                let f = clauses_code(&alternatives, 1, "", "non-exhaustive match: no alternative fits this value", bound, host)?;
+                tapp(f, translate(&value, bound, host)?)
             }
-            if let Some((value, alternatives)) = host.written_match(e) {
-                let f = clauses_code("", &alternatives, 1, "non-exhaustive match: no alternative fits this value", host)?;
-                return translate(&app(f, value), bound, host, false);
+            None => {
+                let f = if Rc::ptr_eq(&core, e) { translate(f, bound, host)? } else { unwritten(f, bound, host)? };
+                tapp(f, argument(a, bound, host)?)
             }
-            let f = translate(f, bound, host, false)?;
-            let a = translate(a, bound, host, false)?;
-            Some(tapp(f, a))
+        },
+        Expr::Ternary { cond, then, els } => {
+            let choice = Tree::Name(host.condition(true));
+            [cond, then, els].into_iter().try_fold(choice, |t, x| Some(tapp(t, translate(x, bound, host)?)))?
         }
-        // ([a, b] is a :: b :: [].)
-        Expr::List { v, types: false } if !v.is_empty() && !v.iter().any(is_definition) => {
-            let cons = var(&host.own(Own::Cons));
-            let expansion = v.iter().rev().fold(list(vec![]), |tail, x| app(app(cons.clone(), x.clone()), tail));
-            translate(&expansion, bound, host, false)
+        // (e.x: the field of a name, given e.)
+        Expr::RecordAccess { rec, field, argument: None, scoped: false } => {
+            let record = fresh("$r");
+            let read = rc(Expr::RecordAccess { rec: var(&record), field: field.clone(), argument: None, scoped: false });
+            tapp(Tree::Quote(read, [record].into()), translate(rec, bound, host)?)
         }
+        Expr::Block { .. } => return block_tree(&core, bound, host),
+        Expr::List { types: false, .. } | Expr::Record { .. } | Expr::PatternLambda { .. } => return Some(quoted(e, bound)),
         Expr::Lambda { params, body } => {
-            let mut inner = bound.clone();
-            inner.extend(params.iter().cloned());
-            let body = translate(body, &inner, host, false)?;
-            Some(params.iter().rev().fold(body, |t, x| abstract_name(x, t)))
+            if !host.runs() {
+                return lambda_tree(params, body, bound, host);
+            }
+            return Some(quoted(e, bound));
         }
-        Expr::PatternLambda { params, body, guard } => {
-            let clause = Clause { params: params.clone(), body: body.clone(), guard: guard.clone() };
-            let code = clauses_code("", &[clause], params.len(), "no clause of '<lambda>' matches the given arguments", host)?;
-            translate(&code, bound, host, false)
-        }
-        Expr::Block { .. } => {
-            let code = block_code(e, bound, host)?;
-            translate(&code, bound, host, false)
-        }
-        _ => None,
+        _ => return None,
+    };
+    Some(if host.runs() { tapp(given(e, bound, Tree::Elaborate), tree) } else { tree })
+}
+
+// The function sugar applies, x + y's (+) x: it has no code of its own.
+fn unwritten(f: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tree> {
+    match &**f {
+        Expr::App { f: g, a, .. } if mentions(f, bound) => Some(tapp(unwritten(g, bound, host)?, argument(a, bound, host)?)),
+        _ => translate(f, bound, host),
     }
 }
-
-fn lambda(params: Vec<Rc<str>>, body: E) -> E {
-    rc(Expr::Lambda { params, body })
+// An argument: a name is its value, read as the name it was written as.
+fn argument(e: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tree> {
+    if matches!(&**e, Expr::Var(_)) && host.runs() {
+        return Some(quoted(e, bound));
+    }
+    translate(e, bound, host)
+}
+// e as written, given the bound names it mentions.
+fn quoted(e: &E, bound: &HashSet<Rc<str>>) -> Tree {
+    if mentions(e, bound) { given(e, bound, Tree::Quote) } else { Tree::Leaf(e.clone()) }
+}
+fn given(e: &E, bound: &HashSet<Rc<str>>, f: impl Fn(E, Rc<[Rc<str>]>) -> Tree) -> Tree {
+    let mut names: Vec<Rc<str>> = bound.iter().filter(|n| mentions(e, &HashSet::from([(*n).clone()]))).cloned().collect();
+    names.sort();
+    names.iter().fold(f(e.clone(), names.clone().into()), |t, n| tapp(t, Tree::Name(n.clone())))
 }
 
-// Clauses as one lambda over a fresh name per parameter, whose body gives the
-// arguments and the clauses (see attempt) to the run's order of trying them.
-// (A name written twice, or the function's own, is no name to bind but a
-// value to equal: it has no tree here.)
-fn clauses_code(name: &str, clauses: &[Clause], arity: usize, failure: &str, host: &mut dyn Host) -> Option<E> {
+fn lambda_tree(params: &[Rc<str>], body: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tree> {
+    let inner = bound.iter().chain(params).cloned().collect();
+    let body = translate(body, &inner, host)?;
+    Some(params.iter().rev().fold(body, |t, x| abstract_name(x, t)))
+}
+
+fn clauses_code(clauses: &[Clause], arity: usize, name: &str, failure: &str, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tree> {
     for c in clauses {
         let names: Vec<Rc<str>> = c.params.iter().flat_map(pattern_names).collect();
         if names.iter().enumerate().any(|(n, x)| &**x == name || names[..n].contains(x)) {
@@ -222,32 +221,26 @@ fn clauses_code(name: &str, clauses: &[Clause], arity: usize, failure: &str, hos
         }
     }
     // (One clause of names is the lambda itself: only a pattern is tested.)
-    if let [only] = clauses {
-        if only.guard.is_none() && only.params.iter().all(|p| matches!(p, Pattern::Var(_))) {
-            let names = only.params.iter().map(|p| match p {
-                Pattern::Var(n) => n.clone(),
-                _ => unreachable!(),
-            });
-            return Some(lambda(names.collect(), only.body.clone()));
+    if let [Clause { params, body, guard: None }] = clauses {
+        let names: Option<Vec<Rc<str>>> = params.iter().map(|p| if let Pattern::Var(n) = p { Some(n.clone()) } else { None }).collect();
+        if let Some(names) = names {
+            return lambda_tree(&names, body, bound, host);
         }
     }
     let values: Vec<Rc<str>> = (0..arity).map(|_| fresh("$v")).collect();
-    let attempts = list(clauses.iter().map(|c| attempt(c, &values, host)).collect());
-    let tries = values.iter().map(|v| var(v)).chain(std::iter::once(attempts)).fold(var(&host.tries(clauses, failure)), app);
-    Some(lambda(values, tries))
+    let tries = Tree::Name(host.tries(clauses, failure));
+    let given = values.iter().fold(tries, |t, v| tapp(t, Tree::Name(v.clone())));
+    let tree = clauses.iter().try_fold(given, |t, c| Some(tapp(t, attempt(c, &values, bound, host)?)))?;
+    Some(values.iter().rev().fold(tree, |t, v| abstract_name(v, t)))
 }
 
 // A clause given next, the clauses after it: each pattern on its value in
 // turn, then its guard, then its body. A name is bound, _ takes anything, and
 // any other pattern is the run's test of it, binding its names from the value
-// (and the names before it that it mentions).
-fn attempt(clause: &Clause, values: &[Rc<str>], host: &mut dyn Host) -> E {
+// (and the names bound before it that it mentions).
+fn attempt(clause: &Clause, values: &[Rc<str>], bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tree> {
     let next = fresh("$next");
-    let body = match &clause.guard {
-        Some(g) => rc(Expr::Ternary { cond: g.clone(), then: clause.body.clone(), els: var(&next) }),
-        None => clause.body.clone(),
-    };
-    let mut bound: Vec<Rc<str>> = vec![];
+    let mut bound = bound.clone();
     // Each step wraps what follows it.
     enum Step {
         Bind(Rc<str>, Rc<str>),
@@ -257,80 +250,91 @@ fn attempt(clause: &Clause, values: &[Rc<str>], host: &mut dyn Host) -> E {
     for (p, value) in clause.params.iter().zip(values) {
         match p {
             Pattern::Var(n) => {
-                bound.push(n.clone());
+                bound.insert(n.clone());
                 steps.push(Step::Bind(n.clone(), value.clone()));
             }
             Pattern::Wildcard => {}
             _ => {
-                let before: Vec<Rc<str>> = bound.iter().filter(|x| pattern_mentions(p, &HashSet::from([(*x).clone()]))).cloned().collect();
+                let own = pattern_names(p);
+                let before: Vec<Rc<str>> = bound.iter().filter(|x| !own.contains(x) && pattern_mentions(p, &HashSet::from([(*x).clone()]))).cloned().collect();
                 let (fits, names) = host.test(p, &before);
                 bound.extend(names.iter().map(|(n, _)| n.clone()));
-                let mut given = before.clone();
+                let mut given = before;
                 given.push(value.clone());
                 steps.push(Step::Test { fits, names, given });
             }
         }
     }
-    let inner = steps.into_iter().rev().fold(body, |within, step| match step {
-        Step::Bind(n, value) => app(lambda(vec![n], within), var(&value)),
+    let body = translate(&clause.body, &bound, host)?;
+    let body = match &clause.guard {
+        Some(g) => {
+            let g = translate(g, &bound, host)?;
+            tested(g, body, &next, host)
+        }
+        None => body,
+    };
+    let tree = steps.into_iter().rev().fold(body, |within, step| match step {
+        Step::Bind(n, value) => tapp(abstract_name(&n, within), Tree::Name(value)),
         Step::Test { fits, names, given } => {
-            let call = |f: &Rc<str>| given.iter().fold(var(f), |g, x| app(g, var(x)));
-            let then = names.iter().rev().fold(within, |inner, (x, binds)| app(lambda(vec![x.clone()], inner), call(binds)));
-            rc(Expr::Ternary { cond: call(&fits), then, els: var(&next) })
+            let call = |f: Rc<str>| given.iter().fold(Tree::Name(f), |t, x| tapp(t, Tree::Name(x.clone())));
+            let then = names.into_iter().rev().fold(within, |inner, (x, binds)| tapp(abstract_name(&x, inner), call(binds)));
+            tested(call(fits), then, &next, host)
         }
     });
-    lambda(vec![next], inner)
+    Some(abstract_name(&next, tree))
+}
+// What follows where a test holds, else the clauses after it.
+fn tested(test: Tree, then: Tree, next: &Rc<str>, host: &mut dyn Host) -> Tree {
+    [test, then, Tree::Name(next.clone())].into_iter().fold(Tree::Name(host.condition(false)), tapp)
 }
 
 // A block of definitions and then its value as lambdas (lambda.md,
 // "Bindings"): its names are bound for the whole block, so each definition and
-// the value are lambdas over all of them, given the parts of one fixed point:
-// { f = ef; g = eg; body } is
-// (t -> (f, g -> body) (t 0) (t 1)) (fix (r -> [(f, g -> ef) (r 0) (r 1), ...])).
-// A block with anything else (an action, a pattern binding, a type), or that
-// defines again a name bound outside it (a new version of it), has none here.
-fn block_code(e: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<E> {
-    let Expr::Block { stmts, .. } = &**e else { return None };
+// the value are lambdas over all of them, given one fixed point:
+// { a = ea; b = eb; body } is fix (a, b -> ea) (a, b -> eb) (a, b -> body). A
+// function defined there is code, as a lambda is. A block with anything else
+// (an action, a pattern binding, a type), or that defines again a name bound
+// outside it (a new version of it), has none here.
+fn block_tree(e: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tree> {
+    let Expr::Block { stmts, style } = &**e else { return None };
     let (body, defs) = stmts.split_last()?;
-    if is_definition(body) || defs.is_empty() || !defs.iter().all(|d| matches!(&**d, Expr::StmDef { .. })) {
+    if is_definition(body) || defs.is_empty() {
         return None;
     }
     // (A function's clauses join, wherever in the block they are written.)
     let mut names: Vec<Rc<str>> = vec![];
-    let mut clauses: Vec<Vec<Clause>> = vec![];
+    let mut written: Vec<Vec<E>> = vec![];
+    let mut valued = vec![];
     for d in defs {
-        let Expr::StmDef { name, clauses: cs, .. } = &**d else { unreachable!() };
+        let Expr::StmDef { name, clauses, .. } = &**d else { return None };
+        let value = matches!(clauses.as_slice(), [c] if c.params.is_empty() && c.guard.is_none());
+        // (own = [1,2] and own 0 = 5 are a list and its update.)
         match names.iter().position(|n| n == name) {
-            Some(i) => clauses[i].extend(cs.iter().cloned()),
+            Some(i) if value || valued[i] => return None,
+            Some(i) => written[i].push(d.clone()),
+            None if bound.contains(name) || host.visible(name) => return None,
             None => {
                 names.push(name.clone());
-                clauses.push(cs.clone());
+                written.push(vec![d.clone()]);
+                valued.push(value);
             }
         }
     }
-    if names.iter().any(|n| bound.contains(n) || host.visible(n)) {
-        return None;
-    }
-    let mut values = vec![];
-    for (name, cs) in names.iter().zip(&clauses) {
-        let (first, rest) = cs.split_first()?;
-        values.push(if !first.params.is_empty() {
-            if !rest.iter().all(|c| c.params.len() == first.params.len()) {
-                return None;
+    let inner: HashSet<Rc<str>> = bound.iter().chain(&names).cloned().collect();
+    let mut tree = Tree::Name(host.fix(names.len()));
+    for ((name, defs), valued) in names.iter().zip(written).zip(valued) {
+        let value = match &*defs[0] {
+            Expr::StmDef { clauses, .. } if valued => translate(&clauses[0].body, &inner, host)?,
+            _ => {
+                let others = inner.iter().filter(|n| *n != name).cloned().collect();
+                let stmts = defs.iter().cloned().chain(std::iter::once(var(name))).collect();
+                quoted(&rc(Expr::Block { stmts, style: *style }), &others)
             }
-            clauses_code(name, cs, first.params.len(), &format!("no clause of '{name}' matches the given arguments"), host)?
-        } else {
-            if !rest.is_empty() || first.guard.is_some() {
-                return None;
-            }
-            first.body.clone()
-        });
+        };
+        tree = tapp(tree, names.iter().rev().fold(value, |t, x| abstract_name(x, t)));
     }
-    let (t, r) = (fresh("$t"), fresh("$r"));
-    let given = |f: E, record: &Rc<str>| (0..names.len()).fold(f, |g, n| app(g, app(var(record), rc(Expr::Int(crate::bigint::BigInt::from_i64(n as i64))))));
-    let parts = list(values.into_iter().map(|v| given(lambda(names.clone(), v), &r)).collect());
-    let fixed = app(var(&host.fix()), lambda(vec![r.clone()], parts));
-    Some(app(lambda(vec![t.clone()], given(lambda(names.clone(), body.clone()), &t)), fixed))
+    let body = translate(body, &inner, host)?;
+    Some(tapp(tree, names.iter().rev().fold(body, |t, x| abstract_name(x, t))))
 }
 
 // [x] t: x taken out of t by the three rules, tried in order.
@@ -362,7 +366,8 @@ pub fn tree_text(t: &Tree, argument: bool) -> String {
         Tree::Name(n) => n.to_string(),
         Tree::Leaf(e) => crate::printer::source(e),
         Tree::App(f, a) => format!("{} {}", tree_text(f, false), tree_text(a, true)),
-        Tree::Elaborate(_) => "elaborate".to_string(),
+        Tree::Elaborate(..) => "elaborate".to_string(),
+        Tree::Quote(e, _) => format!("{{{}}}", crate::printer::source(e)),
     };
     if argument && s.contains(' ') { format!("({s})") } else { s }
 }
@@ -373,7 +378,7 @@ mod tests {
     // A tree read without the run (lambda.md's table): no pattern is tested.
     struct Unhosted;
     impl Host for Unhosted {
-        fn elaborates(&mut self, _: &E) -> bool {
+        fn runs(&self) -> bool {
             false
         }
         fn test(&mut self, _: &Pattern, _: &[Rc<str>]) -> (Rc<str>, Vec<(Rc<str>, Rc<str>)>) {
@@ -388,11 +393,11 @@ mod tests {
         fn visible(&self, _: &str) -> bool {
             false
         }
-        fn fix(&mut self) -> Rc<str> {
-            "fix".into()
+        fn fix(&mut self, _: usize) -> Rc<str> {
+            panic!("a cycle is the run's")
         }
-        fn own(&mut self, _: Own) -> Rc<str> {
-            panic!("a form's meaning is the run's")
+        fn condition(&mut self, _: bool) -> Rc<str> {
+            panic!("a condition is the run's")
         }
     }
     // Each row of lambda.md's table of translations: every form written gives the tree.

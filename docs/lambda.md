@@ -241,25 +241,26 @@ What follows from the translation:
 - **How it runs.** The interpreter runs lambdas as closures, a faster way to
   compute the same thing, as it stores numbers as integers rather than as
   `S (S Z)`. Whatever it computes must be what the tree computes.
-  `apn --sk` runs the trees instead (`rust/src/sk.rs`, whose test builds
-  this page's table; the programs `examples/features.apn`,
-  `tests/fixtures/showcase.apn` and others print the same both ways): a function of one clause of names
-  becomes its tree, applied by the host's `S` and `K`, with each part of its
-  body that mentions none of its names a leaf; clauses and matches go through
-  the table above, and a block of definitions is the lambdas of
-  [bindings](#bindings) over one fixed point the host ties as a cycle. A body
-  whose bound names stand in another form (a block with an action or a pattern
-  binding, a written record, a definition starting a new version of a name)
-  runs as a closure. A function given only some of its arguments is the run's,
-  so it shows as written (`add 1` is `y -> 1 + y`), and runs as its tree once
-  given all of them. A call in tail position takes no more stack, as in a
-  closure, and an argument that `S`, `K` and arithmetic on whole numbers
-  already computed reduce to a number is one
-  ([tail calls](semantics.md#tail-calls-and-recursive-loading)). What the
-  checker decided of a part's value (an undecided `return`'s monad, a
-  `String`'s name) is a host function applied to it in the tree, as Haskell
-  passes type classes. A list a tree makes holds its items' values, not the
-  code they were written as: `f y = toAST [y + 1]` gives a number's code there.
+  `apn --sk` runs the trees instead, and prints the same (`rust/src/sk.rs`,
+  whose test builds this page's table). A function becomes its tree, applied by
+  the host's `S` and `K`, with each part of its body that mentions none of its
+  names a leaf; clauses and matches go through the table above, and a block of
+  definitions is the lambdas of [bindings](#bindings) over one fixed point the
+  host ties as a cycle. A body whose bound names stand in another form (a block
+  with an action or a pattern binding, a value given a type, a definition
+  starting a new version of a name) runs as a closure, and so does a function
+  whose patterns name one thing twice. A call in tail position takes no more
+  stack, as in a closure, and an argument that `S`, `K` and arithmetic on whole
+  numbers already computed reduce to a number is one
+  ([tail calls](semantics.md#tail-calls-and-recursive-loading)).
+- **What is written stays written.** Two host functions keep, in a tree, what
+  the run reads of code, each given the bound names the code mentions. The
+  quote gives the code itself: a list, a record, and a function made inside
+  another, which so shows as written (`f 1` is `x -> x + y` after
+  `f y = x -> x + y`) and runs as its tree once given its arguments. The other
+  is applied to a part's value: it keeps the code an argument was written as
+  (`debug (Some (x + 1))`) and what the checker decided of it (an undecided
+  `return`'s monad, a `String`'s name), as Haskell passes type classes.
 
 ## What the host supplies
 
