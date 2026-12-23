@@ -115,6 +115,7 @@ load file = intrinsics.runFile (file ++ ".apn")
 #     return x      x in the monad the context decides (an annotation, a >>=,
 #                   or IO when run)
 #     mf <*> mx     the function mf holds applied to what mx holds
+#                   (a function holds its results: (f <*> g) x is f x (g x))
 #     m >>= f       f applied to what m holds or yields, flattened
 #     m >> k        m, then k: m >>= (_ -> k)
 (<$>) = map

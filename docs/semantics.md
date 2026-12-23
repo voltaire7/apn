@@ -1140,7 +1140,10 @@ after the action and pattern succeed, so `x <- return (x + 1)` reads the previou
 `map`, `<*>`, `>>=` and `return` work in any monad. In `m >>= f`, `f` gives a
 value of `m`'s monad (a `return` is made in it): `print 1 >> 2` is an error,
 as `{ print 1; 2 }` is. IO is built in, as is a
-`return` still waiting for its monad; every other type, lists included (the
+`return` still waiting for its monad. A function has `map` and `<*>`, as in
+Haskell: `map f g` is `x -> f (g x)`, `f <*> g` is `x -> f x (g x)`. It has no
+`>>=`: a function in a do-block is one missing an argument, and stays an error.
+Every other type, lists included (the
 prelude's `[] >>= f = []` and `(x :: rest) >>= f = f x ++ (rest >>= f)`), joins
 by **instances**: definitions of these methods,
 written like ordinary overloads, with parameters or curried (`return =

@@ -8,8 +8,7 @@
     const x _ = x
     compose f g x = f (g x)
     flip f x y = f y x
-    # Haskell's ap and join, of functions: one argument given to two.
-    ap f g x = f x (g x)
+    # Haskell's join, of functions: one argument given twice.
     join f x = f x x
     # A fixed point that shares its value: a definition that uses itself.
     fix f = {

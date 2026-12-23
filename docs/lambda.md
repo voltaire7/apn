@@ -137,9 +137,9 @@ K x y   = x
 S f g x = f x (g x)
 ```
 
-These are the calculus's names, not APN's: a program writes them `const` and
-`ap` ([std/function](combinators.md)), and its `S` is the natural number after
-another.
+These are the calculus's names, not APN's: a program writes them `const`
+([std/function](combinators.md)) and `<*>`, and its `S` is the natural number
+after another.
 
 Every lambda is sugar for `S`, `K` and application, by three rules (bracket
 abstraction, `[x] e` read as "`x -> e` without `->`"): `[x] x` is `S K K`;

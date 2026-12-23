@@ -324,7 +324,8 @@ prelude; a failure is where the program called it
 ## Monads
 
 `map`, `>>=` (`intrinsics.bind`), `<*>` (`intrinsics.ap`), `return` and `throw`
-have built-in instances for lists and actions. A list's:
+have built-in instances for lists and actions, `map` and `<*>` for functions
+too. A list's:
 
 ```apn
 map f [] = []
@@ -343,7 +344,14 @@ action >>= f = IO (world -> run action world ~ [[x,next] -> run (f x) next])
 ```
 
 where `return x` is `IO (world -> [x,world])` and `throw e` an action failing
-with `e`. What APN cannot say is how `return` and `throw` know their monad: by
+with `e`. A function's:
+
+```apn
+map f g = x -> f (g x)
+f <*> g = x -> f x (g x)
+```
+
+What APN cannot say is how `return` and `throw` know their monad: by
 the context, as a Haskell class method's result type is chosen, which the
 checker decides before the run and the run decides where the value is used.
 Until then the value is undecided (`return 1` shows as `return 1`).

@@ -56,7 +56,7 @@ list-family.jsonl 1-23
 list-selection.jsonl 1-42
 load.jsonl 1-10
 metacircular.jsonl 1-45
-monad.jsonl 1-56
+monad.jsonl 1-59
 mutable.jsonl 1-11
 natural-numbers.jsonl 1-19
 negation.jsonl 1-22

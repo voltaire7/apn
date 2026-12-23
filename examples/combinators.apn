@@ -13,9 +13,9 @@ yCombinator f = (x -> f (x x)) (x -> f (x x))
 print (fix factorialStep 5)                   # 120
 print (yCombinator factorialStep 5)           # 120
 
-# const (K) and ap (S) are enough to write every other function: id is
-# ap const const. const leaves its second argument unevaluated.
-print (ap const const 42)                     # 42
+# const (K) and <*> (S) are enough to write every other function: id is
+# const <*> const. const leaves its second argument unevaluated.
+print ((const <*> const) 42)                   # 42
 print (const 42 (head []))                    # 42
 print (compose (*2) (+1) 20)                  # 42
 print (join (+) 21)                           # 42

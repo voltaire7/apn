@@ -12327,6 +12327,8 @@ impl Engine {
                         let k = Rc::new(Value::Native(Native { kind: NativeKind::Named("$returned".into()), arity: 2 }, vec![f]));
                         self.bind(&m, k)?
                     }
+                    // (A function holds its results.)
+                    Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) => composed(f, m),
                     _ => {
                         if self.monad_head(&m).is_none() {
                             return err(format!("map needs an action, a list or a functor, not {}", self.type_name(&m)));
@@ -12355,6 +12357,19 @@ impl Engine {
                         let x = e.run_io(mx.clone())?;
                         Ok(IoStep::Done(e.apply_value(&f, x)?))
                     }));
+                }
+                // (Two functions are given one argument: a function is no monad,
+                // so one in a do-block is one missing an argument.)
+                if matches!(&*mf, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)) {
+                    let g = deferred(move |e| {
+                        let g = e.force(&mx)?;
+                        if !Engine::callable(&g) {
+                            let t = e.type_of(&g)?;
+                            return err(format!("cannot use {} where a -> b is required", show::render(e, &t, false)?));
+                        }
+                        Ok(g)
+                    });
+                    return Ok(Step::Val(shared(mf, g)));
                 }
                 let own = if matches!(&*mf, Value::Pending(_)) { None } else { self.instance("<*>", &[mf.clone(), mx.clone()])? };
                 match own {
@@ -12613,7 +12628,13 @@ fn binds(s: &E) -> bool {
 
 // f \ g: x -> f (g x).
 fn composed(f: V, g: V) -> V {
-    let body = app(var("$f"), app(var("$g"), var("$x")));
+    of_two(f, g, app(var("$f"), app(var("$g"), var("$x"))))
+}
+// x -> f x (g x): S.
+fn shared(f: V, g: V) -> V {
+    of_two(f, g, app(app(var("$f"), var("$x")), app(var("$g"), var("$x"))))
+}
+fn of_two(f: V, g: V, body: E) -> V {
     let env = scope(None, false);
     env.set("$f", f);
     env.set("$g", g);

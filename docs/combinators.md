@@ -23,20 +23,21 @@ std <- import "std"
 | --- | --- | --- |
 | `I` | `id` | `id x = x` |
 | `K` | `const` | `const x y = x` |
-| `S` | `ap` | `ap f g x = f x (g x)` |
+| `S` | the operator `<*>` | `(f <*> g) x = f x (g x)` |
 | `B` | `compose`, or the operator `\` | `compose f g x = f (g x)` |
 | `C` | `flip` | `flip f x y = f y x` |
 | `W` | `join` | `join f x = f x x` |
 | `Y` | `fix` | `fix f = f (fix f)` |
 
-Haskell's `ap` (also `<*>`) and `join` work in any monad, functions included;
-APN's functions are no monad, so here `ap` and `join` are of functions alone.
-The others Haskell has no name for, and they are short enough to write where
+`<*>` and `map` are any functor's, functions included ([monads](semantics.md#monads-and-instances)):
+`map f g` is `compose f g`, and `(/) <$> foldl (+) 0 <*> length` is the average
+of a list. Haskell's `join` works in any monad; functions are none here, so this
+one is of functions alone. The others Haskell has no name for, and they are short enough to write where
 they are used: `KI` is `const id`, `T` is `flip id`, `V` is `x, y, f -> f x y`,
 `M` is `x -> x x`.
 
-`const` and `ap` are enough to write every other one: `id` is
-`ap const const`, `compose` is `ap (const ap) const`. They are the `K` and `S`
+`const` and `<*>` are enough to write every other one: `id` is
+`const <*> const`, `compose` is `const (<*>) <*> const`. They are the `K` and `S`
 every function is made of ([lambda calculus](lambda.md#combinators-what-a-program-means)).
 `const` leaves its discarded argument unevaluated.
 

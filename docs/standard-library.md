@@ -74,7 +74,7 @@ one (`readFile` reads from the working directory).
 | `id x`, `const x ignored` | Identity; ignore the second argument |
 | `compose f g x` | `f (g x)` |
 | `flip f x y` | `f y x` |
-| `ap f g x`, `join f x` | `f x (g x)`; `f x x` |
+| `join f x` | `f x x` |
 | `fix f` | `f (fix f)`, a definition that uses itself as a value |
 | `on f project x y` | Compare/combine projected values |
 | `apply f x`, `twice f x` | Apply once or twice |
