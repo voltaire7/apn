@@ -3,29 +3,8 @@
 Not a description of the language: [semantics](semantics.md) says what
 programs mean. The plan's steps (one rule for functions and types, data as
 lambdas, rules all the way down, the Rust interpreter, static typing) are
-built. This page keeps the one option left and the decisions no other page
-records, so that none is reopened by accident.
-
-## An option: taking functions apart as SK terms
-
-Done: `S` and `K` are what a program means ([combinators](lambda.md)), and
-`apn --sk` runs each function as its tree; closures, the default, compute the
-same faster. Not done, and recorded as an option at the user's wish: if a
-function *is* its tree, a program takes it apart as data, a term being one of
-three constructors:
-
-```apn
-size S = 1
-size K = 1
-size (App f x) = size f + size x
-size (App (App S K) K)      # 3: x -> x
-```
-
-Gains: code as data is every function's own tree, and `==`, `<=`, `&` on
-functions become data operations. Costs: different trees act alike (`S K K`
-and `S K S` are both `x -> x`; APN already accepts this, `(+ 1) == x -> 1 + x`
-is `False`); the translation from `->` becomes observable; names are lost
-unless the source is kept for printing and errors.
+built. This page keeps the decisions no other page records, so that none is
+reopened by accident.
 
 ## Decided
 
@@ -44,6 +23,10 @@ unless the source is kept for printing and errors.
 - **Data is nominal**: a constructed value is made only by its constructor,
   and `==` between unrelated types is a static error. Rejected: Scott equality
   (equal values of different types) and tagged pairs (tags collide).
+- **A function is taken apart as its source**: `Lambda` and `Union` give its
+  code, which `toAST` makes data ([semantics](semantics.md#patterns-variants-and-scope)).
+  Rejected, never built: as its S/K tree (`size (App (App S K) K)` for
+  `x -> x`), which loses the names and shows how `->` is translated.
 - **Surface syntax is not the language**: a rule that only rejects a spelling
   parsing to the same thing (comma spacing, unnecessary parentheses, line
   length) is the linter's, a warning; what decides what parses to what
