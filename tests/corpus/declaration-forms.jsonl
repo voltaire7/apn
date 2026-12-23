@@ -10,5 +10,5 @@
 {"test":"a lambda-valued type name: \"Handler = a -> Int\\nrun (h : Handler) = h 1\\nrun (x -> 2)\"","checked":false,"steps":[{"source":"Handler = a -> Int\nrun (h : Handler) = h 1\nrun (x -> 2)","stdout":"","value":"2"}]}
 {"test":"a lambda-valued type name: \"Handler = a -> Int\\nisType Handler (x -> 2)\"","checked":false,"steps":[{"source":"Handler = a -> Int\nisType Handler (x -> 2)","stdout":"","value":"True"}]}
 {"test":"a type name bound to a pattern lambda is a lambda too","checked":false,"steps":[{"source":"Maker = _ -> Int\nmake (k : Maker) = k []\nmake (_ -> 7)","stdout":"","value":"7"}]}
-{"test":"a new capitalized name with pattern parameters is a definition","checked":false,"steps":[{"source":"Pairs Zero a = []\nPairs (Succ k) a = a :: a :: Pairs k a\nPairs 2 Int","stdout":"","value":"Pairs 2 Int"}]}
+{"test":"a new capitalized name with pattern parameters is a definition","checked":false,"steps":[{"source":"Pairs Z a = []\nPairs (S k) a = a :: a :: Pairs k a\nPairs 2 Int","stdout":"","value":"Pairs 2 Int"}]}
 {"test":"a constructor pattern with a literal binds as a pattern","checked":false,"steps":[{"source":"std <- import \"std\"; [..] = std.option\nSome 1 = Some 1\nSome x = Some 2\nx","stdout":"","value":"2"}]}

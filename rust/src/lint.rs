@@ -197,7 +197,7 @@ mod tests {
         let endless = |s: &str| found(s).into_iter().filter(|d| d.code == "termination").map(|d| d.start.0).collect::<Vec<_>>();
         assert_eq!(endless("loop x = loop x\nup n = up (n + 1)\nspin n = n > 0 ? spin n : 0\ncount n = 1 + count n"), vec![0, 1, 2, 3]);
         let fine = ["down 0 = 0", "down n = down (n - 1)", "len [] = 0", "len (_::xs) = 1 + len xs", "nats n = n :: nats (n + 1)",
-            "fact Zero = 1", "fact (Succ k) = (k + 1) * fact k", "rest xs = null xs ? 0 : rest (tail xs)",
+            "fact Z = 1", "fact (S k) = (k + 1) * fact k", "rest xs = null xs ? 0 : rest (tail xs)",
             "act n = {", "    print n", "    act (n + 1)", "}", "xs = [1,2]", "xs 0 = xs 1", "f g = x -> f g x",
             "body (Lambda p b) = body b"].join("\n");
         assert!(endless(&fine).is_empty());

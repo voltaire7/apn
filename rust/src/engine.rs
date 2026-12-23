@@ -26,7 +26,7 @@ pub const NATIVES: &[(&str, usize)] = &[
     ("intrinsics.match", 2), ("$intersection", 2), ("$returned", 2), ("$mapped", 2), ("$in_monad", 3), ("insert", 2), ("lookup", 2), ("has", 2), ("remove", 2), ("keys", 1), ("values", 1), ("print", 1), ("emit", 1), ("debug", 1), ("compile", 2), ("typeOf", 1), ("isType", 2), ("head", 1),
     ("tail", 1), ("length", 1), ("null", 1), ("iterate", 2), ("enumerate", 1), ("map", 2), ("filter", 2), ("foldl", 3),
     ("foldr", 3), ("take", 2), ("drop", 2), ("zipWith", 3), ("fail", 1),
-    ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("K", 2), ("S", 3), ("intrinsics.bind", 2),
+    ("set", 2), ("while", 2), ("for", 2), ("intrinsics.seq", 2), ("intrinsics.bind", 2),
     ("intrinsics.negate", 1), ("intrinsics.range", 3), ("intrinsics.record", 1), ("intrinsics.ap", 2),
     ("intrinsics.return", 1), ("intrinsics.throw", 1), ("intrinsics.isFunction", 1), ("intrinsics.successor", 1),
     ("intrinsics.tag", 3), ("intrinsics.get", 2), ("intrinsics.with", 3), ("intrinsics.union", 1),
@@ -1694,7 +1694,7 @@ impl Engine {
         if let Some(joined) = self.travelling(name, clauses, env)? {
             return Ok(joined);
         }
-        // (One whose length its index makes, F 0 a = [] and F (Succ k) a =
+        // (One whose length its index makes, F 0 a = [] and F (S k) a =
         // a :: F k a, is a family of lists, known by that length; those
         // counting n are one type, Vect.)
         if upper(name) {
@@ -1832,7 +1832,7 @@ impl Engine {
         if clauses.len() != 2 || clauses.iter().any(|c| c.params.len() != 2) {
             return Ok(None);
         }
-        // (The names a pattern writes, read: Zero is 0, Succ the successor.)
+        // (The names a pattern writes, read: Z is 0, S the successor.)
         let bound = |e: &mut Engine, p: &Pattern| -> Result<Option<V>> {
             match p {
                 Pattern::Constr { tag, .. } => match env.get(tag) {
@@ -2436,7 +2436,7 @@ impl Engine {
 
     // A value's indices in its indexed family: its constructor's result's
     // arguments, its fields' types binding the names they use (VCons a (Vec
-    // k a) -> Vec (Succ k) a: a the head's type, k the tail's index).
+    // k a) -> Vec (S k) a: a the head's type, k the tail's index).
     fn indices(&mut self, v: &V) -> Result<Option<Vec<V>>> {
         let x = self.force(v)?;
         let Value::Variant { tag, fields, family: Some(f) } = &*x else { return Ok(None) };
@@ -6015,10 +6015,10 @@ impl Engine {
                 Value::Variant { tag, fields, .. } => Some((tag.clone(), fields.clone())),
                 Value::Nil => Some(("Nil".into(), vec![])),
                 Value::Cons(h, t) => Some(("Cons".into(), vec![h.clone(), t.clone()])),
-                // (A natural number is Zero or Succ k, read as (n : UInt) converts.)
+                // (A natural number is Z or S k, read as (n : UInt) converts.)
                 Value::Num(n, _) => match numbers::cast_numeric("UInt", n, false) {
-                    Ok(Numeric::Int(k)) if k.is_zero() => Some(("Zero".into(), vec![])),
-                    Ok(Numeric::Int(k)) => Some(("Succ".into(), vec![typed_num(Numeric::Int(k.sub(&BigInt::from_i64(1))), Some("UInt".into()))])),
+                    Ok(Numeric::Int(k)) if k.is_zero() => Some(("Z".into(), vec![])),
+                    Ok(Numeric::Int(k)) => Some(("S".into(), vec![typed_num(Numeric::Int(k.sub(&BigInt::from_i64(1))), Some("UInt".into()))])),
                     _ => None,
                 },
                 _ => None,
@@ -7269,7 +7269,7 @@ impl Engine {
                     // (A function is taken apart by the intrinsics that build
                     // one: Lambda ps b, one clause's patterns and body as code;
                     // Union fs, several clauses' one-clause functions.)
-                    // (A natural number is Succ k, read as (n : UInt) converts:
+                    // (A natural number is S k, read as (n : UInt) converts:
                     // k one less, a UInt.)
                     Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, applied)) if applied.is_empty() && &**n == "intrinsics.successor" => {
                         if args.len() != 1 {
@@ -8063,7 +8063,7 @@ impl Engine {
 
     // The arguments of the clause of a function of lists whose result
     // describes v: each item a type variable binds or a type it is of, the
-    // function's own call the rest, its parameters (Zero, Succ k) built back.
+    // function's own call the rest, its parameters (Z, S k) built back.
     fn run_backwards(&mut self, cf: &Rc<ClauseFn>, v: &V, depth: usize) -> Result<Option<Vec<V>>> {
         if depth > 100_000 {
             return Ok(None);
@@ -11669,13 +11669,6 @@ impl Engine {
                 self.force(&args[0])?;
                 args[1].clone()
             }
-            "K" => args[0].clone(),
-            "S" => {
-                let (f, g, x) = (args[0].clone(), args[1].clone(), args[2].clone());
-                let fx = self.apply_value(&f, x.clone())?;
-                let gx = deferred(move |e| e.apply_value(&g, x));
-                return self.apply(&fx, gx);
-            }
             "intrinsics.range" => {
                 let lo = self.force(&args[0])?;
                 if matches!(&*lo, Value::Type(_)) {
@@ -13546,7 +13539,7 @@ enum Alternative {
 }
 
 // The natives a pattern takes apart, as it does a declared constructor's
-// value: a natural (Succ k), a function or type (Lambda, Union, Refine), a
+// value: a natural (S k), a function or type (Lambda, Union, Refine), a
 // list (::).
 const TAKEN_APART: [&str; 5] = ["intrinsics.successor", "intrinsics.lambda", "intrinsics.union", "intrinsics.refine", "intrinsics.cons"];
 
@@ -13850,7 +13843,7 @@ fn unbound_in(statements: &[TopLevel], env: &Env, e: &mut Engine) -> Option<Stri
     None
 }
 // A declaration's fields name types: its parameters, or names bound.
-// (A variant with a result, VCons a (Vec k a) -> Vec (Succ k) a, binds the
+// (A variant with a result, VCons a (Vec k a) -> Vec (S k) a, binds the
 // indices it names.)
 fn unbound_fields(def: &DataDef, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
     let at = bound.len();
@@ -14311,8 +14304,13 @@ fn tree_value(t: &crate::sk::Tree, here: &Env) -> V {
     match t {
         Tree::Leaf(e) => thunk(e, here),
         Tree::Name(n) => thunk(&var(n), here),
-        Tree::S => Rc::new(Value::Native(Native { kind: NativeKind::Named("S".into()), arity: 3 }, vec![])),
-        Tree::K => Rc::new(Value::Native(Native { kind: NativeKind::Named("K".into()), arity: 2 }, vec![])),
+        // (S f g x is f x (g x), and K x y is x.)
+        Tree::S => run_native(3, |e, args| {
+            let (f, g, x) = (args[0].clone(), args[1].clone(), args[2].clone());
+            let fx = e.apply_value(&f, x.clone())?;
+            e.apply_value(&fx, deferred(move |e| e.apply_value(&g, x)))
+        }),
+        Tree::K => run_native(2, |_, args| Ok(args[0].clone())),
         // (Best effort: a description the tree's scope cannot give decides
         // nothing.)
         Tree::Elaborate(e) => {

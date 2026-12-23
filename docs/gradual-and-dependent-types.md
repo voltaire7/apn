@@ -418,12 +418,12 @@ labelled 2 ++ "!"                      # "few!"
 
 A variant's constructor may say which type it makes, after `->`: its family's
 arguments can then be values, computed from its fields (as Idris writes
-`Nil : Vect Zero a` and `(::) : a -> Vect k a -> Vect (Succ k) a`). `VNil` and
+`Nil : Vect Z a` and `(::) : a -> Vect k a -> Vect (S k) a`). `VNil` and
 `VCons` below are new constructors, so `Vec` is a type of its own; a family
 naming the list's own `Nil` and `Cons` is one of lists, as `Vect` is (below).
 
 ```apn
-Vec n a = VNil -> Vec Zero a | VCons a (Vec k a) -> Vec (Succ k) a
+Vec n a = VNil -> Vec Z a | VCons a (Vec k a) -> Vec (S k) a
 xs = VCons 1 (VCons 2 VNil)
 typeOf xs                         # Vec 2 Int
 typeOf VNil                        # Vec 0 a
@@ -438,7 +438,7 @@ first (VCons x _) = x              # first VNil is a static error
 ```
 
 A family's parameters may also be written as a lambda, as `f = x -> e` is
-`f x = e`: `Vec = n, a -> (VNil -> Vec Zero a | VCons a (Vec k a) -> Vec (Succ k) a)`
+`f x = e`: `Vec = n, a -> (VNil -> Vec Z a | VCons a (Vec k a) -> Vec (S k) a)`
 (or `n -> a -> (...)`) declares the same `Vec`; the constructors stand in the
 parentheses, on one line or each on its own line after a `|`.
 
@@ -457,7 +457,7 @@ app (VCons x r : Vec n a) (ys : Vec m a) = VCons x (app r ys) : Vec (n + m) a
 ```
 
 The checker proves such claims by induction, as Idris does. Indices are sums
-over naturals (`Zero`, `Succ k`, literals, `+`, `*` by a literal). A constructor
+over naturals (`Z`, `S k`, literals, `+`, `*` by a literal). A constructor
 pattern refines its parameter's index: `VNil` makes `n` zero, and `VCons x r`
 makes it one more than `r`'s. A recursive call meets the claim of the clause
 it takes, one case per clause, but only where one argument position shrinks
@@ -502,7 +502,7 @@ values available in the body. `Vector` was renamed `Vect`, which the prelude
 declares as the family of lists counting their elements:
 
 ```apn
-Vect n a = Nil -> Vect Zero a | Cons a (Vect k a) -> Vect (Succ k) a
+Vect n a = Nil -> Vect Z a | Cons a (Vect k a) -> Vect (S k) a
 ```
 
 A family of lists, one whose alternatives are the list's own constructors
@@ -511,11 +511,11 @@ to), is sugar for a type function's clauses: each alternative is the clause
 its result names, so this is
 
 ```apn
-Vect Zero a = Nil
-Vect (Succ k) a = Cons a (Vect k a)
+Vect Z a = Nil
+Vect (S k) a = Cons a (Vect k a)
 ```
 
-and an index is a pattern (`Zero` or `0`, `Succ k` or `k + 1`, a name).
+and an index is a pattern (`Z` or `0`, `S k` or `k + 1`, a name).
 
 `Vect 3 Int` is the type of three `Int`s, and its values are ordinary lists:
 `Vect` is the prelude's `List a = Nil | Cons a (List a)` (see
@@ -524,15 +524,15 @@ Nothing about `Vect` is built in: its length, `n`, is read off its clauses by
 induction (the base clause gives `d` elements, each step `c` more, so the
 length is `c * n + d`), and the runtime and the checker follow any type
 function of lists by that length, even where it is unknown
-(`Vect (n + m) a`). With `Pairs Zero a = []` and
-`Pairs (Succ k) a = a :: a :: Pairs k a` it is `2 * n`: `Pairs 2 Int` is four
+(`Vect (n + m) a`). With `Pairs Z a = []` and
+`Pairs (S k) a = a :: a :: Pairs k a` it is `2 * n`: `Pairs 2 Int` is four
 `Int`s, `(xs : Pairs n a)` given `[1,2,3,4]` binds `n` to 2, an odd-length list
 is a static error where it is known, and `(0 :: 0 :: xs : Pairs (n + 1) Int)`
 checks. Functions of the same length are the same type (one counting `n` is
 `Vect`). A function of lists of another shape (elements of other types, a
 length no `c * n + d` gives) is run backwards in a pattern instead: each
 clause's result is matched as a pattern, the elements' types binding its type
-variables and its parameters (`Zero`, `Succ k`) built back; a value that no clause
+variables and its parameters (`Z`, `S k`) built back; a value that no clause
 describes does not match, and the checker leaves its parameters to the run. In a typed pattern a type's arguments take nothing after them,
 so `(xs : Vect n Int)` and a program's own `(Lst n Int xs)` read alike.
 `(xs : Vect n Int)` constrains the element type explicitly, and `(xs : Vect 3 a)`

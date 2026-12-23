@@ -145,8 +145,6 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("intrinsics.runs", &["a -> Bool"], USE),
     ("intrinsics.bound", &["a -> b -> List c"], USE),
     ("intrinsics.seq", &["a -> b -> b"], USE),
-    ("K", &["a -> b -> a"], USE),
-    ("S", &["(a -> b -> c) -> (a -> b) -> a -> c"], USE),
     ("intrinsics.range", &["a -> b -> c -> List a"], USE),
     ("intrinsics.return", &["a -> m a"], USE),
     ("intrinsics.throw", &["a -> m b"], USE),

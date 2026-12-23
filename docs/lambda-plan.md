@@ -24,7 +24,7 @@ reopened by accident.
   and `==` between unrelated types is a static error. Rejected: Scott equality
   (equal values of different types) and tagged pairs (tags collide).
 - **A function is taken apart as its source**: `Lambda` and `Union` give its
-  code, which `toAST` makes data ([semantics](semantics.md#patterns-variants-and-scope)).
+  code, which `toAST` makes data ([semantics](semantics.md#first-class-types)).
   Rejected, never built: as its S/K tree (`size (App (App S K) K)` for
   `x -> x`), which loses the names and shows how `->` is translated.
 - **Surface syntax is not the language**: a rule that only rejects a spelling

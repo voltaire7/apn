@@ -71,14 +71,20 @@ one (`readFile` reads from the working directory).
 
 | API | Behavior |
 | --- | --- |
-| `id x`, `constant x ignored` | Identity; ignore the second argument |
+| `id x`, `const x ignored` | Identity; ignore the second argument |
 | `compose f g x` | `f (g x)` |
 | `flip f x y` | `f y x` |
+| `ap f g x`, `join f x` | `f x (g x)`; `f x x` |
+| `fix f` | `f (fix f)`, a definition that uses itself as a value |
 | `on f project x y` | Compare/combine projected values |
 | `apply f x`, `twice f x` | Apply once or twice |
 | `pair x y`, `fst pair`, `snd pair` | Two-element lists |
 | `curry f x y`, `uncurry f pair` | Convert between pair and curried arguments |
 | `seq value next` | Demand the outer value, then return `next`; does not deeply force lists |
+
+The classical combinators are these functions under Haskell's names: see
+[combinators](combinators.md) for which is which, self-application and fixed
+points.
 
 ## Representations — `to` and `from` (prelude)
 
@@ -356,14 +362,6 @@ See [the proof, supported subset and primitive boundary](metacircular-evaluator.
 The standard-library native boundary is the conversion between a String's
 text and its characters, `upper`, `lower`, and the I/O primitives `readFile`, `readStdin`, `readLine`, `getArgs`. Sequence search, scans, merge sort, and text splitting,
 joining, replacement and trimming are implemented in APN.
-
-
-## Combinators
-
-The classical combinators (I, K, KI, S, B, C, W, M, T, V, B1, Q, U, Y, Z,
-Theta) and `fix` are the prelude's, with no import: `S` and `K` are given,
-and each other one is a term in them. See [their equations, self-application
-and Haskell's type distinction](combinators.md).
 
 
 ## Input and puzzle utilities — `io`, `search`

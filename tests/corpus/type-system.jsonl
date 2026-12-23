@@ -11,7 +11,7 @@
 {"test":"type system: t = typeOf [x = head [], y = 2]\n[t.y, typeOf [x = 1] == [x : Int]]","checked":false,"steps":[{"source":"t = typeOf [x = head [], y = 2]\n[t.y, typeOf [x = 1] == [x : Int]]","stdout":"","value":"[Int,True]"}]}
 {"test":"type system: Quote = [quote : String]\ntypeOf ([] : Quote)","checked":false,"steps":[{"source":"Quote = [quote : String]\ntypeOf ([] : Quote)","stdout":"","value":"Quote"}]}
 {"test":"type system: typeOf $ sqrt","checked":false,"steps":[{"source":"typeOf $ sqrt","stdout":"","value":"Number -> Number"}]}
-{"test":"type system: typeOf $ Succ","checked":false,"steps":[{"source":"typeOf $ Succ","stdout":"","value":"UInt -> UInt"}]}
+{"test":"type system: typeOf $ S","checked":false,"steps":[{"source":"typeOf $ S","stdout":"","value":"UInt -> UInt"}]}
 {"test":"type system: typeOf $ print","checked":false,"steps":[{"source":"typeOf $ print","stdout":"","value":"a -> IO []"}]}
 {"test":"type system: typeOf $ foldl","checked":false,"steps":[{"source":"typeOf $ foldl","stdout":"","value":"(a -> b -> a) -> a -> List b -> a"}]}
 {"test":"type system: typeOf $ take 2","checked":false,"steps":[{"source":"typeOf $ take 2","stdout":"","value":"List a -> List a"}]}

@@ -40,30 +40,22 @@ error, as only a `Bool` is one.
 ## Natural numbers: `UInt`
 
 ```apn
-UInt = Zero | Succ UInt              # Succ (Succ Zero) is 2
-add Zero m = m
-add (Succ n) m = Succ (add n m)
+UInt = Z | S UInt              # S (S Z) is 2
+add Z m = m
+add (S n) m = S (add n m)
 ```
 
-A `UInt` is stored as a bigint, and `Zero` and `Succ` are its constructors
-(`Zero : UInt = 0` and `Succ = intrinsics.successor` in the prelude):
-`f (Succ k) = k` takes `5` apart as `Succ 4`, `Succ (Succ Zero)` prints `2`, and a pattern
+A `UInt` is stored as a bigint, and `Z` and `S` are its constructors
+(`Z : UInt = 0` and `S = intrinsics.successor` in the prelude):
+`f (S k) = k` takes `5` apart as `S 4`, `S (S Z)` prints `2`, and a pattern
 takes a number as `(n : UInt)` converts it. A natural is
 a list of units, `List []`, its length the only thing it keeps: the two have
-the same shape (`Zero` is `Nil`, `Succ n` is `Cons [] n`).
+the same shape (`Z` is `Nil`, `S n` is `Cons [] n`).
 
-## Functions: `S`, `K` and `Lambda`
+## Functions: `Lambda`
 
-```
-K x y = x
-S f g x = f x (g x)
-```
-
-`S` and `K` are what every function is made of ([combinators](lambda.md)),
-so they are not written in APN: a definition with parameters is a lambda,
-itself made of them. They are built in, and behave exactly as these two
-equations, `g x` computed when `f` uses it; every other combinator is a term
-in them, in the prelude (`I = S K K`).
+What a function is made of is the [lambda calculus](lambda.md#combinators-what-a-program-means)'s
+business; a program sees its code.
 
 ```apn
 Function = Lambda (patterns : List _) (body : List _)   # one clause, as code
@@ -91,7 +83,7 @@ closures, as it stores a `UInt` as a bigint; only it can read a closure's code.
 Nil = []
 Cons = intrinsics.cons
 List a = Nil | Cons a (List a)                                  # the prelude's
-Vect n a = Nil -> Vect Zero a | Cons a (Vect k a) -> Vect (Succ k) a  # the prelude's
+Vect n a = Nil -> Vect Z a | Cons a (Vect k a) -> Vect (S k) a  # the prelude's
 ```
 
 `[]` and `::` only write `Nil` and `Cons` another way. `intrinsics.cons` is
@@ -107,7 +99,7 @@ List Int` and no conversion is needed.
 
 ```apn
 Int = Pos UInt | Neg UInt
-Neg Zero = Pos Zero                  # one zero
+Neg Z = Pos Z                  # one zero
 Fraction (n : Int) (d : Int) = d == 0 ? fail "zero denominator" : lowest n d _
 ```
 
@@ -276,7 +268,7 @@ truthy _ = True
 [] ++ ys = ys
 (x :: xs) ++ ys = x :: (xs ++ ys)
 negate x = 0 - x
-Succ (n : UInt) = n + 1
+S (n : UInt) = n + 1
 ```
 
 A named subtype's value is as true as its base's (`Money 0` is `False`), and

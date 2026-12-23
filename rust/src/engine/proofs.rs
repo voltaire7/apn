@@ -1,6 +1,6 @@
 // Proofs of the indices a function's clauses claim for indexed families
 // (app (VNil : Vec n a) (ys : Vec m a) = ys : Vec (n + m) a). Indices are
-// affine sums over naturals: Zero, Succ k, literals, +, and * by a literal. A
+// affine sums over naturals: Z, S k, literals, +, and * by a literal. A
 // constructor pattern refines its parameter's index (VNil makes n 0; VCons x r
 // makes n one more than r's), and a number is its own index: f 0 = [] claims
 // Vect n for n = 0, f (n - 1) makes n - 1 items. A recursive call whose arguments shrink is
@@ -366,6 +366,8 @@ struct Prover<'a> {
     callees: &'a HashMap<Rc<str>, Vec<Clause>>,
     // Every mention of the function in its clauses is a call.
     direct: bool,
+    // Z and S are the natural numbers' constructors here, not a program's own.
+    naturals: bool,
 }
 
 impl<'a> Prover<'a> {
@@ -382,15 +384,15 @@ impl<'a> Prover<'a> {
         }
         Some(Claim { family, args: args[..args.len() - 1].to_vec(), body: args[args.len() - 1].clone() })
     }
-    // The index an expression names: n (a typed pattern's name), Zero, Succ
+    // The index an expression names: n (a typed pattern's name), Z, S
     // e, literals, +, and * by a literal.
     fn affine(&self, e: &E, env: &mut dyn FnMut(&str) -> Option<Affine>) -> Option<Affine> {
         let e = unwrap(e);
         match &*e {
             Expr::Int(n) => n.to_i64().filter(|n| *n >= 0).map(|n| constant(n as i128)),
-            Expr::Var(n) if &**n == "Zero" => Some(constant(0)),
+            Expr::Var(n) if self.naturals && &**n == "Z" => Some(constant(0)),
             Expr::Var(n) => env(n),
-            Expr::App { f, a, ascribed: false, .. } if head_name(f).as_deref() == Some("Succ") => self.affine(a, env).map(|x| plus(&x, &constant(1), 1)),
+            Expr::App { f, a, ascribed: false, .. } if self.naturals && head_name(f).as_deref() == Some("S") => self.affine(a, env).map(|x| plus(&x, &constant(1), 1)),
             Expr::Binop { op, l, r, .. } if matches!(&**op, "+" | "-" | "*") => {
                 let l = self.affine(l, env)?;
                 let r = self.affine(r, env)?;
@@ -407,7 +409,7 @@ impl<'a> Prover<'a> {
             _ => None,
         }
     }
-    // A constructor's index from its fields' indices (Cons x r: Succ of r's).
+    // A constructor's index from its fields' indices (Cons x r: S of r's).
     fn constructed(&self, w: &mut World, family: &Rc<str>, tag: &str, fields: &[Option<Index>]) -> Index {
         let def = &self.families[family];
         let Some(variant) = def.variants.iter().find(|v| &*v.tag == tag) else { return vec![] };
@@ -877,7 +879,7 @@ fn wrap(s: &str) -> String {
 }
 
 // A family of lists known by its length alone (Vect), as it is declared:
-// T n a = Nil -> T Zero a | Cons a (T k a) -> T (k + step) a.
+// T n a = Nil -> T 0 a | Cons a (T k a) -> T (k + step) a.
 fn counted(name: &Rc<str>, step: usize) -> DataDef {
     let apply = |f: E, a: E| -> E { Rc::new(Expr::App { f, a, ascribed: false, types: false, field: false }) };
     let made = |n: E| apply(apply(var_expr(name), n), var_expr("a"));
@@ -886,7 +888,7 @@ fn counted(name: &Rc<str>, step: usize) -> DataDef {
     DataDef {
         name: name.clone(),
         parameters: vec!["n".into(), "a".into()],
-        variants: vec![variant("Nil", vec![], made(var_expr("Zero"))), variant("Cons", vec![var_expr("a"), made(var_expr("k"))], made(longer))],
+        variants: vec![variant("Nil", vec![], made(Rc::new(Expr::Int(BigInt::from_i64(0))))), variant("Cons", vec![var_expr("a"), made(var_expr("k"))], made(longer))],
         extends: false,
     }
 }
@@ -924,6 +926,10 @@ impl Engine {
     fn bound_to(&mut self, name: &Rc<str>, env: &Env) -> Option<V> {
         let v = env.get(name)?;
         self.with_steps(typed::LOOK_STEPS, |e| e.look(&v)).ok()
+    }
+    fn prelude_naturals(&mut self, env: &Env) -> bool {
+        matches!(self.bound_to(&"Z".into(), env).as_deref(), Some(Value::Num(Numeric::Int(k), _)) if k.is_zero())
+            && matches!(self.bound_to(&"S".into(), env).as_deref(), Some(Value::Native(Native { kind: NativeKind::Named(n), .. }, a)) if a.is_empty() && &**n == "intrinsics.successor")
     }
     // The clauses a function is, as written_clauses gives them, each
     // constructor under its own name.
@@ -1035,7 +1041,7 @@ impl Engine {
             return (None, false);
         }
         // (The index positions of each family: where a constructor's result is
-        // computed, Zero or Succ k, not a parameter passed through.)
+        // computed, Z or S k, not a parameter passed through.)
         let mut positions = HashMap::new();
         for (f, def) in &families {
             let mut at: Vec<usize> = vec![];
@@ -1065,7 +1071,7 @@ impl Engine {
             return (None, false);
         }
         let nothing = HashMap::new();
-        let mut prover = Prover { name: name.clone(), clauses, families, positions, callees: &nothing, direct: false };
+        let mut prover = Prover { name: name.clone(), clauses, families, positions, callees: &nothing, direct: false, naturals: self.prelude_naturals(env) };
         if !clauses.iter().any(|c| prover.claim_of(c).is_some()) {
             return (None, false);
         }

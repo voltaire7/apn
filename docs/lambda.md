@@ -48,11 +48,11 @@ handlers ([data](#data)); a literal pattern is an equality (`0 -> a` is
 | `f = ... g ...`, `g = ... f ...` | `[f,g] = fix (r -> [f = ... r.g ..., g = ... r.f ...])` | [bindings](semantics.md#bindings-and-output) |
 
 A name is bound for its whole scope, so a definition may use itself; the
-prelude's `fix`, or its self-applying `Y` (`Y f` is `f (Y f)`), gives the
-calculus that, with no named recursive call:
+library's `fix` (`fix f` is `f (fix f)`, `std/function`) gives the calculus
+that, with no named recursive call:
 
 ```apn
-fact = Y (f -> n -> n == 0 ? 1 : n * f (n - 1))
+fact = fix (f -> n -> n == 0 ? 1 : n * f (n - 1))
 fact 5                          # 120
 ```
 
@@ -87,11 +87,11 @@ and `[]` is `h -> h.Nil`: `[1,2] [Cons = x -> xs -> x, Nil = 0]` is `1`. A
 record is made from the list of its (key, value) pairs (`intrinsics.record
 [["x", 1]]`), and `r.x` is a lookup in it; a written record is a block's
 bindings and that record of the names they bind. A number is stored as a
-bigint, not as `Succ (Succ Zero)`, but it is that data: `Zero` is
-`h -> h.Zero` and `Succ k` is `h -> h.Succ k`.
+bigint, not as `S (S Z)`, but it is that data: `Z` is
+`h -> h.Z` and `S k` is `h -> h.S k`.
 
 ```apn
-5 [Zero = 0, Succ = k -> k]            # 4
+5 [Z = 0, S = k -> k]            # 4
 [1,2] [Cons = x -> xs -> x, Nil = 0]  # 1
 ```
 
@@ -136,6 +136,10 @@ means:
 K x y   = x
 S f g x = f x (g x)
 ```
+
+These are the calculus's names, not APN's: a program writes them `const` and
+`ap` ([std/function](combinators.md)), and its `S` is the natural number after
+another.
 
 Every lambda is sugar for `S`, `K` and application, by three rules (bracket
 abstraction, `[x] e` read as "`x -> e` without `->`"): `[x] x` is `S K K`;
@@ -190,9 +194,8 @@ and `f == g`.
 
 **Leaves.** What the host supplies (below) is a leaf: a number, a character
 or a string written as a literal (a string is the list of its characters, a
-leaf only for speed), a native, the world. `S` and `K` are leaves too: they
-are built in, the two names everything else is made of, and the prelude's
-other combinators are terms in them (`I = S K K`, `B = S (K S) K`).
+leaf only for speed), a native, the world. `S` and `K` are leaves too, the
+two everything else is made of.
 
 **Patterns.** A function of several clauses (or a match's alternatives, or a
 lambda whose parameter is a pattern) is one lambda over a fresh name per
@@ -237,11 +240,11 @@ What follows from the translation:
   written from, which is the same function told readably.
 - **How it runs.** The interpreter runs lambdas as closures, a faster way to
   compute the same thing, as it stores numbers as integers rather than as
-  `Succ (Succ Zero)`. Whatever it computes must be what the tree computes.
+  `S (S Z)`. Whatever it computes must be what the tree computes.
   `apn --sk` runs the trees instead (`rust/src/sk.rs`, whose test builds
   this page's table; the programs `examples/features.apn`,
   `tests/fixtures/showcase.apn` and others print the same both ways): a function of one clause of names
-  becomes its tree, applied by the built-in `S` and `K`, with each part of its
+  becomes its tree, applied by the host's `S` and `K`, with each part of its
   body that mentions none of its names a leaf; clauses and matches go through
   the table above, and a block of definitions is the lambdas of
   [bindings](#bindings) over one fixed point the host ties as a cycle. A body

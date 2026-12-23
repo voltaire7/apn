@@ -9,54 +9,50 @@ This is the supplied Scheme factorial translated directly into APN. `self`
 replaces `!`, which APN reserves for negation. The definition does not refer to
 `selfFactorial`: recursion comes from passing a function to itself.
 
-```apn
-factorialStep recurse n = n == 0 ? 1 : n * recurse (n - 1)
-Y factorialStep 5      # 120
-Z factorialStep 5      # 120
-Theta factorialStep 5  # 120
-fix factorialStep 5    # 120
-```
-
-The combinators are the prelude's, with no import. `S` and `K` are given
-([intrinsics](intrinsics.md)): they are what every function is made of
-([combinators](lambda.md)). Every other one is a term in them.
-
 ## The classical combinators
 
-There are infinitely many combinators; this is a conventional useful collection,
-not a claim to enumerate all of them. Each one's equation is what it does; its
-definition is how it is made from `S` and `K`.
+A combinator is a function whose body uses only its own parameters. The ones
+Haskell names are in `std/function`, under Haskell's names:
 
-| Name | Equation | Definition |
+```apn
+std <- import "std"
+[..] = std.function
+```
+
+| Classical | APN | Equation |
 | --- | --- | --- |
-| `K` | `K x y = x` | given |
-| `S` | `S f g x = f x (g x)` | given |
-| `I` | `I x = x` | `S K K` |
-| `KI` | `KI x y = y` | `K I` |
-| `B` | `B f g x = f (g x)` | `S (K S) K` |
-| `C` | `C f x y = f y x` | `S (B B S) (K K)` |
-| `W` | `W f x = f x x` | `S S (K I)` |
-| `M` | `M f = f f` | `S I I` |
-| `T` | `T x f = f x` | `C I` |
-| `V` | `V x y f = f x y` | `B C T` |
-| `B1` | `B1 f g x y = f (g x y)` | `B B B` |
-| `Q` | `Q f g x = g (f x)` | `C B` |
-| `U` | `U f = f (f f)` | `S I M` |
-| `Y` | `Y f = f (Y f)`, Curry's | `B M (C B M)` |
-| `Theta` | `Theta f = f (Theta f)`, Turing's | `M (B (S I) M)` |
-| `Z` | `Z f = f (x -> Z f x)` | `B M (C B (C (B S (B K M)) I))` |
+| `I` | `id` | `id x = x` |
+| `K` | `const` | `const x y = x` |
+| `S` | `ap` | `ap f g x = f x (g x)` |
+| `B` | `compose`, or the operator `\` | `compose f g x = f (g x)` |
+| `C` | `flip` | `flip f x y = f y x` |
+| `W` | `join` | `join f x = f x x` |
+| `Y` | `fix` | `fix f = f (fix f)` |
 
-`S K K == I`, since they are one tree. `M M` is the divergent term Omega; it is
-intentionally not evaluated in demonstrations. `K` and `KI` leave their
-discarded argument unevaluated.
+Haskell's `ap` (also `<*>`) and `join` work in any monad, functions included;
+APN's functions are no monad, so here `ap` and `join` are of functions alone.
+The others Haskell has no name for, and they are short enough to write where
+they are used: `KI` is `const id`, `T` is `flip id`, `V` is `x, y, f -> f x y`,
+`M` is `x -> x x`.
+
+`const` and `ap` are enough to write every other one: `id` is
+`ap const const`, `compose` is `ap (const ap) const`. They are the `K` and `S`
+every function is made of ([lambda calculus](lambda.md#combinators-what-a-program-means)).
+`const` leaves its discarded argument unevaluated.
 
 ## Fixed points and laziness
 
-`Y`, `Theta` and `Z` use self-application, not named recursive calls. APN's
-laziness lets `Y` produce values without immediately chasing self-application
-forever. `Z` delays recursive application behind a lambda; APN still evaluates
-it lazily, and `Z` is intended for function-valued fixed points. It is not a
-switch to eager evaluation.
+```apn
+factorialStep recurse n = n == 0 ? 1 : n * recurse (n - 1)
+fix factorialStep 5                       # 120
+yCombinator f = (x -> f (x x)) (x -> f (x x))
+yCombinator factorialStep 5               # 120
+```
+
+`yCombinator`, Curry's `Y`, uses self-application and no recursive binding.
+APN's laziness lets it produce a value without chasing the self-application
+forever, so no variant that delays it (`Z`) is needed. `(x -> x x) (x -> x x)`
+is the divergent term Omega.
 
 `fix` uses a shared lazy knot instead. Its one-element list ensures the binding
 is a memoized value rather than a repeatable application action:
@@ -70,7 +66,7 @@ fix f = {
 take 5 (fix (xs -> 1 :: xs))  # [1,1,1,1,1]
 ```
 
-A fixed point need not terminate: `fix I` has no productive outer value.
+A fixed point need not terminate: `fix id` has no productive outer value.
 Strict recursion still has the host interpreter's bounded evaluation depth.
 
 ## What Haskell can express

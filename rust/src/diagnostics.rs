@@ -607,7 +607,7 @@ fn division(program: &Json, src: &[char]) -> Vec<Found> {
 // Warnings for a function that calls itself with no smaller argument where
 // the call is certainly evaluated: f n = f (n + 1). An argument is smaller
 // when it is part of what a parameter's pattern took apart (xs from x :: xs,
-// k from Succ k), the parameter minus a positive number (n - 1), or tail of
+// k from S k), the parameter minus a positive number (n - 1), or tail of
 // it. A call under a lazy constructor (n :: nats (n + 1)), in another
 // function's argument, a lambda or a block (an action's loop) is not
 // evaluated by the call itself, so it is not reported.
@@ -776,7 +776,7 @@ fn part_names(q: &Json) -> HashSet<String> {
         "as" => part_names(field(q, "left")).union(&part_names(field(q, "right"))).cloned().collect(),
         "typeBind" | "schema" => part_names(field(q, "value")),
         "list" | "cons" | "recPat" => all(q).into_iter().collect(),
-        // A constructor's fields are parts (Succ k, Some x); a numeric type's payload is the whole.
+        // A constructor's fields are parts (S k, Some x); a numeric type's payload is the whole.
         "constr" if numeric_tag(q.get("tag").and_then(Json::str).unwrap_or("")) => HashSet::new(),
         "constr" => all(q).into_iter().collect(),
         _ => HashSet::new(),

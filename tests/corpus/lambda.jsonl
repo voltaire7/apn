@@ -67,17 +67,17 @@
 {"test":"lambdas: { x = 1 }","checked":false,"steps":[{"source":"{ x = 1 }","stdout":"","value":"[\"x\", 1]"}]}
 {"test":"lambdas: { x = 1 }","checked":false,"steps":[{"source":"(x -> [\"x\",x]) 1","stdout":"","value":"[\"x\", 1]"}]}
 {"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"fact n = n == 0 ? 1 : n * fact (n - 1)\nfact 5","stdout":"","value":"120"}]}
-{"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"fact = fix (fact -> n -> n == 0 ? 1 : n * fact (n - 1))\nfact 5","stdout":"","value":"120"}]}
+{"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nfact = fix (fact -> n -> n == 0 ? 1 : n * fact (n - 1))\nfact 5","stdout":"","value":"120"}]}
 {"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"fact n = n == 0 ? 1 : n * fact (n - 1)\nfact 5","stdout":"","value":"120"}]}
-{"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"fact = fix (fact -> n -> n == 0 ? 1 : n * fact (n - 1))\nfact 5","stdout":"","value":"120"}]}
+{"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nfact = fix (fact -> n -> n == 0 ? 1 : n * fact (n - 1))\nfact 5","stdout":"","value":"120"}]}
 {"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"fact n = n == 0 ? 1 : n * fact (n - 1)\nfact 5","stdout":"","value":"120"}]}
-{"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"fact = Y (f -> n -> n == 0 ? 1 : n * f (n - 1))\nfact 5","stdout":"","value":"120"}]}
+{"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ny = compose m (flip compose m)\nfact = y (f -> n -> n == 0 ? 1 : n * f (n - 1))\nfact 5","stdout":"","value":"120"}]}
 {"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"fact n = n == 0 ? 1 : n * fact (n - 1)\nfact 5","stdout":"","value":"120"}]}
-{"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"fact = Y (f -> n -> n == 0 ? 1 : n * f (n - 1))\nfact 5","stdout":"","value":"120"}]}
+{"test":"lambdas: fact n = n == 0 ? 1 : n * fact (n - 1); fact 5","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ny = compose m (flip compose m)\nfact = y (f -> n -> n == 0 ? 1 : n * f (n - 1))\nfact 5","stdout":"","value":"120"}]}
 {"test":"lambdas: even n = n == 0 ? True : odd (n - 1); odd n = n == 0 ? False : even (n - 1); [even 4, odd 4]","checked":false,"steps":[{"source":"even n = n == 0 ? True : odd (n - 1)\nodd n = n == 0 ? False : even (n - 1)\n[even 4, odd 4]","stdout":"","value":"[True,False]"}]}
-{"test":"lambdas: even n = n == 0 ? True : odd (n - 1); odd n = n == 0 ? False : even (n - 1); [even 4, odd 4]","checked":false,"steps":[{"source":"[even,odd] = fix (r -> [\n    even = n -> n == 0 ? True : r.odd (n - 1)\n    odd = n -> n == 0 ? False : r.even (n - 1)\n])\n[even 4, odd 4]","stdout":"","value":"[True,False]"}]}
+{"test":"lambdas: even n = n == 0 ? True : odd (n - 1); odd n = n == 0 ? False : even (n - 1); [even 4, odd 4]","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\n[even,odd] = fix (r -> [\n    even = n -> n == 0 ? True : r.odd (n - 1)\n    odd = n -> n == 0 ? False : r.even (n - 1)\n])\n[even 4, odd 4]","stdout":"","value":"[True,False]"}]}
 {"test":"lambdas: even n = n == 0 ? True : odd (n - 1); odd n = n == 0 ? False : even (n - 1); [even 4, odd 4]","checked":false,"steps":[{"source":"even n = n == 0 ? True : odd (n - 1)\nodd n = n == 0 ? False : even (n - 1)\n[even 4, odd 4]","stdout":"","value":"[True,False]"}]}
-{"test":"lambdas: even n = n == 0 ? True : odd (n - 1); odd n = n == 0 ? False : even (n - 1); [even 4, odd 4]","checked":false,"steps":[{"source":"[even,odd] = fix (r -> [\n    even = n -> n == 0 ? True : r.odd (n - 1)\n    odd = n -> n == 0 ? False : r.even (n - 1)\n])\n[even 4, odd 4]","stdout":"","value":"[True,False]"}]}
+{"test":"lambdas: even n = n == 0 ? True : odd (n - 1); odd n = n == 0 ? False : even (n - 1); [even 4, odd 4]","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\n[even,odd] = fix (r -> [\n    even = n -> n == 0 ? True : r.odd (n - 1)\n    odd = n -> n == 0 ? False : r.even (n - 1)\n])\n[even 4, odd 4]","stdout":"","value":"[True,False]"}]}
 {"test":"lambdas: Box x = _; unbox (Box x) = x; unbox (Box 5)","checked":false,"steps":[{"source":"Box x = _\nunbox (Box x) = x\nunbox (Box 5)","stdout":"","value":"5"}]}
 {"test":"lambdas: Box x = _; unbox (Box x) = x; unbox (Box 5)","checked":false,"steps":[{"source":"box = x -> h -> h.Box x\nunbox b = b [Box = x -> x]\nunbox (box 5)","stdout":"","value":"5"}]}
 {"test":"lambdas: Box x = _; unbox (Box x) = x; unbox (Box 5)","checked":false,"steps":[{"source":"Box x = _\nunbox (Box x) = x\nunbox (Box 5)","stdout":"","value":"5"}]}
@@ -114,14 +114,14 @@
 {"test":"lambdas: 1 < 2 ? 1 : 2","checked":false,"steps":[{"source":"truthy (1 < 2) [True = 1, False = 2]","stdout":"","value":"1"}]}
 {"test":"lambdas: 1 < 2 ? 1 : 2","checked":false,"steps":[{"source":"1 < 2 ? 1 : 2","stdout":"","value":"1"}]}
 {"test":"lambdas: 1 < 2 ? 1 : 2","checked":false,"steps":[{"source":"truthy (1 < 2) [True = 1, False = 2]","stdout":"","value":"1"}]}
-{"test":"lambdas: pred Zero = 0; pred (Succ k) = k; pred 5","checked":false,"steps":[{"source":"pred Zero = 0\npred (Succ k) = k\npred 5","stdout":"","value":"4"}]}
-{"test":"lambdas: pred Zero = 0; pred (Succ k) = k; pred 5","checked":false,"steps":[{"source":"pred n = n [Zero = 0, Succ = k -> k]\npred 5","stdout":"","value":"4"}]}
-{"test":"lambdas: pred Zero = 0; pred (Succ k) = k; pred 5","checked":false,"steps":[{"source":"pred Zero = 0\npred (Succ k) = k\npred 5","stdout":"","value":"4"}]}
-{"test":"lambdas: pred Zero = 0; pred (Succ k) = k; pred 5","checked":false,"steps":[{"source":"pred n = n [Zero = 0, Succ = k -> k]\npred 5","stdout":"","value":"4"}]}
-{"test":"lambdas: pred Zero = 0; pred (Succ k) = k; pred 0","checked":false,"steps":[{"source":"pred Zero = 0\npred (Succ k) = k\npred 0","stdout":"","value":"0"}]}
-{"test":"lambdas: pred Zero = 0; pred (Succ k) = k; pred 0","checked":false,"steps":[{"source":"0 [Zero = 0, Succ = k -> k]","stdout":"","value":"0"}]}
-{"test":"lambdas: pred Zero = 0; pred (Succ k) = k; pred 0","checked":false,"steps":[{"source":"pred Zero = 0\npred (Succ k) = k\npred 0","stdout":"","value":"0"}]}
-{"test":"lambdas: pred Zero = 0; pred (Succ k) = k; pred 0","checked":false,"steps":[{"source":"0 [Zero = 0, Succ = k -> k]","stdout":"","value":"0"}]}
+{"test":"lambdas: pred Z = 0; pred (S k) = k; pred 5","checked":false,"steps":[{"source":"pred Z = 0\npred (S k) = k\npred 5","stdout":"","value":"4"}]}
+{"test":"lambdas: pred Z = 0; pred (S k) = k; pred 5","checked":false,"steps":[{"source":"pred n = n [Z = 0, S = k -> k]\npred 5","stdout":"","value":"4"}]}
+{"test":"lambdas: pred Z = 0; pred (S k) = k; pred 5","checked":false,"steps":[{"source":"pred Z = 0\npred (S k) = k\npred 5","stdout":"","value":"4"}]}
+{"test":"lambdas: pred Z = 0; pred (S k) = k; pred 5","checked":false,"steps":[{"source":"pred n = n [Z = 0, S = k -> k]\npred 5","stdout":"","value":"4"}]}
+{"test":"lambdas: pred Z = 0; pred (S k) = k; pred 0","checked":false,"steps":[{"source":"pred Z = 0\npred (S k) = k\npred 0","stdout":"","value":"0"}]}
+{"test":"lambdas: pred Z = 0; pred (S k) = k; pred 0","checked":false,"steps":[{"source":"0 [Z = 0, S = k -> k]","stdout":"","value":"0"}]}
+{"test":"lambdas: pred Z = 0; pred (S k) = k; pred 0","checked":false,"steps":[{"source":"pred Z = 0\npred (S k) = k\npred 0","stdout":"","value":"0"}]}
+{"test":"lambdas: pred Z = 0; pred (S k) = k; pred 0","checked":false,"steps":[{"source":"0 [Z = 0, S = k -> k]","stdout":"","value":"0"}]}
 {"test":"lambdas: first [] = 0; first (x :: _) = x; first [7,8]","checked":false,"steps":[{"source":"first [] = 0\nfirst (x :: _) = x\nfirst [7,8]","stdout":"","value":"7"}]}
 {"test":"lambdas: first [] = 0; first (x :: _) = x; first [7,8]","checked":false,"steps":[{"source":"first xs = xs [Cons = x -> rest -> x, Nil = 0]\nfirst [7,8]","stdout":"","value":"7"}]}
 {"test":"lambdas: first [] = 0; first (x :: _) = x; first [7,8]","checked":false,"steps":[{"source":"first [] = 0\nfirst (x :: _) = x\nfirst [7,8]","stdout":"","value":"7"}]}
@@ -146,10 +146,10 @@
 {"test":"lambdas: t = h -> h.True; t [True = 1, False = 2]","checked":false,"steps":[{"source":"True [True = 1, False = 2]","stdout":"","value":"1"}]}
 {"test":"lambdas: t = h -> h.True; t [True = 1, False = 2]","checked":false,"steps":[{"source":"t = h -> h.True\nt [True = 1, False = 2]","stdout":"","value":"1"}]}
 {"test":"lambdas: t = h -> h.True; t [True = 1, False = 2]","checked":false,"steps":[{"source":"True [True = 1, False = 2]","stdout":"","value":"1"}]}
-{"test":"lambdas: Succ k = 5; k","checked":false,"steps":[{"source":"Succ k = 5\nk","stdout":"","value":"4"}]}
-{"test":"lambdas: Succ k = 5; k","checked":false,"steps":[{"source":"pred (Succ k) = k\npred 5","stdout":"","value":"4"}]}
-{"test":"lambdas: Succ k = 5; k","checked":false,"steps":[{"source":"Succ k = 5\nk","stdout":"","value":"4"}]}
-{"test":"lambdas: Succ k = 5; k","checked":false,"steps":[{"source":"pred (Succ k) = k\npred 5","stdout":"","value":"4"}]}
+{"test":"lambdas: S k = 5; k","checked":false,"steps":[{"source":"S k = 5\nk","stdout":"","value":"4"}]}
+{"test":"lambdas: S k = 5; k","checked":false,"steps":[{"source":"pred (S k) = k\npred 5","stdout":"","value":"4"}]}
+{"test":"lambdas: S k = 5; k","checked":false,"steps":[{"source":"S k = 5\nk","stdout":"","value":"4"}]}
+{"test":"lambdas: S k = 5; k","checked":false,"steps":[{"source":"pred (S k) = k\npred 5","stdout":"","value":"4"}]}
 {"test":"lambdas: Lambda ps b = x, y -> x; length ps","checked":false,"steps":[{"source":"Lambda ps b = x, y -> x\nlength ps","stdout":"","value":"2"}]}
 {"test":"lambdas: Lambda ps b = x, y -> x; length ps","checked":false,"steps":[{"source":"2","stdout":"","value":"2"}]}
 {"test":"lambdas: Lambda ps b = x, y -> x; length ps","checked":false,"steps":[{"source":"Lambda ps b = x, y -> x\nlength ps","stdout":"","value":"2"}]}
@@ -159,9 +159,9 @@
 {"test":"lambdas: intrinsics.seq 5 \"ok\"","checked":false,"steps":[{"source":"intrinsics.seq 5 \"ok\"","stdout":"","value":"\"ok\""}]}
 {"test":"lambdas: intrinsics.seq 5 \"ok\"","checked":false,"steps":[{"source":"seq a b = a ~ [Lambda _ _ -> b, _ -> b]\nseq 5 \"ok\"","stdout":"","value":"\"ok\""}]}
 {"test":"lambdas: (x -> x) 5","checked":false,"steps":[{"source":"(x -> x) 5","stdout":"","value":"5"}]}
-{"test":"lambdas: (x -> x) 5","checked":false,"steps":[{"source":"S K K 5","stdout":"","value":"5"}]}
+{"test":"lambdas: (x -> x) 5","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nap const const 5","stdout":"","value":"5"}]}
 {"test":"lambdas: (x -> x) 5","checked":false,"steps":[{"source":"(x -> x) 5","stdout":"","value":"5"}]}
-{"test":"lambdas: (x -> x) 5","checked":false,"steps":[{"source":"S K K 5","stdout":"","value":"5"}]}
+{"test":"lambdas: (x -> x) 5","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nap const const 5","stdout":"","value":"5"}]}
 {"test":"a program's get: get x k = \"http\"; [True [True = 1, False = 2], 1 < 2 ? \"y\" : \"n\", [1,2] 0]","checked":false,"steps":[{"source":"get x k = \"http\"\n[True [True = 1, False = 2], 1 < 2 ? \"y\" : \"n\", [1,2] 0]","stdout":"","value":"[1, \"y\", \"http\"]"}]}
 {"test":"a program's get: get x k = \"http\"; [True [True = 1, False = 2], 1 < 2 ? \"y\" : \"n\", [1,2] 0]","checked":false,"steps":[{"source":"get x k = \"http\"\n[True [True = 1, False = 2], 1 < 2 ? \"y\" : \"n\", [1,2] 0]","stdout":"","value":"[1, \"y\", \"http\"]"}]}
 {"test":"a program's get: [..] <- import \"std/option\"; get x k = \"http\"; Some 1 [Some = y -> y, None = 0]","checked":false,"steps":[{"source":"[..] <- import \"std/option\"\nget x k = \"http\"\nSome 1 [Some = y -> y, None = 0]","stdout":"","value":"1"}]}

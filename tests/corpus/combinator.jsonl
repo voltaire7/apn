@@ -1,32 +1,32 @@
-{"test":"combinator: I 42","checked":false,"steps":[{"source":"I 42","stdout":"","value":"42"}]}
-{"test":"combinator: K 42 (head [])","checked":false,"steps":[{"source":"K 42 (head [])","stdout":"","value":"42"}]}
-{"test":"combinator: KI (head []) 42","checked":false,"steps":[{"source":"KI (head []) 42","stdout":"","value":"42"}]}
-{"test":"combinator: S (x, y -> [x,y]) (+1) 4","checked":false,"steps":[{"source":"S (x, y -> [x,y]) (+1) 4","stdout":"","value":"[4,5]"}]}
-{"test":"combinator: S K K 42","checked":false,"steps":[{"source":"S K K 42","stdout":"","value":"42"}]}
-{"test":"combinator: B (*2) (+1) 20","checked":false,"steps":[{"source":"B (*2) (+1) 20","stdout":"","value":"42"}]}
-{"test":"combinator: C (x, y -> [x,y]) 1 2","checked":false,"steps":[{"source":"C (x, y -> [x,y]) 1 2","stdout":"","value":"[2,1]"}]}
-{"test":"combinator: W (x, y -> [x,y]) 4","checked":false,"steps":[{"source":"W (x, y -> [x,y]) 4","stdout":"","value":"[4,4]"}]}
-{"test":"combinator: M (x -> 42)","checked":false,"steps":[{"source":"M (x -> 42)","stdout":"","value":"42"}]}
-{"test":"combinator: T 21 (*2)","checked":false,"steps":[{"source":"T 21 (*2)","stdout":"","value":"42"}]}
-{"test":"combinator: V 20 22 (+)","checked":false,"steps":[{"source":"V 20 22 (+)","stdout":"","value":"42"}]}
-{"test":"combinator: B1 (*2) (+) 10 11","checked":false,"steps":[{"source":"B1 (*2) (+) 10 11","stdout":"","value":"42"}]}
-{"test":"combinator: Q (+1) (*2) 20","checked":false,"steps":[{"source":"Q (+1) (*2) 20","stdout":"","value":"42"}]}
-{"test":"combinator: U (x -> 42)","checked":false,"steps":[{"source":"U (x -> 42)","stdout":"","value":"42"}]}
-{"test":"combinator: fix (ignored -> 42)","checked":false,"steps":[{"source":"fix (ignored -> 42)","stdout":"","value":"42"}]}
-{"test":"combinator: take 4 (fix (xs -> 1 :: xs))","checked":false,"steps":[{"source":"take 4 (fix (xs -> 1 :: xs))","stdout":"","value":"[1,1,1,1]"}]}
-{"test":"combinator: take 4 (Y (xs -> 1 :: xs))","checked":false,"steps":[{"source":"take 4 (Y (xs -> 1 :: xs))","stdout":"","value":"[1,1,1,1]"}]}
-{"test":"combinator: take 4 (Theta (xs -> 1 :: xs))","checked":false,"steps":[{"source":"take 4 (Theta (xs -> 1 :: xs))","stdout":"","value":"[1,1,1,1]"}]}
+{"test":"combinator: id 42","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nid 42","stdout":"","value":"42"}]}
+{"test":"combinator: const 42 (head [])","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nconst 42 (head [])","stdout":"","value":"42"}]}
+{"test":"combinator: ki = const id\nki (head []) 42","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nki = const id\nki (head []) 42","stdout":"","value":"42"}]}
+{"test":"combinator: ap (x, y -> [x,y]) (+1) 4","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nap (x, y -> [x,y]) (+1) 4","stdout":"","value":"[4,5]"}]}
+{"test":"combinator: ap const const 42","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nap const const 42","stdout":"","value":"42"}]}
+{"test":"combinator: compose (*2) (+1) 20","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\ncompose (*2) (+1) 20","stdout":"","value":"42"}]}
+{"test":"combinator: flip (x, y -> [x,y]) 1 2","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nflip (x, y -> [x,y]) 1 2","stdout":"","value":"[2,1]"}]}
+{"test":"combinator: join (x, y -> [x,y]) 4","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\njoin (x, y -> [x,y]) 4","stdout":"","value":"[4,4]"}]}
+{"test":"combinator: m = ap id id\nm (x -> 42)","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\nm (x -> 42)","stdout":"","value":"42"}]}
+{"test":"combinator: t = flip id\nt 21 (*2)","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nt = flip id\nt 21 (*2)","stdout":"","value":"42"}]}
+{"test":"combinator: v = compose flip (flip id)\nv 20 22 (+)","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nv = compose flip (flip id)\nv 20 22 (+)","stdout":"","value":"42"}]}
+{"test":"combinator: b1 = compose compose compose\nb1 (*2) (+) 10 11","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nb1 = compose compose compose\nb1 (*2) (+) 10 11","stdout":"","value":"42"}]}
+{"test":"combinator: q = flip compose\nq (+1) (*2) 20","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nq = flip compose\nq (+1) (*2) 20","stdout":"","value":"42"}]}
+{"test":"combinator: m = ap id id\nu = ap id m\nu (x -> 42)","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\nu = ap id m\nu (x -> 42)","stdout":"","value":"42"}]}
+{"test":"combinator: fix (ignored -> 42)","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nfix (ignored -> 42)","stdout":"","value":"42"}]}
+{"test":"combinator: take 4 (fix (xs -> 1 :: xs))","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\ntake 4 (fix (xs -> 1 :: xs))","stdout":"","value":"[1,1,1,1]"}]}
+{"test":"combinator: m = ap id id\ny = compose m (flip compose m)\ntake 4 (y (xs -> 1 :: xs))","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ny = compose m (flip compose m)\ntake 4 (y (xs -> 1 :: xs))","stdout":"","value":"[1,1,1,1]"}]}
+{"test":"combinator: m = ap id id\ntheta = m (compose (ap id) m)\ntake 4 (theta (xs -> 1 :: xs))","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ntheta = m (compose (ap id) m)\ntake 4 (theta (xs -> 1 :: xs))","stdout":"","value":"[1,1,1,1]"}]}
 {"test":"combinator: (self -> n -> self self n) (self -> n -> n == 0 ? 1 : n * self self (n - 1)) 5","checked":false,"steps":[{"source":"(self -> n -> self self n) (self -> n -> n == 0 ? 1 : n * self self (n - 1)) 5","stdout":"","value":"120"}]}
-{"test":"combinator: Y (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","checked":false,"steps":[{"source":"Y (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","stdout":"","value":"1"}]}
-{"test":"combinator: Y (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","checked":false,"steps":[{"source":"Y (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","stdout":"","value":"720"}]}
-{"test":"combinator: Y (recurse, x, y -> x + y) 20 22","checked":false,"steps":[{"source":"Y (recurse, x, y -> x + y) 20 22","stdout":"","value":"42"}]}
-{"test":"combinator: Z (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","checked":false,"steps":[{"source":"Z (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","stdout":"","value":"1"}]}
-{"test":"combinator: Z (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","checked":false,"steps":[{"source":"Z (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","stdout":"","value":"720"}]}
-{"test":"combinator: Z (recurse, x, y -> x + y) 20 22","checked":false,"steps":[{"source":"Z (recurse, x, y -> x + y) 20 22","stdout":"","value":"42"}]}
-{"test":"combinator: Theta (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","checked":false,"steps":[{"source":"Theta (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","stdout":"","value":"1"}]}
-{"test":"combinator: Theta (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","checked":false,"steps":[{"source":"Theta (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","stdout":"","value":"720"}]}
-{"test":"combinator: Theta (recurse, x, y -> x + y) 20 22","checked":false,"steps":[{"source":"Theta (recurse, x, y -> x + y) 20 22","stdout":"","value":"42"}]}
-{"test":"combinator: fix (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","checked":false,"steps":[{"source":"fix (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","stdout":"","value":"1"}]}
-{"test":"combinator: fix (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","checked":false,"steps":[{"source":"fix (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","stdout":"","value":"720"}]}
-{"test":"combinator: fix (recurse, x, y -> x + y) 20 22","checked":false,"steps":[{"source":"fix (recurse, x, y -> x + y) 20 22","stdout":"","value":"42"}]}
-{"test":"the combinators are S and K","checked":false,"steps":[{"source":"I == S K K","stdout":"","value":"True"},{"source":"B == S (K S) K","stdout":"","value":"True"},{"source":"typeOf K","stdout":"","value":"a -> b -> a"}]}
+{"test":"combinator: m = ap id id\ny = compose m (flip compose m)\ny (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ny = compose m (flip compose m)\ny (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","stdout":"","value":"1"}]}
+{"test":"combinator: m = ap id id\ny = compose m (flip compose m)\ny (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ny = compose m (flip compose m)\ny (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","stdout":"","value":"720"}]}
+{"test":"combinator: m = ap id id\ny = compose m (flip compose m)\ny (recurse, x, y -> x + y) 20 22","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ny = compose m (flip compose m)\ny (recurse, x, y -> x + y) 20 22","stdout":"","value":"42"}]}
+{"test":"combinator: m = ap id id\nz = compose m (flip compose (flip (compose ap (compose const m)) id))\nz (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\nz = compose m (flip compose (flip (compose ap (compose const m)) id))\nz (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","stdout":"","value":"1"}]}
+{"test":"combinator: m = ap id id\nz = compose m (flip compose (flip (compose ap (compose const m)) id))\nz (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\nz = compose m (flip compose (flip (compose ap (compose const m)) id))\nz (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","stdout":"","value":"720"}]}
+{"test":"combinator: m = ap id id\nz = compose m (flip compose (flip (compose ap (compose const m)) id))\nz (recurse, x, y -> x + y) 20 22","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\nz = compose m (flip compose (flip (compose ap (compose const m)) id))\nz (recurse, x, y -> x + y) 20 22","stdout":"","value":"42"}]}
+{"test":"combinator: m = ap id id\ntheta = m (compose (ap id) m)\ntheta (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ntheta = m (compose (ap id) m)\ntheta (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","stdout":"","value":"1"}]}
+{"test":"combinator: m = ap id id\ntheta = m (compose (ap id) m)\ntheta (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ntheta = m (compose (ap id) m)\ntheta (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","stdout":"","value":"720"}]}
+{"test":"combinator: m = ap id id\ntheta = m (compose (ap id) m)\ntheta (recurse, x, y -> x + y) 20 22","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nm = ap id id\ntheta = m (compose (ap id) m)\ntheta (recurse, x, y -> x + y) 20 22","stdout":"","value":"42"}]}
+{"test":"combinator: fix (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nfix (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 0","stdout":"","value":"1"}]}
+{"test":"combinator: fix (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nfix (recurse, n -> n == 0 ? 1 : n * recurse (n - 1)) 6","stdout":"","value":"720"}]}
+{"test":"combinator: fix (recurse, x, y -> x + y) 20 22","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nfix (recurse, x, y -> x + y) 20 22","stdout":"","value":"42"}]}
+{"test":"every combinator is made of ap and const","checked":false,"steps":[{"source":"std <- import \"std\"\n[..] = std.function\nskk = ap const const\n[skk 42, id 42]","stdout":"","value":"[42,42]"},{"source":"ap (const ap) const (* 2) (+ 1) 20 == compose (* 2) (+ 1) 20","stdout":"","value":"True"},{"source":"typeOf const","stdout":"","value":"a -> b -> a"}]}

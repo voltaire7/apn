@@ -3234,7 +3234,7 @@ impl Parser {
         }
         let listed: Vec<&Variant> = variants.iter().filter(|v| &*v.tag == "[]" || &*v.tag == "::").collect();
         if !listed.is_empty() && (listed.len() < variants.len() || (listed.iter().any(|v| v.result.is_none()) && listed.iter().any(|v| v.result.is_some()))) {
-            return Err(self.err(format!("a family of lists has only [] and x :: rest, each saying its index: {} n a = [] -> {} Zero a | a :: {} k a -> {} (Succ k) a", name, name, name, name)));
+            return Err(self.err(format!("a family of lists has only [] and x :: rest, each saying its index: {} n a = [] -> {} Z a | a :: {} k a -> {} (S k) a", name, name, name, name)));
         }
         Ok(variants)
     }
