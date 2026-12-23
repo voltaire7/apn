@@ -19,8 +19,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
-// The fewest scopes there are when a collection runs.
-const FEWEST: usize = 50_000;
+// The fewest scopes there are when a collection runs: few enough that reading
+// them finds them in the processor's cache, where waiting for more is slower.
+const FEWEST: usize = 2_000;
 
 // The scopes there are, each at its place, and the places free. (A scope
 // leaves when it is freed: a loop that keeps nothing never needs collecting.)
@@ -68,7 +69,9 @@ pub fn due() -> bool {
 pub fn after(more: usize) {
     // (A collection makes scopes too: they call for no other.)
     DUE.set(false);
-    MADE.with_borrow(|made| NEXT.set(made.scopes.len() - made.free.len() + FEWEST.max(more)));
+    // (A collection looks at each place there ever was, a small part of what
+    // reading a scope takes.)
+    MADE.with_borrow(|made| NEXT.set(made.scopes.len() - made.free.len() + FEWEST.max(more).max(made.scopes.len() / 256)));
 }
 
 // A value that is also the code it was written as: a record (its key), or a
@@ -471,8 +474,8 @@ pub fn collect(running: bool, selects: bool, records: &mut Records) {
     reach((0..g.nodes.len()).filter(|n| g.held[*n] > 0).collect(), &mut live);
     let (kept, lost): (Vec<_>, Vec<_>) = std::mem::take(&mut g.codes).into_iter().partition(|(n, _, _)| live[*n]);
     reach(kept.iter().map(|(_, _, scope)| *scope).collect(), &mut live);
-    // (As many as was read of what stays: reading
-    // that again costs no more than making those scopes did.)
+    // (As many as was read of what stays, settling and counting: reading that
+    // again costs no more than making those scopes did.)
     let stays: usize = (0..live.len()).filter(|n| live[*n]).map(|n| g.read[n]).sum();
     g.emptied = Some(Default::default());
     for n in 0..live.len() {
@@ -498,7 +501,7 @@ pub fn collect(running: bool, selects: bool, records: &mut Records) {
     }
     drop(scopes);
     records.retain(|_, (r, _, _)| r.strong_count() > 0);
-    after(stays);
+    after(2 * stays);
 }
 
 #[cfg(test)]
