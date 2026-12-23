@@ -18,7 +18,7 @@ continuation-lines.jsonl 1-8
 conversion.jsonl 1-29
 core.jsonl 1-208
 declaration-forms.jsonl 1-14
-default-checking.jsonl 1-106 108-140 142-570 572-933 935-952 954-1167
+default-checking.jsonl 1-106 108-140 142-570 572-933 935-952 954-1169
 direct.jsonl 1-945
 do.jsonl 1-40
 dollar-format.jsonl 1-21
@@ -87,7 +87,7 @@ scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
 semantics.jsonl 1-184
 single-field-assignment.jsonl 1-9
-sk.jsonl 1-14
+sk.jsonl 1-15
 slot-replacement.jsonl 1-14
 standard-library.jsonl 1-135
 std-import.jsonl 1-12

@@ -244,6 +244,10 @@ pub enum Pending {
 pub enum Thunk {
     Pending(E, Env),
     Deferred(Box<dyn FnOnce(&mut crate::engine::Engine) -> Result<V>>),
+    // A field, as a member of the type its value's type gives it.
+    As(V, V),
+    // A tree's value (--sk), read as that of the expression it is made from.
+    Read(V, E, Env),
     // A cons's tail, checked to be a list when it is read.
     Tail(V),
     Busy,

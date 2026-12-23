@@ -1537,22 +1537,28 @@ impl Engine {
     }
     // The types of its fields, given the type's arguments.
     pub(super) fn variant_types(&mut self, family: &Rc<Family>, n: usize, arguments: &[V]) -> Vec<V> {
+        family.def.variants[n].fields.iter().map(|f| self.field_type(family, f, arguments)).collect()
+    }
+    pub(super) fn field_type(&mut self, family: &Rc<Family>, field: &E, arguments: &[V]) -> V {
         let env = scope(Some(&family.env), false);
         for (i, p) in family.def.parameters.iter().enumerate() {
-            let t = arguments.get(i).cloned().unwrap_or_else(|| self.fresh_var());
+            // (Computed: a tree's parts would each hold the scope of the type
+            // of the one above.)
+            let t = match arguments.get(i) {
+                Some(t) => self.force(t).unwrap_or_else(|_| t.clone()),
+                None => self.fresh_var(),
+            };
             env.set(p, t);
         }
-        family.def.variants[n].fields.iter().map(|spec| {
-            let written = self.eval(&parser::bare_type(spec), &env).and_then(|t| match self.function_type(&t)? {
-                Some(f) => Ok(f),
-                None => self.force(&t),
-            });
-            // (Box x = _ holds any value: its parameter is the field's.)
-            match written {
-                Ok(t) if matches!(&*t, Value::Type(_) | Value::Record(_)) => t,
-                _ => self.fresh_var(),
-            }
-        }).collect()
+        let written = self.eval(&parser::bare_type(field), &env).and_then(|t| match self.function_type(&t)? {
+            Some(f) => Ok(f),
+            None => self.force(&t),
+        });
+        // (Box x = _ holds any value: its parameter is the field's.)
+        match written {
+            Ok(t) if self.is_type_value(&t).unwrap_or(false) => t,
+            _ => self.fresh_var(),
+        }
     }
     fn mentions_parameter(&self, t: &Term) -> bool {
         let Some(c) = &self.checking else { return false };

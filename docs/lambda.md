@@ -252,7 +252,10 @@ What follows from the translation:
   binding, a written record, a definition starting a new version of a name)
   runs as a closure. A function given only some of its arguments is the run's,
   so it shows as written (`add 1` is `y -> 1 + y`), and runs as its tree once
-  given all of them. What the checker decided of a part's value (an undecided
+  given all of them. A call in tail position takes no more stack, as in a
+  closure; an argument nothing reads stays the tree computing it, so an
+  accumulator (`go (n - 1) (a + 1)`) nests one sum in another until it is read,
+  which past some ten thousand is too deep. What the checker decided of a part's value (an undecided
   `return`'s monad, a `String`'s name) is a host function applied to it in the
   tree, as Haskell passes type classes.
 

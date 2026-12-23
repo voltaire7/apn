@@ -603,7 +603,8 @@ None = None                # pattern assertion
 
 Type parameters are retained and supplied by type application. `typeOf` reports a
 value's narrowest type: its fields decide the parameters they name, demanding
-them (`typeOf (Some 123)` is `Option Int`, `typeOf (Box [1])` is `Box [Int]`),
+them (`typeOf (Some 123)` is `Option Int`, `typeOf (Box [1])` is `Box [Int]`,
+and with `Cell a = Mk (List a) | Nothing`, `typeOf (Mk [1])` is `Cell Int`),
 and one nothing decides is a type variable (`typeOf None` is `Option a`).
 Explicit specialization retains its arguments: `typeOf (None : Option Int)` is
 `Option Int`, which is not `Option` (a function of a type). Different type arguments produce
@@ -614,7 +615,9 @@ follows: with `Shape = Circle Float | Square Float`, `Circle 2` holds `2.0`;
 with `Byte = MkByte UInt8 | NoByte`, `MkByte 300` is a static range error,
 also when the value comes from a variable or from another function's
 parameter (`mk x = MkByte x` rejects `mk 300`). A field that is a type
-parameter (`Some value`) holds its value unchanged. Grouped and structural payload types compose:
+parameter (`Some value`) holds its value unchanged. A type given arguments
+types every field that names its parameters, inside other types too:
+`Mk ["a"]` is no `Cell Int`, and `Mk [1] : Cell Float` holds `[1.0]`. Grouped and structural payload types compose:
 `Tree a = Branch [a] | Leaf a`. A record alias is a type like any other, also as
 a type's argument (`Path (List Point)`, `Got (Result Point String)` with
 `Point = [x : Float, y : Float]`), and a field may name a module's type

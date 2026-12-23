@@ -227,6 +227,7 @@ impl Graph<'_> {
                 match cell.try_borrow().as_deref() {
                     Ok(Thunk::Pending(_, env)) => self.scope(env),
                     Ok(Thunk::Tail(x)) => self.field(x),
+                    Ok(Thunk::As(t, x)) => [t, x].into_iter().for_each(|x| self.value(x)),
                     Ok(Thunk::Done(x)) => self.value(x),
                     _ => {}
                 }

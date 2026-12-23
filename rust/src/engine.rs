@@ -4450,8 +4450,7 @@ impl Engine {
                         return Err(error);
                     }
                     (Err(error), _) if error.kind == Kind::Unknown && error.typed.is_some() => {
-                        let again = error.clone();
-                        *cell.borrow_mut() = Thunk::Deferred(Box::new(move |_| Err(again)));
+                        *cell.borrow_mut() = failed_thunk(&error);
                         return Err(error);
                     }
                     // (The value whose computing spent the check's budget is
@@ -4459,8 +4458,7 @@ impl Engine {
                     (Err(error), started) if spent(&error) && self.took_most(started) => {
                         let t = self.fresh_var();
                         let error = typed::unknown_of(t);
-                        let again = error.clone();
-                        *cell.borrow_mut() = Thunk::Deferred(Box::new(move |_| Err(again)));
+                        *cell.borrow_mut() = failed_thunk(&error);
                         return Err(error);
                     }
                     (Ok((Err(error), _)) | Err(error), _) => {
@@ -4483,7 +4481,7 @@ impl Engine {
                         return Err(error);
                     }
                 },
-                Thunk::Deferred(f) => match {
+                state @ (Thunk::Deferred(_) | Thunk::Read(..) | Thunk::As(..)) => match {
                     // (A value computed once is no part of the look that asks
                     // for it: it is computed on the statement's budget, as
                     // reading it would, so a small budget running out cannot
@@ -4498,9 +4496,7 @@ impl Engine {
                     if let Some((_, _, outer)) = lifted {
                         self.budget = outer;
                     }
-                    self.depth += 1;
-                    let r = f(self).and_then(|x| self.reference(&x));
-                    self.depth -= 1;
+                    let r = self.turns(state);
                     if let (Some((bounded, looking, _)), Some(c)) = (lifted, &mut self.checking) {
                         c.bounded = bounded;
                         c.looking = looking;
@@ -4511,9 +4507,7 @@ impl Engine {
                 } {
                     Ok(x) => x,
                     Err(error) => {
-                        // (A failed deferred value fails again where it is read.)
-                        let e2 = error.clone();
-                        *cell.borrow_mut() = Thunk::Deferred(Box::new(move |_| Err(e2)));
+                        *cell.borrow_mut() = failed_thunk(&error);
                         return Err(error);
                     }
                 },
@@ -4521,6 +4515,64 @@ impl Engine {
             *cell.borrow_mut() = Thunk::Done(computed.clone());
             return Ok(computed);
         }
+    }
+
+    // What a deferred value or a tree's comes to. One giving another is
+    // followed here, so a loop in tail position (--sk) takes no more stack at
+    // each turn; an undecided value is read as the last expression met, then
+    // as the first, as eval reads one.
+    fn turns(&mut self, mut state: Thunk) -> Result<V> {
+        let mut waiting: Vec<V> = vec![];
+        let (mut first, mut last) = (None, None);
+        self.depth += 1;
+        let mut r = loop {
+            let next = match state {
+                Thunk::Read(x, e, env) => {
+                    if first.is_none() { first = Some((e, env)) } else { last = Some((e, env)) }
+                    x
+                }
+                Thunk::Deferred(f) => match f(self) {
+                    Ok(x) => x,
+                    Err(error) => break Err(error),
+                },
+                Thunk::As(t, x) => match self.ascribe(&t, x) {
+                    Ok(x) => x,
+                    Err(error) => break Err(error),
+                },
+                _ => unreachable!("only these are followed"),
+            };
+            match &*next {
+                Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Deferred(_) | Thunk::Read(..) | Thunk::As(..)) => {
+                    state = std::mem::replace(&mut *cell.borrow_mut(), Thunk::Busy);
+                }
+                _ => break self.reference(&next),
+            }
+            // (One nothing else holds is never read again.)
+            if Rc::strong_count(&next) > 1 {
+                waiting.push(next);
+            }
+        };
+        self.depth -= 1;
+        for (e, env) in [last, first].into_iter().flatten() {
+            r = match r {
+                Ok(x) if matches!(&*x, Value::Pending(_)) => match self.decided(x.clone(), &e, &env) {
+                    // (Best effort: a description the tree's scope cannot
+                    // give decides nothing.)
+                    Err(e) if matches!(e.kind, Kind::Runtime | Kind::Type) => Ok(x),
+                    r => r,
+                },
+                r => r,
+            };
+        }
+        for w in waiting {
+            if let Value::Thunk(cell, _) = &*w {
+                *cell.borrow_mut() = match &r {
+                    Ok(x) => Thunk::Done(x.clone()),
+                    Err(error) => failed_thunk(error),
+                };
+            }
+        }
+        r
     }
 
     fn lookup(&self, name: &str, env: &Env) -> Result<V> {
@@ -5572,7 +5624,7 @@ impl Engine {
                         for x in args {
                             g = self.apply_value(&g, x)?;
                         }
-                        return Ok(Step::Val(self.force(&g)?));
+                        return Ok(Step::Val(g));
                     }
                 }
                 if let Some(step) = self.joined_call(&f, &args)? {
@@ -5830,6 +5882,14 @@ impl Engine {
             if let Some(x) = self.converted_now(&spec, &env, &value) {
                 return x;
             }
+            // (The value and not its name, whose scope may hold the one this
+            // is made from.)
+            let (value, held) = self.held_as(&value);
+            if let Some(held) = held {
+                if self.eval(&spec, &env).and_then(|t| self.already(&held, &t)).unwrap_or(false) {
+                    return value;
+                }
+            }
             let tag = tag.clone();
             deferred(move |e| {
                 let t = e.eval(&spec, &env)?;
@@ -5988,7 +6048,9 @@ impl Engine {
                     return Err(runtime(format!("{written} is a type, not a function")).hint(format!("ascribe a value (x : {full}){convert}")));
                 }
                 let mut arguments = t.arguments.clone();
-                arguments.push(arg);
+                // (The type and not its name, whose scope, a call's, each value
+                // remembering its type would hold.)
+                arguments.push(self.held_as(&arg).0);
                 Ok(Step::Val(Rc::new(Value::Type(Rc::new(TypeV { name: t.name.clone(), arguments, family: t.family.clone(), choices: t.choices.clone(), refine: t.refine.clone(), counts: t.counts, description: None, read: false })))))
             }
             Value::Mutable(cell) => {
@@ -8939,8 +9001,13 @@ impl Engine {
             if !Family::same(f, family) {
                 return Ok(None);
             }
-            if ty.arguments.is_empty() {
+            if self.any_arguments(ty)? {
                 return Ok(Some(x.clone()));
+            }
+            if let Some(held) = self.declared_of(&x) {
+                if self.already(&held, &t)? {
+                    return Ok(Some(x.clone()));
+                }
             }
             // (An indexed family's value has the indices its constructors made.)
             if family.def.variants.iter().any(|w| w.result.is_some()) {
@@ -8956,7 +9023,7 @@ impl Engine {
             // Int, each field; a parameterized type's, the fields of its
             // parameters' types.)
             let def = family.def.clone();
-            let Some(wanted) = field_types(ty, tag) else { return Ok(None) };
+            let Some(wanted) = self.field_types(ty, tag) else { return Ok(None) };
             if wanted.len() != fields.len() && (&*ty.name == &**tag || def.parameters.is_empty()) {
                 return Ok(None);
             }
@@ -8978,10 +9045,7 @@ impl Engine {
             let mut checked = vec![];
             for (n, f) in fields.iter().enumerate() {
                 match wanted.get(n).cloned().flatten() {
-                    Some(t) => {
-                        let f = f.clone();
-                        checked.push(deferred(move |e| e.ascribe(&t, f)));
-                    }
+                    Some(t) => checked.push(self.field_as(t, f)?),
                     None => checked.push(f.clone()),
                 }
             }
@@ -9167,7 +9231,7 @@ impl Engine {
             Value::Type(u) if self.takes_any(u) || u.family.is_none() && &*u.name == "Dynamic" => {}
             Value::Type(u) if u.family.is_some() && !u.arguments.is_empty() => {
                 if let Value::Variant { tag, fields, .. } = &*x {
-                    if let Some(types) = field_types(u, tag) {
+                    if let Some(types) = self.field_types(u, tag) {
                         for (w, f) in types.iter().zip(fields.clone()) {
                             if let Some(w) = w {
                                 self.settle(w, &f, depth + 1, met)?;
@@ -9355,7 +9419,7 @@ impl Engine {
                                 let t = self.part_type(&fields[i]);
                                 self.force(&t)?
                             }
-                            None => type_named(p),
+                            None => self.parameter_in(p, variant.as_ref().map_or(&[], |v| v.fields.as_slice()), fields)?.unwrap_or_else(|| type_named(p)),
                         });
                     }
                 }
@@ -9402,6 +9466,128 @@ impl Engine {
             Value::Pointer(_) => "Pointer",
             _ => "Function",
         }))
+    }
+
+    // A value past its names, with the type it is held as, if ascription
+    // made it one or will.
+    fn held_as(&self, v: &V) -> (V, Option<V>) {
+        let mut x = v.clone();
+        // (Names of one another, a = b with b = a, name nothing.)
+        for _ in 0..64 {
+            let Value::Thunk(cell, _) = &*x.clone() else { break };
+            x = match &*cell.borrow() {
+                Thunk::Done(y) => y.clone(),
+                Thunk::As(t, _) => return (x.clone(), Some(t.clone())),
+                Thunk::Pending(e, env) => match &**e {
+                    Expr::Var(n) => match env.get(n) {
+                        Some(y) => y,
+                        None => break,
+                    },
+                    _ => break,
+                },
+                _ => break,
+            };
+        }
+        let t = self.declared_of(&x);
+        (x, t)
+    }
+    // Whether a value held as one type is of another as it stands: the same,
+    // or its family's of any arguments (a Tree Int, of Tree _). A tree
+    // rebuilt at each turn of a loop so holds its parts as they are.
+    fn already(&mut self, held: &V, t: &V) -> Result<bool> {
+        let (a, b) = (self.force(held)?, self.force(t)?);
+        if let (Value::Type(x), Value::Type(y)) = (&*a, &*b) {
+            if let (Some(f), Some(g)) = (&x.family, &y.family) {
+                if Family::same(f, g) && x.name == y.name && self.any_arguments(y)? {
+                    return Ok(true);
+                }
+            }
+        }
+        self.same_type(&a, &b)
+    }
+    // Whether a type is given arguments that each take any value.
+    fn any_arguments(&mut self, t: &TypeV) -> Result<bool> {
+        for a in &t.arguments {
+            if !matches!(&*self.force(a)?, Value::Type(u) if &*u.name == "_" && u.family.is_none()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    // A field as a member of a type, once it is read.
+    fn field_as(&mut self, t: V, f: &V) -> Result<V> {
+        let (x, held) = self.held_as(f);
+        if let Some(held) = held {
+            if self.already(&held, &t)? {
+                return Ok(x);
+            }
+        }
+        Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::As(t, x)), None)))
+    }
+    // The type a parameter has where a constructor's fields only hold it in
+    // others: Int in List a, of [1,2]. None if none tells.
+    fn parameter_in(&mut self, p: &Rc<str>, written: &[E], fields: &[V]) -> Result<Option<V>> {
+        for (e, x) in written.iter().zip(fields) {
+            // (A function's type is told by calling it.)
+            if !mentions(e, p) || matches!(&**e, Expr::Lambda { .. } | Expr::PatternLambda { .. }) {
+                continue;
+            }
+            let t = self.part_type(x);
+            if let Some(found) = self.parameter_of(p, e, &t)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+    fn parameter_of(&mut self, p: &Rc<str>, e: &E, t: &V) -> Result<Option<V>> {
+        let (e, t) = (parser::bare_type(e), self.force(t)?);
+        if matches!(&*e, Expr::Var(n) if n == p) {
+            return Ok((!matches!(&*t, Value::Type(u) if takes_any(&t) || self.takes_any(u))).then_some(t));
+        }
+        let mut parts: Vec<(E, V)> = vec![];
+        match (&*e, &*t) {
+            // (A list's type may say each item's: [Int, String].)
+            (Expr::App { f, a, .. }, Value::Nil | Value::Cons(..)) if matches!(&**f, Expr::Var(n) if &**n == "List") => {
+                parts = self.item_type(&t)?.map(|t| (a.clone(), t)).into_iter().collect();
+            }
+            (Expr::List { v, .. }, Value::Cons(..)) => parts = v.iter().cloned().zip(self.elements(&t)?).collect(),
+            (Expr::App { .. }, Value::Type(u)) => {
+                let (mut head, mut written) = (e.clone(), vec![]);
+                while let Expr::App { f, a, .. } = &*head.clone() {
+                    written.insert(0, a.clone());
+                    head = f.clone();
+                }
+                if matches!(&*head, Expr::Var(n) if *n == u.name) && written.len() == u.arguments.len() {
+                    parts = written.into_iter().zip(u.arguments.clone()).collect();
+                }
+            }
+            (Expr::Record { v, .. }, Value::Record(slots)) => {
+                parts = v.iter().filter_map(|(k, x)| slots.iter().find(|(n, _)| n == k).map(|(_, t)| (x.clone(), t.clone()))).collect();
+            }
+            _ => {}
+        }
+        for (e, t) in parts {
+            if let Some(found) = self.parameter_of(p, &e, &t)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+    // What a type given arguments says of a constructor's fields: a
+    // constructor's own type, Box Int, each field's; a parameterized type's,
+    // the fields that name its parameters (List a, where a is Int).
+    fn field_types(&mut self, ty: &TypeV, tag: &Rc<str>) -> Option<Vec<Option<V>>> {
+        let family = ty.family.as_ref()?;
+        let def = &family.def;
+        let n = def.variants.iter().position(|v| v.tag == *tag)?;
+        if &*ty.name == &**tag || def.parameters.is_empty() {
+            return Some(ty.arguments.iter().cloned().map(Some).collect());
+        }
+        Some(def.variants[n].fields.iter().map(|f| match &**f {
+            Expr::Var(n) => def.parameters.iter().position(|p| p == n).and_then(|i| ty.arguments.get(i).cloned()),
+            _ if def.parameters.iter().any(|p| mentions(f, p)) => Some(self.field_type(family, f, &ty.arguments)),
+            _ => None,
+        }).collect())
     }
 
     // e : T: the value as a member of T.
@@ -10137,13 +10323,11 @@ impl Engine {
         if !Family::same(family, g) {
             return Ok(true);
         }
-        let Some(variant) = family.def.variants.iter().find(|x| x.tag == *tag) else { return Ok(true) };
-        for (spec, field) in variant.fields.iter().zip(fields.clone()) {
-            let Expr::Var(name) = &*parser::bare_type(spec) else { continue };
-            let Some(at) = family.def.parameters.iter().position(|p| p == name) else { continue };
-            let Some(wanted) = ty.arguments.get(at).cloned() else { continue };
-            if !self.part_may_be(&wanted, &field)? {
-                return Ok(false);
+        for (wanted, field) in self.field_types(ty, tag).unwrap_or_default().iter().zip(fields.clone()) {
+            if let Some(wanted) = wanted {
+                if !self.part_may_be(wanted, &field)? {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -13130,7 +13314,7 @@ fn bare_block(e: &E) -> E {
 fn mentions(e: &E, n: &str) -> bool {
     match &**e {
         Expr::Var(m) => &**m == n,
-        _ => children(e).iter().any(|c| mentions(c, n)),
+        _ => children(e).iter().chain(&crate::ast::clause_bodies(e)).any(|c| mentions(c, n)),
     }
 }
 // The names an expression reads, its operators' among them.
@@ -13646,22 +13830,6 @@ pub fn type_arity(t: &TypeV) -> usize {
     takes.saturating_sub(t.arguments.len())
 }
 
-// The types a family type's arguments give a constructor's fields: a
-// constructor's own type, Box Int, each field; a parameterized type's, the
-// fields of its parameters' types.
-fn field_types(ty: &TypeV, tag: &Rc<str>) -> Option<Vec<Option<V>>> {
-    let def = &ty.family.as_ref()?.def;
-    let variant = def.variants.iter().find(|v| v.tag == *tag)?;
-    Some(if &*ty.name == &**tag || def.parameters.is_empty() {
-        ty.arguments.iter().cloned().map(Some).collect()
-    } else {
-        variant.fields.iter().map(|f| match &**f {
-            Expr::Var(n) => def.parameters.iter().position(|p| p == n).and_then(|i| ty.arguments.get(i).cloned()),
-            _ => None,
-        }).collect()
-    })
-}
-
 // What a name in a declaration's alternatives is bound to (see alternative).
 #[derive(PartialEq, Clone, Copy)]
 enum Alternative {
@@ -13849,6 +14017,11 @@ struct Checking {
     // The values marked Dynamic the static run did not compute, by their
     // terms, each with its computation, for the names [..] reads of it.
     skipped: HashMap<usize, V>,
+}
+// (A failed deferred value fails again where it is read.)
+fn failed_thunk(error: &Error) -> Thunk {
+    let again = error.clone();
+    Thunk::Deferred(Box::new(move |_| Err(again)))
 }
 // What a loop of calls in tail position leaves to do with its value: the last
 // expression it came to run, in its scope, and the types it is to be given
@@ -14417,20 +14590,9 @@ fn tree_value(t: &crate::sk::Tree, here: &Env) -> V {
             e.apply_value(&fx, deferred(move |e| e.apply_value(&g, x)))
         }),
         Tree::K => run_native(2, |_, args| Ok(args[0].clone())),
-        // (Best effort: a description the tree's scope cannot give decides
-        // nothing.)
         Tree::Elaborate(e) => {
             let (e, here) = (e.clone(), here.clone());
-            run_native(1, move |engine, args| {
-                let v = engine.force(&args[0])?;
-                if !matches!(&*v, Value::Pending(_)) {
-                    return Ok(v);
-                }
-                match engine.decided(v.clone(), &e, &here) {
-                    Err(x) if matches!(x.kind, Kind::Runtime | Kind::Type) => Ok(v),
-                    r => r,
-                }
-            })
+            run_native(1, move |_, args| Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Read(args[0].clone(), e.clone(), here.clone())), None))))
         }
         Tree::App(f, a) => {
             let (f, a, here) = (f.clone(), a.clone(), here.clone());
