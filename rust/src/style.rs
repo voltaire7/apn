@@ -479,13 +479,15 @@ impl Style<'_> {
 // say how to read what they hold: a lambda but where it stands alone (an
 // argument, f a (x -> e), a lambda left of an operator or right of a guard's
 // |); an ascription, (e : T); a lambda's guarded parameter, (n | n > 0) -> e;
-// an operator section, (+ 1); a definition's parameters, where they tell a
-// pattern from an index (arr (k) = v); a type's; after '.' (an as-pattern's
+// an operator section, (+ 1); a name on a definition's left side, where they
+// tell an index from a parameter (arr (k) = v); a type's; after '.' (an as-pattern's
 // right side, a scoped access); and the old typed spelling, (Int x), whose own
 // error says how to write it. A definition's whole right side ascribed,
 // x = (e : T), is its declaration, written on the left: x : T = e.
 fn unnecessary_parentheses(toks: &[Token], src: &[char], source: &str, out: &mut Vec<Finding>) {
-    let Some(tree) = canonical(source) else { return };
+    let Some((_, fixities)) = canonical(source, &HashMap::new()) else { return };
+    // (Where each statement starts: a line at the margin that closes nothing.)
+    let starts: Vec<usize> = (0..src.len()).filter(|n| (*n == 0 || src[n - 1] == '\n') && !src[*n].is_whitespace() && !")]}".contains(src[*n])).collect();
     let left_sides = left_sides(toks);
     let types = types(toks);
     let mut depth: Vec<usize> = vec![];
@@ -524,20 +526,33 @@ fn unnecessary_parentheses(toks: &[Token], src: &[char], source: &str, out: &mut
         let lambda = at_level(toks, open, close, "->") && (argument || !alone_after || sym(previous) == Some("|"));
         let ascription = at_level(toks, open, close, ":") && !at_level(toks, open, close, "?") && sym(previous) != Some("=");
         let guarded = at_level(toks, open, close, "|") && sym(following) == Some("->");
+        let name = close == open + 2 && matches!(&toks[open + 1].tok, Tok::Ident { name, .. } if name.starts_with(|c: char| c.is_lowercase() || c == '_'));
+        let declaration = sym(previous) == Some("=") && alone_after && at_level(toks, open, close, ":") && !at_level(toks, open, close, "?");
         let old_typed = matches!(toks.get(open + 1).map(|t| &t.tok), Some(Tok::Ident { name, .. }) if crate::engine::TYPE_NAMES.contains(&name.as_str())) && open + 2 < close;
-        let section = |open: usize, close: usize| close > open + 1 && (sym(toks.get(open + 1)).is_some_and(is_operator) || sym(toks.get(close - 1)).is_some_and(is_operator));
+        // (A - or ! against its operand is no section, but after an operator
+        // is kept from it: a - (-1).)
+        let prefix = |i: usize| matches!(sym(toks.get(i)), Some("-" | "!")) && toks[i].pos + 1 == toks[i + 1].pos && !sym(previous).is_some_and(is_operator);
+        let section = |open: usize, close: usize| close > open + 1 && !(prefix(open + 1) && close > open + 2) && (sym(toks.get(open + 1)).is_some_and(is_operator) || sym(toks.get(close - 1)).is_some_and(is_operator));
         let section = section(open, close) || toks[open + 1].is_sym("(") && toks[close - 1].is_sym(")") && pair_of(toks, open + 1) == Some(close - 1) && section(open + 1, close - 1);
-        if lambda || ascription || guarded || section || left_sides.contains(&open) || types.contains(&open) || sym(previous) == Some(".") || old_typed {
+        if lambda || ascription || guarded || section || name && left_sides.contains(&open) || types.contains(&open) || sym(previous) == Some(".") || old_typed {
             continue;
         }
         let (a, b) = (toks[open].pos, toks[close].pos);
-        let without: String = src.iter().enumerate().filter(|(n, _)| *n != a && *n != b).map(|(_, c)| c).collect();
-        if canonical(&without).as_deref() != Some(tree.as_str()) {
+        // (Each is judged in its statement, which reads alone.)
+        let same = || {
+            let next = starts.partition_point(|n| *n <= a);
+            let from = if next == 0 { 0 } else { starts[next - 1] };
+            let to = starts.get(next).copied().unwrap_or(src.len());
+            let tree = |keep: bool| canonical(&(from..to).filter(|n| keep || *n != a && *n != b).map(|n| src[n]).collect::<String>(), &fixities).map(|(t, _)| t);
+            tree(true).is_some_and(|t| tree(false) == Some(t))
+        };
+        // (An ascribed right side is written on the left even where the
+        // parentheses end its type, [x = (1 : Int8), y = 2].)
+        if !declaration && !same() {
             continue;
         }
         let text: String = src[a..=b].iter().collect();
         let shown = if text.contains('\n') || text.encode_utf16().count() > 40 { "this group".to_string() } else { format!("`{text}`") };
-        let declaration = sym(previous) == Some("=") && at_level(toks, open, close, ":");
         out.push(if declaration {
             Finding { message: format!("unnecessary parentheses: {shown} is a declaration, written on the left"), pos: a, len: 1, hint: Some("declare the type instead: x : T = e".into()) }
         } else {
@@ -646,13 +661,14 @@ fn at_level(toks: &[Token], open: usize, close: usize, symbol: &str) -> bool {
     }
     false
 }
-// A source's tree, a group of one expression read as that expression.
-fn canonical(source: &str) -> Option<String> {
+// A source's tree, a group of one expression read as that expression, and the
+// fixities it is read with.
+fn canonical(source: &str, fixities: &crate::parser::Fixities) -> Option<(String, crate::parser::Fixities)> {
     let recording = crate::ast::RECORDING.with(|r| r.replace(false));
-    let parsed = crate::parser::parse(source);
+    let parsed = crate::parser::parse_source(crate::ast::Source { text: source.into(), file: None, library: false }, fixities);
     crate::ast::RECORDING.with(|r| r.set(recording));
     let program = parsed.ok()?;
-    Some(crate::dump::plain_program(&program))
+    Some((crate::dump::plain_program(&program), program.fixities))
 }
 
 #[cfg(test)]
@@ -678,14 +694,20 @@ mod tests {
             sources(&root.join(folder), &mut files);
         }
         assert!(files.len() > 100, "found {} sources", files.len());
-        let mut failures = vec![];
-        for file in files {
-            let source = std::fs::read_to_string(&file).unwrap();
-            for f in super::findings(&source) {
-                let line = source.chars().take(f.pos).filter(|c| *c == '\n').count() + 1;
-                failures.push(format!("{}:{}: {}", file.display(), line, f.message));
+        let (left, failures) = (std::sync::Mutex::new(files), std::sync::Mutex::new(vec![]));
+        std::thread::scope(|s| {
+            for _ in 0..std::thread::available_parallelism().map_or(2, |n| n.get()) {
+                std::thread::Builder::new().stack_size(1 << 28).spawn_scoped(s, || loop {
+                    let Some(file) = left.lock().unwrap().pop() else { break };
+                    let source = std::fs::read_to_string(&file).unwrap();
+                    for f in super::findings(&source) {
+                        let line = source.chars().take(f.pos).filter(|c| *c == '\n').count() + 1;
+                        failures.lock().unwrap().push(format!("{}:{}: {}", file.display(), line, f.message));
+                    }
+                }).unwrap();
             }
-        }
+        });
+        let failures = failures.into_inner().unwrap();
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

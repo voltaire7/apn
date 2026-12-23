@@ -1,1 +1,6 @@
 {"test":"fail is the prelude's","checked":false,"steps":[{"source":"f x = x > 0 ? x : fail \"negative\"; f 1","stdout":"","value":"1"}]}
+{"test":"a Record is taken where a list is","checked":true,"steps":[{"source":"f (r : Record) = length r\ng (r : Record) = map ([k,v] -> v) r\nh (r : Record) = head r\nk (r : Record) = pairs r\nl (r : Record) = foldl (acc, [k,v] -> acc + v) 0 r\nprint [f [x = 1], g [x = 1], h [x = 1], k [x = 1], l [x = 1, y = 2]]","stdout":"[1, [1], [\"x\", 1], [[\"x\", 1]], 3]\n"}]}
+{"test":"a record of fields of several types is a list of pairs","checked":true,"steps":[{"source":"f (r : [a : Int, b : String]) = map ([k,v] -> k) r\nprint (f [a = 1, b = \"x\"])","stdout":"[\"a\",\"b\"]\n"}]}
+{"test":"a list of numbers is no HashMap","checked":true,"steps":[{"source":"print (pairs [1,2])","stdout":"","error":"type: cannot use [Int,Int] where HashMap a b is required"}]}
+{"test":"a list of values of several types is no list of numbers","checked":true,"steps":[{"source":"f (xs : List Int) = length xs\nprint (f [1,\"a\"])","stdout":"","error":"type: no clause of 'f' matches these arguments"}]}
+{"test":"an association list's keys may be of several types","checked":true,"steps":[{"source":"m = [[1,1]] : HashMap _ Int\nprint (insert [[\"a\",5],[2,3]] m)","stdout":"[[1,1], [\"a\", 5], [2,3]]\n"}]}

@@ -46,7 +46,7 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("has", &["a -> HashMap a b -> Bool"], USE),
     ("remove", &["a -> HashMap a b -> HashMap a b"], USE),
     ("insert", &["List [a,b] -> HashMap a b -> HashMap a b"], USE),
-    ("pairs", &["HashMap a b -> List [a,b]"], USE),
+    ("pairs", &["HashMap a b -> List [a,b]", "Record -> List [String,a]"], USE),
     ("keys", &["HashMap a b -> List a"], USE),
     ("values", &["HashMap a b -> List b"], USE),
     ("head", &["List a -> a"], USE),
@@ -891,7 +891,7 @@ impl Engine {
                     None => String::new(),
                 };
                 let wording = SIGNATURES.iter().find(|(n, ..)| *n == name).map_or(USE, |(_, _, w)| *w);
-                let e = runtime(wording.replace("{x}", shown.get(refuses).map_or("", |s| s.as_str())).replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted));
+                let e = self.refused(wording.replace("{x}", shown.get(refuses).map_or("", |s| s.as_str())).replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted), &args[..combination.len().min(args.len())]);
                 // (A one-of member the call cannot take is one it does not
                 // choose; a union's member it cannot take is the error.)
                 if !one_of {
@@ -1904,7 +1904,8 @@ impl Engine {
                         return Ok(());
                     }
                     let (a, b) = (show::render(self, &a, false)?, show::render(self, &b, false)?);
-                    return err(ONE_TYPE.replace("{0}", &a).replace("{1}", &b));
+                    let given = [self.argument(l, env)?, self.argument(r, env)?];
+                    return Err(self.refused(ONE_TYPE.replace("{0}", &a).replace("{1}", &b), &given));
                 }
             }
         }
@@ -2249,20 +2250,19 @@ impl Engine {
                 Some(_) if is_named(t, "String") && !matches!(&args[0], Sig::Var(_)) && !matches!(&args[0], Sig::Name(c, _) if &**c == "Char") => Ok(false),
                 Some(item) => self.fits(&item, &args[0], binds),
                 // (A record is the list of its pairs.)
-                None if matches!((&*self.force(t)?, &args[0]), (Value::Record(_), Sig::Items(_))) => {
-                    let Value::Record(fields) = &*self.force(t)? else { unreachable!() };
-                    for (_, f) in fields.clone() {
-                        let pair = list_of(vec![type_named("String"), f]);
-                        if !self.fits(&pair, &args[0], binds)? {
+                None if self.pairs_type(t)?.is_some() => {
+                    let pairs = self.pairs_type(t)?.unwrap();
+                    self.fits(&pairs, s, binds)
+                }
+                // (A list of several types: each fits alone, as a variable may
+                // be any of theirs.)
+                None if matches!(&*self.force(t)?, Value::Cons(..)) => {
+                    for item in self.positions(t)? {
+                        if !self.fits(&item, &args[0], &mut binds.clone())? {
                             return Ok(false);
                         }
                     }
                     Ok(true)
-                }
-                // (A list of several types is a list of what may be any.)
-                None if matches!(&*self.force(t)?, Value::Cons(..)) => {
-                    let item = self.fresh_var();
-                    self.fits(&item, &args[0], binds)
                 }
                 None => Ok(false),
             },
@@ -2290,6 +2290,8 @@ impl Engine {
             // (f a: a type given its last part, f the rest: List Int is List
             // given Int, a String a List of Chars.)
             Sig::App(f, args) if args.len() == 1 => {
+                let pairs = self.pairs_type(t)?;
+                let t = pairs.as_ref().unwrap_or(t);
                 let (head, last) = match self.item_type(t)? {
                     Some(item) if !matches!(&*self.force(t)?, Value::Type(u) if u.counts.is_some()) => (type_named("List"), item),
                     _ => match &*self.force(t)? {
@@ -2379,12 +2381,13 @@ impl Engine {
             let Some(t) = self.argument_type(a)? else { continue };
             if matches!(self.fits(&t, p, &mut binds), Ok(false)) {
                 let wanted = sig_text(&self.decided_sig(p, &binds)?);
-                refused = Some(format!("cannot use {} where {wanted} is required", show::render(self, &t, false)?));
+                let message = format!("cannot use {} where {wanted} is required", show::render(self, &t, false)?);
+                refused = Some(self.refused(message, &[a.clone()]));
                 break;
             }
         }
         self.var_undo(mark);
-        refused.map_or(Ok(()), err)
+        refused.map_or(Ok(()), Err)
     }
     // A list type's item type: List a's a, String's Char, a positional list
     // of one type's that type; None for what is no list type.
@@ -2396,16 +2399,8 @@ impl Engine {
             Value::Type(u) if u.counts.is_some() && u.arguments.len() == 2 => Ok(Some(u.arguments[1].clone())),
             Value::Nil => Ok(Some(type_named("_"))),
             Value::Cons(..) => {
-                // (A positional list's items, up to where an endless one repeats.)
-                let mut seen: Vec<*const Value> = vec![];
                 let mut item: Option<V> = None;
-                let mut at = t.clone();
-                while let Value::Cons(h, rest) = &*at {
-                    if seen.contains(&Rc::as_ptr(&at)) || seen.len() > 1000 {
-                        break;
-                    }
-                    seen.push(Rc::as_ptr(&at));
-                    let h = self.part_known(h)?;
+                for h in self.positions(&t)? {
                     item = Some(match item {
                         None => h,
                         Some(i) if var_id(&h).is_some() => i,
@@ -2414,13 +2409,36 @@ impl Engine {
                         Some(i) if self.within(&i, &h)? => h,
                         Some(_) => return Ok(None),
                     });
-                    let next = self.force(rest)?;
-                    at = next;
                 }
                 Ok(item)
             }
             _ => Ok(None),
         }
+    }
+    // A positional list type's items, up to where an endless one repeats.
+    fn positions(&mut self, t: &V) -> Result<Vec<V>> {
+        let mut seen: Vec<*const Value> = vec![];
+        let mut items = vec![];
+        let mut at = self.force(t)?;
+        while let Value::Cons(h, rest) = &*at.clone() {
+            if seen.contains(&Rc::as_ptr(&at)) || seen.len() > 1000 {
+                break;
+            }
+            seen.push(Rc::as_ptr(&at));
+            items.push(self.part_known(h)?);
+            at = self.force(rest)?;
+        }
+        Ok(items)
+    }
+    // The type of a record as the list of its pairs, which what takes a list
+    // takes; None for what is no record type.
+    fn pairs_type(&mut self, t: &V) -> Result<Option<V>> {
+        let pair = |v: V| list_of(vec![type_named("String"), v]);
+        Ok(match &*self.force(t)? {
+            Value::Record(fields) => Some(list_of(fields.iter().map(|(_, f)| pair(f.clone())).collect())),
+            Value::Type(_) if is_named(t, "Record") => Some(type_value("List", vec![pair(type_named("_"))])),
+            _ => None,
+        })
     }
 
     // One type for several: each that another holds is left out, and more

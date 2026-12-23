@@ -246,7 +246,7 @@ pub fn encode(e: &mut Engine, v: &V) -> Result<String> {
         }
         Value::Map(pairs) => {
             let mut parts = vec![];
-            for (k, f) in pairs.clone() {
+            for (k, f) in pairs.to_vec() {
                 let key = e.force(&k)?;
                 let key = match &*key {
                     Value::Str(..) => e.text_of(&key)?,

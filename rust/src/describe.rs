@@ -778,8 +778,16 @@ impl<'a> D<'a> {
                             return self.operator(">>=", value, &then, env, &scope);
                         }
                         Expr::StmDef { name, clauses, .. } => {
+                            // (A new name is in scope in its own definition: x = f x.)
+                            let own = (!scope.contains_key(name)).then(|| self.fresh());
+                            if let Some(own) = own {
+                                scope.insert(name.clone(), own);
+                            }
                             let shapes: Vec<usize> = clauses.iter().map(|c| if c.params.is_empty() { self.expr(&c.body, env, &scope) } else { self.function(&c.params, &c.body, env, &[], &scope) }).collect();
-                            let t = self.join(shapes);
+                            let mut t = self.join(shapes);
+                            if let Some(own) = own {
+                                t = self.unify(own, t);
+                            }
                             scope.insert(name.clone(), t);
                             result = self.named("[]", vec![]);
                         }

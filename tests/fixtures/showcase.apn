@@ -1934,7 +1934,7 @@ appendSized (xs : Vect n a) (ys : Vect m a) = xs ++ ys : Vect (n + m) a
 print (typeOf (appendSized [1,2] [3]))  # => Vect 3 Int
 # A length keeps a name bound to a value (n above, an earlier parameter's); one
 # bound to a function, which no length is, binds there, even one defined later.
-extentOf (xs : Vect extent a) = extent
+extentOf (_ : Vect extent a) = extent
 extent xs = length xs
 print (extentOf [7,8,9])                # => 3
 # An indexed family: each constructor says the type it makes.

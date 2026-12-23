@@ -240,7 +240,7 @@ func (f : Int -> Int) = {
 } : Int
 func (*2)                       # 246 (typed Int)
 
-(increment : Int -> Int) <- x -> x + 1
+(increment : Int -> Int) = x -> x + 1
 increment 123                  # 124
 ```
 

@@ -51,7 +51,7 @@ UserId 123                  # UserId 123
 UserId 3 == UserId 3        # True: every value has equality and printing
 extract (UserId value) = value
 extract (UserId 123)        # 123
-UserId 2 + 1                # error: + cannot combine UserId and Int
+UserId 2 + 1                # error: + cannot combine UserId Int and Int
 UserId a + UserId b = UserId (a + b)
 UserId 2 + UserId 1         # UserId 3
 ```

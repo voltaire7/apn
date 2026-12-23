@@ -82,15 +82,13 @@ mode when the binary is missing or older than its sources. From the repo root:
 - Language tour: `./apn examples/features.apn`
 - REPL / run a file: `./apn` or `./apn FILE.apn` (history persists in
   `~/.apn_history`)
-- Tests: `cargo test --release --manifest-path rust/Cargo.toml` (the parser
-  on every library and example, the house style of every APN source, the
-  tables in `docs/lambda.md`), then `./apn --corpus --update` (a minute
+- Tests: `cargo test --release --manifest-path rust/Cargo.toml` (every
+  example checked, the tour and the showcase run, the parser on every library,
+  the house style of every APN source, the tables in `docs/lambda.md`), then `./apn --corpus --update` (a minute
   on four cores; `--verbose` lists every session not passing, `NAME.jsonl` runs one
   file). A session marked `"typescriptOnly"` records the TypeScript
-  interpreter's behavior and is not run (`tests/corpus/README.md`).
-- After a static-checking change, also check every APN source: `./apn
-  --check FILE` on each `git ls-files '*.apn'` outside `lib/`, comparing the
-  exit codes with the ones before the change.
+  interpreter's behavior and is not run (`tests/corpus/README.md`). A session
+  about an error's hint or place says it (`hint`, `at`).
 - Browser builds (`--html`, `--site`) compile the interpreter to WebAssembly
   (`rustup target add wasm32-unknown-unknown` once); after a browser change,
   run `tests/run-pages` (each Elm and browser example's page against the

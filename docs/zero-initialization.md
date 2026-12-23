@@ -10,10 +10,10 @@ the same for one name):
 Vector3 = [x : Float, y : Float, z : Float]
 vec = [] : Vector3      # [x = 0.0, y = 0.0, z = 0.0]
 vec.x = 1              # [x = 1.0, y = 0.0, z = 0.0]
-[1,2,3] : Vector3      # [x = 1.0, y = 2.0, z = 3.0]
-# [1,2] : Vector3      # error: positional fields must be complete
-[z = 3] : Vector3      # [x = 0.0, y = 0.0, z = 3.0]
-Vector3                # Vector3; Type Vector3 is [x : Float, y : Float, z : Float]
+([1,2,3] : Vector3)    # [x = 1.0, y = 2.0, z = 3.0]
+# ([1,2] : Vector3)    # error: positional fields must be complete
+([z = 3] : Vector3)    # [x = 0.0, y = 0.0, z = 3.0]
+Vector3                # Vector3; (Vector3 : Type) is [x : Float, y : Float, z : Float]
 typeOf vec             # Vector3
 ```
 

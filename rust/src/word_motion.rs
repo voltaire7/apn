@@ -238,3 +238,98 @@ pub fn forward_word_end(text: &[char], pos: usize, style: Style) -> usize {
         at
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Style::*;
+    // fish's own cases (its src/reader/word_motion.rs): each ^ marks where a
+    // motion from the one before it stops.
+    #[test]
+    fn words_stop_where_fishs_do() {
+        for (right, style, line) in [
+            (false, PathComponents, "^echo ^/^foo/^bar{^aaa,^bbb,^ccc}^bak/^"),
+            (false, PathComponents, "^echo ^bak ^///^"),
+            (false, PathComponents, "^aaa ^@ ^@^aaa^"),
+            (false, PathComponents, "^aaa ^a ^@^aaa^"),
+            (false, PathComponents, "^aaa ^@@@ ^@@^aa^"),
+            (false, PathComponents, "^aa^@@  ^aa@@^a^"),
+            (false, PathComponents, "^a\\  ^b\\ c/^d\"^e\\ f\"^g"),
+            (false, PathComponents, "^a\\  ^b\\ c/^d\"^e\\\\\\ f\"^g"),
+            (false, PathComponents, "^a\\;b^"),
+            (false, PathComponents, "^a\\\"bc^"),
+            (true, PathComponents, "^/^foo/^bar/^baz/^"),
+            (true, PathComponents, "^echo ^--foo ^--bar^"),
+            (true, PathComponents, "^echo ^hi ^> ^/^dev/^null^"),
+            (true, PathComponents, "^echo ^/^foo/^bar{^aaa,^ccc}^bak/^"),
+            (true, PathComponents, "^echo ^bak ^///^"),
+            (true, PathComponents, "^aaa ^@ ^@^aaa^"),
+            (true, PathComponents, "^aa@@ ^aa@@^a^"),
+            (false, Punctuation, "^a ^bcd^"),
+            (false, Punctuation, "^ab ^cd^e"),
+            (false, Punctuation, "^ab ^c^de"),
+            (false, Punctuation, "^ab ^cde^"),
+            (true, Punctuation, "^a ^bcd^"),
+            (true, Punctuation, "a^b ^cde^"),
+            (true, Punctuation, "ab^ ^cde^"),
+            (true, Punctuation, "^ab ^cde^"),
+            (false, Punctuation, "^echo ^hello^_^world^.^txt^"),
+            (true, Punctuation, "^echo ^hello^_^world^.^txt^"),
+            (false, Punctuation, "^echo ^foo^__^foo^_^foo^//    ^"),
+            (true, Punctuation, "^echo ^foo^__^foo^_^foo^//^"),
+            (true, Punctuation, "^ab^&^cd ^& ^e ^f^&^"),
+            (false, Punctuation, "^ab^&^cd ^& ^e ^f^&^"),
+            (true, Punctuation, "^a^-^a^-^a^"),
+            (true, Punctuation, "^aa^-^aa^-^aa^"),
+            (false, Whitespace, "^a ^bcd^"),
+            (false, Whitespace, "^ab ^cd^e"),
+            (false, Whitespace, "^ab ^c^de"),
+            (false, Whitespace, "^ab ^cde^"),
+            (true, Whitespace, "^a ^bcd^"),
+            (true, Whitespace, "a^b ^cde^"),
+            (true, Whitespace, "ab^ ^cde^"),
+            (true, Whitespace, "^ab ^cde^"),
+            (true, Punctuation, "^a \n ^bcd^"),
+            (false, Punctuation, "^a \n ^bcd^"),
+            (true, Whitespace, "^a \n ^bcd^"),
+            (false, Whitespace, "^a \n ^bcd^"),
+            (true, Punctuation, "^a\n^\n^b^-^cd^"),
+            (false, Punctuation, "^a\n^\n^b^_^cd^"),
+            (true, Whitespace, "^a\n^\n^b_cd^"),
+            (false, Whitespace, "^a\n^\n^b_cd^"),
+            (true, Punctuation, "^a \n  \n \n^\n ^bcd^"),
+            (false, Punctuation, "^a \n  \n \n^\n ^bcd^"),
+            (true, Whitespace, "^a \n  \n \n^\n ^bcd^"),
+            (false, Whitespace, "^a \n  \n \n^\n ^bcd^"),
+            (true, Punctuation, "^hello ^中^@^文^あいう^漢字^"),
+            (false, Punctuation, "^hello ^中^@^文^あいう^漢字^"),
+            (true, Whitespace, "^hello ^中文あいう漢字^"),
+            (false, Whitespace, "^hello ^中文あいう漢字^"),
+            (true, Punctuation, "^café ^naïve^"),
+            (false, Punctuation, "^café ^naïve^"),
+        ] {
+            let (mut text, mut stops) = (vec![], vec![]);
+            for c in line.chars() {
+                if c == '^' { stops.push(text.len()) } else { text.push(c) }
+            }
+            if !right {
+                stops.reverse();
+            }
+            let mut at = stops[0];
+            for want in &stops[1..] {
+                at = super::move_word(&text, at, right, style, false);
+                assert_eq!(at, *want, "{line:?}, right: {right}, of {stops:?}");
+            }
+        }
+    }
+    // (Option+Right: ( and -> are words of punctuation.)
+    #[test]
+    fn a_word_forward_stops_at_its_end() {
+        let text: Vec<char> = "map (x -> x_value + 1) xs".chars().collect();
+        let (mut at, mut stops) = (0, vec![]);
+        while at < text.len() {
+            at = super::forward_word_end(&text, at, Punctuation);
+            stops.push(at);
+        }
+        assert_eq!(stops, [3, 5, 6, 9, 11, 12, 17, 19, 21, 22, 25]);
+    }
+}

@@ -29,7 +29,21 @@ pub fn replay(session: &Json) -> Option<String> {
         });
         let (value, error) = match outcome {
             Ok(v) => (v, None),
-            Err(e) => (None, Some(e.to_string())),
+            Err(e) => {
+                // (Where a step says them: its hint, and its place as line:column.)
+                let at = e.pos.map_or(String::new(), |pos| {
+                    let text = e.src.as_ref().map_or(source, |s| &s.text);
+                    let before: Vec<char> = text.chars().take(pos).collect();
+                    let line = before.iter().filter(|c| **c == '\n').count();
+                    format!("{}:{}", line + 1, before.iter().rev().take_while(|c| **c != '\n').count() + 1)
+                });
+                for (field, given) in [("hint", e.hint.as_deref().unwrap_or("")), ("at", at.as_str())] {
+                    if let Some(wanted) = step.get(field).and_then(|h| h.str()).filter(|w| *w != given) {
+                        return Some(format!("step {n}: {field} {given:?}, not {wanted:?}"));
+                    }
+                }
+                (None, Some(e.to_string()))
+            }
         };
         let printed = step.get("stdout").and_then(|s| s.str()).unwrap_or("");
         if engine.stdout != printed {

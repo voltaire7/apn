@@ -258,6 +258,19 @@ pub fn equal(a: &Numeric, b: &Numeric) -> bool {
     let same = |p: &Numeric, q: &Numeric| matches!(compare(p, q), Ok(Some(std::cmp::Ordering::Equal)));
     same(&x, &u) && same(&y, &v)
 }
+// A number every number equal to this one has too; none for a fraction too
+// large to divide exactly, and for a Complex.
+pub fn hash(n: &Numeric) -> Option<u64> {
+    let whole = |n: &BigInt| n.to_i64().filter(|i| i.unsigned_abs() < 1 << 53).map(|i| i as f64);
+    let f = match n {
+        Complex(re, im) if is_zero(im) => return hash(re),
+        Complex(..) => return None,
+        Int(i) => i.to_f64(),
+        Rat(p, q) => whole(p)? / whole(q)?,
+        Float(f) => *f,
+    };
+    Some((f + 0.0).to_bits())
+}
 pub fn is_integer(v: &Numeric) -> bool {
     match v {
         Complex(re, im) => is_zero(im) && is_integer(re),

@@ -87,7 +87,7 @@ fn source_of(e: &mut Engine, v: &V, depth: usize) -> std::result::Result<String,
         }
         Value::Map(pairs) => {
             let mut out = vec![];
-            for (k, w) in pairs.clone() {
+            for (k, w) in pairs.to_vec() {
                 out.push(format!("[{}, {}]", source_of(e, &k, depth + 1)?, source_of(e, &w, depth + 1)?));
             }
             format!("([{}] : HashMap _ _)", out.join(", "))

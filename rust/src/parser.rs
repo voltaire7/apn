@@ -144,7 +144,7 @@ struct Parser {
     toks: Rc<Vec<Token>>,
     src: Rc<Vec<char>>,
     // The source, where expressions' places are recorded (not the prelude's).
-    text: Option<Rc<str>>,
+    text: Option<Rc<crate::ast::Source>>,
     i: usize,
     seen: usize,
     fixities: Rc<Fixities>,
@@ -214,8 +214,15 @@ fn constr(tag: &str, args: Vec<Pattern>) -> Pattern {
 fn is_lambda(e: &Expr) -> bool {
     matches!(e, Expr::Lambda { .. } | Expr::PatternLambda { .. })
 }
+// a : f, written where a is until it is given a wider place of its own: a
+// declared type's check on a value (x : Int = "a" is x = ("a" : Int)) stays there.
 fn ascribed_app(f: E, a: E) -> E {
-    rc(Expr::App { f, a, ascribed: true, types: false, field: false })
+    let place = crate::ast::location(&a);
+    let made = rc(Expr::App { f, a, ascribed: true, types: false, field: false });
+    if let Some((start, end, text)) = place {
+        crate::ast::record_location(&made, start, end, &text);
+    }
+    made
 }
 
 // What a type written in parentheses is: (a -> b) is a -> b.
@@ -227,16 +234,6 @@ pub fn bare_type(t: &E) -> E {
 }
 fn is_function_type(t: &E) -> bool {
     is_lambda(&bare_type(t))
-}
-// A declared type's check on a value (x : Int = "a" is x = ("a" : Int)),
-// written where the value is.
-fn declared(e: E, t: E, fresh: String) -> E {
-    let place = crate::ast::location(&e);
-    let made = ascribed(e, t, fresh);
-    if let Some((start, end, text)) = place {
-        crate::ast::record_location(&made, start, end, &text);
-    }
-    made
 }
 // e : T, marked ascribed; a function type's value is checked as a typed parameter's.
 fn ascribed(e: E, t: E, fresh: String) -> E {
@@ -551,6 +548,15 @@ fn constructor_declaration(name: &str, params: &[Pattern], pos: usize, body: Opt
         None
     };
     let variant = Variant { tag: name.into(), arity: fields.len(), fields, result: into.as_ref().and_then(|(_, _, r)| r.clone()), logic };
+    // (A name in a field's type that no field has is a parameter of the type,
+    // as in a function's: Cell (contents : a) = _ is a type Cell a.)
+    if into.is_none() {
+        for free in variant.fields.iter().flat_map(free_lowercase) {
+            if !names.contains(&free) && !parameters.contains(&free) {
+                parameters.push(free);
+            }
+        }
+    }
     Ok(match into {
         None => DataDef { name: name.into(), parameters, variants: vec![variant], extends: false },
         Some((n, ps, _)) => DataDef { name: n, parameters: ps, variants: vec![variant], extends: true },
@@ -2587,7 +2593,7 @@ impl Parser {
         match result {
             Some(r) => clauses.into_iter().map(|c| {
                 let fresh = self.fresh_name();
-                Clause { params: c.params, body: declared(c.body, r.clone(), fresh), guard: c.guard }
+                Clause { params: c.params, body: ascribed(c.body, r.clone(), fresh), guard: c.guard }
             }).collect(),
             None => clauses,
         }
@@ -2928,7 +2934,7 @@ impl Parser {
         let value = if self.eat_sym("=") {
             let v = self.parse_delimited_expr()?;
             let fresh = self.fresh_name();
-            declared(v, t, fresh)
+            ascribed(v, t, fresh)
         } else {
             t
         };
@@ -3064,7 +3070,7 @@ impl Parser {
         let free: Vec<Rc<str>> = free_lowercase(&result).into_iter().filter(|x| !bound.contains(x)).collect();
         let body = if k < arity || is_function_type(&result) {
             let fresh = self.fresh_name();
-            declared(clause.body, result, fresh)
+            ascribed(clause.body, result, fresh)
         } else if matches!(&*bare_type(&result), Expr::Placeholder | Expr::Var(_)) && (!free.is_empty() || matches!(&*bare_type(&result), Expr::Placeholder)) {
             clause.body
         } else if !free.is_empty() {
@@ -3682,13 +3688,26 @@ impl Post {
 }
 
 pub fn parse(src: &str) -> Result<Program> {
+    parse_source(crate::ast::Source { text: src.into(), file: None, library: false }, &HashMap::new())
+}
+// (fixities: those of the operators declared outside the text.)
+pub fn parse_source(source: crate::ast::Source, fixities: &Fixities) -> Result<Program> {
+    let source = Rc::new(source);
+    // (A failure is of the text it was read from, which parse and import
+    // give beside the program's own.)
+    read_program(source.clone(), fixities.clone()).map_err(|mut e| {
+        e.src.get_or_insert(source);
+        e
+    })
+}
+fn read_program(source: Rc<crate::ast::Source>, mut fixities: Fixities) -> Result<Program> {
+    let src = &*source.text;
     let toks = lex_source(src)?;
-    let mut fixities = HashMap::new();
     declare_fixities(&toks, &mut fixities)?;
     let chars: Vec<char> = src.chars().collect();
     let mut p = Parser::new(Rc::new(toks), Rc::new(chars), Rc::new(fixities.clone()));
     if crate::ast::RECORDING.with(|r| r.get()) {
-        p.text = Some(src.into());
+        p.text = Some(source.clone());
     }
     p.check_colons()?;
     let mut out = p.parse_top_level()?;

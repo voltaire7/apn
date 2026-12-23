@@ -368,3 +368,67 @@ pub fn line(text: &str, ternaries: &mut Vec<usize>) -> String {
     out.extend(&chars[at.min(chars.len())..]);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    fn colors(source: &str) -> Vec<(String, &'static str)> {
+        let lines: Vec<Vec<char>> = source.split('\n').map(|l| l.chars().collect()).collect();
+        super::tokens(source, &mut vec![0]).into_iter().map(|t| (lines[t.line][t.start..t.start + t.length].iter().collect(), t.kind)).collect()
+    }
+    fn colored(source: &str, want: &[(&str, &str)]) {
+        let found = colors(source);
+        assert_eq!(found.iter().map(|(s, k)| (s.as_str(), *k)).collect::<Vec<_>>(), want, "{source}");
+    }
+    // Those of some texts, or the texts of a kind.
+    fn of(source: &str, texts: &[&str]) -> Vec<(String, &'static str)> {
+        colors(source).into_iter().filter(|(s, _)| texts.contains(&s.as_str())).collect()
+    }
+    fn applied(source: &str) -> Vec<String> {
+        colors(source).into_iter().filter(|(_, k)| *k == "function").map(|(s, _)| s).collect()
+    }
+
+    #[test]
+    fn a_numbers_marks_are_operators() {
+        let (n, o, p) = ("number", "operator", "punctuation");
+        colored("0xFF 0b10 0o77 2i 1e-3 -1 1/3 2@0", &[
+            ("0", n), ("x", o), ("FF", n), ("0", n), ("b", o), ("10", n), ("0", n), ("o", o), ("77", n),
+            ("2", n), ("i", o), ("1", n), ("e", o), ("-", o), ("3", n), ("-", o), ("1", n), ("1", n), ("/", o), ("3", n),
+            ("2", n), ("@", o), ("0", n),
+        ]);
+        colored("2^3", &[("2", n), ("^", o), ("3", n)]);
+        colored("[1..10] .1", &[("[", p), ("1", n), ("..", p), ("10", n), ("]", p), (".1", n)]);
+    }
+    #[test]
+    fn a_ternarys_colon_is_an_operator() {
+        let kinds = |s: &str| of(s, &[":", "::", "="]).into_iter().map(|(_, k)| k).collect::<Vec<_>>();
+        assert_eq!(kinds("x = True ? [x : Int] : (1::[])"), ["punctuation", "punctuation", "operator", "operator"]);
+        assert_eq!(kinds("True ? False ? 1 : 2 : 3"), ["operator", "operator"]);
+    }
+    #[test]
+    fn a_name_is_a_function_where_it_is_applied() {
+        colored("import print Some True \"hello\" # comment", &[
+            ("import", "keyword"), ("Some", "type"), ("True", "keyword"), ("\"hello\"", "string"), ("# comment", "comment"),
+        ]);
+        colored("double' x = 'a'", &[("=", "punctuation"), ("'a'", "string")]);
+        let words = ["load", "do", "return", "else", "loop", "for", "while"];
+        colored(&words.join(" "), &words.map(|w| (w, "keyword")));
+        for (source, names) in [
+            ("map add1 [1,2]", "map"),
+            ("map (add 1) [1,2]", "map add"),
+            ("x = 5\nprint (sqrt x)\nfoldr map z xs", "print sqrt foldr"),
+            ("wallis : Int -> Float\nwallis n = f n\nprint [a = g 1]\nh 1 == 2", "f print g h"),
+            ("print [double x = x * 2, double 3]\n{ inc y = y + 1; inc 2 }", "print double inc"),
+            ("[f x, g y] = [x, y]\nprint [[h 1, 2], k 3]\nz = map (add 1) xs", "print h k map add"),
+            // (A - or ! against its operand passes it negated; a spaced one subtracts.)
+            ("func -1\nf !b\ng -x\nx - 1", "func f g"),
+            // (A field is applied where the chain it ends starts an application.)
+            ("minute = to String (toMinute model.zone model.time)\nintrinsics.add 1 1\nprint (std.text.upper s)", "to toMinute add print upper"),
+        ] {
+            assert_eq!(applied(source).join(" "), names, "{source}");
+        }
+    }
+    #[test]
+    fn unfinished_code_is_colored() {
+        colored("[\"😀\nhello", &[("[", "punctuation"), ("\"😀", "string"), ("hello", "string")]);
+    }
+}

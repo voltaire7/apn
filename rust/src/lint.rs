@@ -37,12 +37,18 @@ pub fn lint(source: &str, types: bool, directory: &std::path::Path) -> Vec<Diagn
     let src: Vec<char> = source.chars().collect();
     let tokens = crate::lexer::lex_source(source).unwrap_or_default();
     let failure = |e: &crate::error::Error, code: &str| {
-        let start = e.pos.unwrap_or(0).min(src.len());
+        // (One in a file this imports is shown at the start, naming its place.)
+        let elsewhere = e.src.as_ref().and_then(|s| Some((s, s.file.as_ref()?.file_name()?)));
+        let message = match (elsewhere, e.pos) {
+            (Some((s, file)), Some(pos)) => format!("{} (in {}, line {})", e.message, file.to_string_lossy(), 1 + s.text.chars().take(pos).filter(|c| *c == '\n').count()),
+            _ => e.message.clone(),
+        };
+        let start = e.pos.filter(|_| elsewhere.is_none()).unwrap_or(0).min(src.len());
         let line_end = src[start..].iter().position(|c| *c == '\n').map_or(src.len(), |n| start + n);
         // (A parse error points at a token: its length.)
         let len = e.len.or_else(|| tokens.iter().find(|t| t.pos == start).map(crate::style::token_length)).unwrap_or(1);
         let end = line_end.min(start + len.max(1));
-        Diagnostic { start: position(&src, start), end: position(&src, end), severity: 1, code: code.into(), message: e.message.clone() }
+        Diagnostic { start: position(&src, start), end: position(&src, end), severity: 1, code: code.into(), message }
     };
     let program = match crate::parser::parse(source) {
         Ok(p) => p,

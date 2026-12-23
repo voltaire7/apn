@@ -27,6 +27,8 @@ dynamic-boundary.jsonl 1-27
 eager-binding.jsonl 1-15
 elm-examples.jsonl 1-22
 enumerate.jsonl 1-8
+error-hints.jsonl 1-22
+error-places.jsonl 1-7
 exponent.jsonl 1-17
 flexible-float.jsonl 1-30
 float-construction.jsonl 1-16
@@ -52,7 +54,7 @@ lambda.jsonl 1-253
 leading-float.jsonl 1-10
 list-family.jsonl 1-23
 list-selection.jsonl 1-42
-load.jsonl 1-9
+load.jsonl 1-10
 metacircular.jsonl 1-45
 monad.jsonl 1-56
 mutable.jsonl 1-11
@@ -87,10 +89,10 @@ semantics.jsonl 1-184
 single-field-assignment.jsonl 1-9
 sk.jsonl 1-14
 slot-replacement.jsonl 1-14
-standard-library.jsonl 1-133
+standard-library.jsonl 1-135
 std-import.jsonl 1-12
 stdlib-length.jsonl 1-6
-strict-checking.jsonl 1
+strict-checking.jsonl 1-6
 sugar.jsonl 1-190
 syntax.jsonl 1-120
 tail-call.jsonl 1-22
@@ -101,7 +103,7 @@ truthiness.jsonl 1-22
 type-description.jsonl 1-45
 type-level-evaluation.jsonl 1-5
 type-shape-pattern.jsonl 1-20
-type-system.jsonl 1-99
+type-system.jsonl 1-102
 typed-pattern-forms.jsonl 1-62
 use.jsonl 1-20
 variant-arithmetic.jsonl 1-18

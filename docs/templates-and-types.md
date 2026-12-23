@@ -142,14 +142,15 @@ a list; it does not acquire record fields or record construction behavior.
 ([x = 1, y = 2] : [x : Int, y = 0]) # [x = 1, y = 2]
 ([x = 123] : [x : Int, y : Int])     # [x = 123, y = 0]
 ([x = 123, z = "extra"] : [x : Int]) # [x = 123, z = "extra"]
-([1,2] : [x : Int, y = (* 2)])    # [x = 1, y = 4]
+([1,2] : [x : Int, y = 0])          # [x = 1, y = 2]
 ```
 
-Supplied existing fields are applied, omitted type slots are initialized,
+Supplied fields replace the ones written, converted to the type a field
+declares, omitted type slots are initialized,
 and extra fields are appended unchanged. An omitted `Int` becomes typed zero;
 omitted concrete values and functions retain their defaults. See [zero initialization](zero-initialization.md).
 A nonempty list argument must supply exactly one value per record field.
-The empty list `[]` explicitly initializes all fields from their defaults. Record results defer field transformations until demanded.
+The empty list `[]` explicitly initializes all fields from their defaults.
 A schema's result keeps its fields; see [record fields](semantics.md#records).
 
 Keys retain their full string contents, including any quote characters, through application.
@@ -326,7 +327,7 @@ list index or a computed string at an intermediate path segment.
 
 ```apn
 obj = [child = [x = 1]]
-snapshot <- obj
+snapshot = obj
 obj.child.x = 10
 print snapshot.child.x     # 1
 {
@@ -361,7 +362,7 @@ Points = [Point]
 
 (123 : Count)              # 123
 ([1] : Numbers)            # [1]; ([1,2] : Numbers) errors
-[x = 1, y = 2] : Point     # [x = 1.0, y = 2.0]
+([x = 1, y = 2] : Point)   # [x = 1.0, y = 2.0]
 to [Int,Int] [1,2]          # [1,2]
 ([Int] : Type)            # [Int]
 isType Type [(* 2)]        # False
@@ -594,7 +595,7 @@ Optional a = Option a
 UserId = | MkUserId Int
 
 (Some 123 : Optional Int)  # Some 123
-Option Int None            # None
+(None : Option Int)        # None
 MkUserId 123               # MkUserId 123
 Some value = Some 123      # destructures; value is 123
 None = None                # pattern assertion

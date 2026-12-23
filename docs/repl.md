@@ -21,10 +21,8 @@ shares its terminal setup and the input typed ahead. Interactive features:
   until another key moves it); changing entries puts the cursor at the end
   of each line, until a move sideways sets a column. Persisted across
   sessions in `~/.apn_history` (one JSON string per line, capped at 500 on
-  load; needs `--allow-write` and `--allow-env=HOME`, else in-session only
-  with a one-time hint).
-- **Tab**: completes the word before the cursor from bound names (env walk),
-  natives (`NATIVES` — same table that registers them), and
+  load; where the file cannot be written the REPL says so once).
+- **Tab**: completes the word before the cursor from the names in scope and
   `:commands`. One match completes; several extend the common prefix and a
   second Tab lists them. With no word (or no candidates) Tab inserts
   **4 spaces** — the indent unit; Backspace behind a full indent level
@@ -69,5 +67,5 @@ shares its terminal setup and the input typed ahead. Interactive features:
   tested with fish's own cases): `_` and other punctuation separate words.
   Caps Lock and Num Lock change no binding.
 - While the terminal is raw, `print`/`debug` output is routed through the
-  editor so newlines are CRLF-correct (`console.log` is patched in TTY mode).
-- `:help`/`:h` and `:quit`/`:q` work in both modes (`helpText()`).
+  editor so newlines return the carriage.
+- `:help`/`:h` and `:quit`/`:q` work in both modes.

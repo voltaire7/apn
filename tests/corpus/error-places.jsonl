@@ -1,0 +1,7 @@
+{"test":"a definition's wrong result is where its body gives it, uncalled","checked":true,"steps":[{"source":"double : Int -> Int\ndouble x = \"no\"","stdout":"","error":"type: cannot use String where Int is required","at":"2:12"}]}
+{"test":"a definition's wrong result is where its body gives it, called","checked":true,"steps":[{"source":"double : Int -> Int\ndouble x = \"no\"\nprint (double 2)","stdout":"","error":"type: cannot use String where Int is required","at":"2:12"}]}
+{"test":"a declared result in the definition","checked":true,"steps":[{"source":"double (x : Int) : Int = \"no\"\nprint (double 2)","stdout":"","error":"type: cannot use String where Int is required","at":"1:26"}]}
+{"test":"a failure in the prelude is where the program calls it","checked":true,"steps":[{"source":"f x = head x\ng x = f x\nprint (g [])","stdout":"","error":"type: this call fails whenever it runs: head of empty list","at":"1:7"}]}
+{"test":"a failure in a library is where the program calls it","checked":true,"steps":[{"source":"std <- import \"std\"\n[..] = std.sequence\nprint (sortBy 1 [3,2])","stdout":"","error":"type: cannot use Int where a -> b is required","at":"3:8"}]}
+{"test":"a failure in text parsed is in that text","checked":true,"steps":[{"source":"print (parse \"( 1\")","stdout":"","error":"parse: unexpected end of file inside group","at":"1:4"}]}
+{"test":"an unbound name in a function nothing calls","checked":true,"steps":[{"source":"f x = {\n    y = nothere\n    y\n}","stdout":"","error":"type: unbound variable 'nothere'","at":"2:9"}]}

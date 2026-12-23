@@ -260,8 +260,7 @@ pub fn format_error(e: &Error, source: Option<&str>, color: bool) -> String {
     if let Some(h) = &e.hint {
         out.push(format!("{}{}", paint(dim, "  hint: "), paint(yellow, h)));
     }
-    let src: Option<String> = e.src.as_deref().map(str::to_string).or_else(|| source.map(str::to_string));
-    if let (Some(pos), Some(src)) = (e.pos, src) {
+    if let (Some(pos), Some(src)) = (e.pos, e.src.as_ref().map(|s| &*s.text).or(source)) {
         let chars: Vec<char> = src.chars().collect();
         let (mut line, mut start) = (1, 0);
         for (i, c) in chars.iter().enumerate().take(pos) {
@@ -279,7 +278,12 @@ pub fn format_error(e: &Error, source: Option<&str>, color: bool) -> String {
             let code = if color { crate::highlight::line(text, &mut vec![0]) } else { text.to_string() };
             format!("{}{}", paint(dim, &format!("{:>gutter$} | ", n)), code)
         };
-        out.push(paint(dim, &format!("  --> line {line}, column {col}")));
+        // (The file, where it is not the program's own, as from here.)
+        let file = e.src.as_ref().and_then(|s| s.file.as_ref()).map_or(String::new(), |f| {
+            let here = std::env::current_dir().unwrap_or_default();
+            format!("{}, ", f.strip_prefix(&here).unwrap_or(f).display())
+        });
+        out.push(paint(dim, &format!("  --> {file}line {line}, column {col}")));
         if line >= 2 {
             out.push(show(line - 1));
         }

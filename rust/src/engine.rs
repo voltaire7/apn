@@ -9,6 +9,7 @@ use crate::numbers::{self, Numeric};
 use crate::parser::{self, Fixities, Fixity};
 use crate::show;
 use crate::value::*;
+use std::hash::Hasher;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -476,10 +477,11 @@ impl Engine {
                 return Ok(());
             }
             match unbound_in(&program.statements, &env, self) {
-                Some(message) => err(message),
+                Some(error) => Err(error),
                 None => Ok(()),
             }
         });
+        let result = result.map_err(|e| self.names_where(e, program, &env));
         let mut state = self.checking.take().unwrap_or_default();
         crate::collect::after(0);
         uncomputed(std::mem::take(&mut state.held));
@@ -493,6 +495,31 @@ impl Engine {
             },
             other => other,
         }
+    }
+    // An unbound name's failure, saying where the name is: defined inside a
+    // definition of this program or of an input before it, whose value or
+    // field it is, or in a standard module it does not import. (A misspelling
+    // is hinted where the name is read, whose scope tells.)
+    fn names_where(&mut self, error: Error, program: &parser::Program, env: &Env) -> Error {
+        let Some(name) = error.name.clone().filter(|_| error.unbound()) else { return error };
+        let earlier: Vec<parser::Program> = self.sources.clone().iter().filter_map(|s| parser::parse(s).ok()).collect();
+        let place = std::iter::once(program).chain(earlier.iter().rev()).find_map(|p| defined_inside(&p.statements, &name));
+        if let Some((owner, field)) = place {
+            if field {
+                return error.hint(format!("write `{owner}.{name}`"));
+            }
+            let held = env.get(&owner).map(|v| self.type_name(&v)).unwrap_or_default();
+            let action = held.rsplit(" -> ").next().is_some_and(|t| t.starts_with("IO "));
+            let last = if action { format!("return {name}") } else { name.to_string() };
+            // (A function's result is its caller's to bind.)
+            let bound = if held.contains(" -> ") { String::new() } else { format!(", then `{name} {} {owner}`", if action { "<-" } else { "=" }) };
+            return error.hint(format!("end `{owner}` with `{last}`{bound}"));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(module) = crate::lsp::standard_exports().get(&name).and_then(|m| m.first()) {
+            return error.hint(format!("add `[..] <- import \"{module}\"` to use `{name}`"));
+        }
+        error
     }
     // A step of the check: the failure it reports, if any.
     fn reported(&mut self, r: Result<()>) -> Result<()> {
@@ -1032,6 +1059,10 @@ impl Engine {
         }
         let x = self.force(v)?;
         Ok(match (&*t, &*x) {
+            (Value::Type(_), Value::Io(_)) => {
+                let given = self.checker_type(&x)?;
+                Some(format!("cannot use {given} where {} is required", show::render(self, &t, false)?))
+            }
             // (A plain value where a list or a function is wanted.)
             (Value::Type(u), Value::Num(..) | Value::Str(..) | Value::Bool(_) | Value::Char(_)) if u.family.is_none() && (&*u.name == "->" || &*u.name == "List" && u.arguments.len() == 1) => {
                 let given = self.checker_type(&x)?;
@@ -1548,7 +1579,8 @@ impl Engine {
     // statement's.
     fn run_module_file(&mut self, path: &std::path::Path) -> Result<V> {
         let source = self.files.read(path).map_err(|_| runtime(format!("load: cannot read '{}'", path.display())))?;
-        let program = parser::parse(&source)?;
+        let library = self.files.canonical(&self.files.library()).zip(self.files.canonical(path)).is_some_and(|(l, p)| p.starts_with(l));
+        let program = parser::parse_source(crate::ast::Source { text: source.as_str().into(), file: Some(path.into()), library }, &HashMap::new())?;
         let mut env = scope(Some(&self.standard), false);
         let saved = std::mem::replace(&mut self.source_dir, path.parent().map(|p| p.to_path_buf()).unwrap_or_default());
         let r = self.run_in(&program.statements, &program.fixities, &mut env);
@@ -1989,7 +2021,7 @@ impl Engine {
             }
             Value::Map(pairs) => {
                 let mut parts = vec![];
-                for (k, x) in pairs.clone() {
+                for (k, x) in pairs.to_vec() {
                     let key = match &*self.force(&k)? {
                         Value::Str(s, at) => s[*at..].to_string(),
                         Value::Char(c) => c.to_string(),
@@ -3615,7 +3647,7 @@ impl Engine {
         let (held, e) = self.literals.get(&(Rc::as_ptr(v) as *const u8 as usize))?;
         held.upgrade().filter(|h| Rc::ptr_eq(h, v))?;
         let (start, _, src) = crate::ast::location(e)?;
-        let chars: Vec<char> = src.chars().collect();
+        let chars: Vec<char> = src.text.chars().collect();
         // (To its closing bracket: strings, characters and comments aside.)
         let (mut depth, mut i) = (0i32, start);
         while i < chars.len() {
@@ -4331,7 +4363,7 @@ impl Engine {
             return err(format!("{} mixes a type ({}) and a new constructor ({}): its alternatives are all types (a union) or all new (a declaration)", def.name, typed, v.tag));
         }
         for v in &def.variants {
-            let Some(bound) = env.get(&v.tag) else { return err(format!("unbound variable '{}'", v.tag)) };
+            let Some(bound) = env.get(&v.tag) else { return Err(crate::error::unbound(&v.tag)) };
             let bound = self.force(&bound)?;
             match &*bound {
                 Value::Nil => list_parts += 1,
@@ -4509,19 +4541,9 @@ impl Engine {
         match env.get(name) {
             Some(v) => Ok(v),
             None => {
-                let mut names = vec![];
-                let mut s = Some(env.clone());
-                while let Some(sc) = s {
-                    names.extend(sc.vars.borrow().keys().map(|k| k.to_string()));
-                    s = sc.parent.clone();
-                }
-                // (An operator is no name to misspell.)
-                if !name.chars().any(|c| c.is_alphanumeric() || c == '_') {
-                    return err(format!("unbound operator '{}'", name));
-                }
-                let e = runtime(format!("unbound variable '{}'", name));
-                Err(match crate::error::did_you_mean(name, &names) {
-                    Some(near) => e.hint(format!("did you mean '{}'?", near)),
+                let e = crate::error::unbound(name);
+                Err(match near(name, env, |_| true) {
+                    Some(hint) => e.hint(hint),
                     None => e,
                 })
             }
@@ -4603,7 +4625,9 @@ impl Engine {
             return Err(runtime(OVERFLOW).of_run());
         }
         let mut tail = Tail::default();
-        let mut r = self.eval_loop(e.clone(), env.clone(), &mut tail);
+        let mut at = e.clone();
+        // (A failure is where the loop had come to, a called function's body.)
+        let mut r = self.eval_loop(&mut at, env.clone(), &mut tail).map_err(|error| placed(error, &at));
         if let Some((s, scope)) = &tail.last {
             // (A block's value as it is: a Mutable cell stays the cell.)
             r = r.and_then(|v| self.reference(&v));
@@ -4703,8 +4727,12 @@ impl Engine {
         })
     }
 
-    fn eval_loop(&mut self, mut e: E, mut env: Env, tail: &mut Tail) -> Result<V> {
+    fn eval_loop(&mut self, at: &mut E, mut env: Env, tail: &mut Tail) -> Result<V> {
+        let mut e = at.clone();
         'run: loop {
+            if !Rc::ptr_eq(at, &e) {
+                *at = e.clone();
+            }
             self.tick()?;
             if crate::collect::due() {
                 let selects = self.selects()?;
@@ -5621,7 +5649,7 @@ impl Engine {
                     }
                     if let Some(Some(first)) = reasons.first() {
                         if reasons.iter().all(|r| r.as_ref() == Some(first)) {
-                            return err(first.clone());
+                            return Err(self.refused(first.clone(), &args));
                         }
                     }
                     // (Overloads, each clause choosing by a parameter's type:
@@ -5639,7 +5667,8 @@ impl Engine {
                         if let [Pattern::Schema { type_, value, .. }] = params.as_slice() {
                             if matches!(&**value, Pattern::Var(_)) {
                                 let given = self.checker_type(x)?;
-                                return err(format!("cannot use {given} where {} is required", crate::printer::source(type_)));
+                                let message = format!("cannot use {given} where {} is required", crate::printer::source(type_));
+                                return Err(self.refused(message, &args));
                             }
                         }
                     }
@@ -6035,12 +6064,10 @@ impl Engine {
             }
         }
         if let Value::Map(pairs) = &**v {
-            for (key, x) in pairs.clone() {
-                if self.equal(&key, &k)? {
-                    return Ok(x);
-                }
-            }
-            return err("HashMap key not found");
+            return match self.map_position(pairs, &k)? {
+                Some(n) => Ok(pairs[n].1.clone()),
+                None => err("HashMap key not found"),
+            };
         }
         let listy = matches!(&**v, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..));
         let k = match (listy, self.enumeration_index(&k)?) {
@@ -6095,7 +6122,10 @@ impl Engine {
             // (A static run words it as the checker does: a number is no function.)
             (Value::Num(_, _), _) if self.checking.is_some() => {
                 let t = self.checker_type(v)?;
-                return err(format!("cannot use {t} where a -> b is required"));
+                let e = runtime(format!("cannot use {t} where a -> b is required"));
+                // (x -1 gives x the argument -1.)
+                let negative = matches!(&*k, Value::Num(n, _) if numbers::compare(n, &Numeric::Int(BigInt::from_i64(0)))? == Some(std::cmp::Ordering::Less));
+                return Err(if negative { e.hint("to subtract, space the '-' on both sides (x - 1)") } else { e });
             }
             (Value::Num(_, _), _) => return Err(runtime("cannot apply a number").hint("use a type constructor such as `Int`, or replace a default inside a template")),
             (Value::Char(_), _) => return Err(runtime("cannot apply a char").hint("use a type constructor or replace a default inside a template")),
@@ -6343,15 +6373,12 @@ impl Engine {
         let c = self.force(collection)?;
         let k = self.force(key)?;
         if let Value::Map(pairs) = &*c {
+            let at = self.map_position(pairs, &k)?;
             let mut out = pairs.clone();
-            for i in 0..out.len() {
-                if self.equal(&out[i].0, &k)? {
-                    let slot = out[i].1.clone();
-                    out[i].1 = self.assign_slot(&slot, value)?;
-                    return Ok(Rc::new(Value::Map(out)));
-                }
+            match at {
+                Some(i) => out.set(i, (pairs[i].0.clone(), self.assign_slot(&pairs[i].1, value)?)),
+                None => out.push((k, value)),
             }
-            out.push((k, value));
             return Ok(Rc::new(Value::Map(out)));
         }
         if let Value::Record(fields) = &*c {
@@ -6627,8 +6654,8 @@ impl Engine {
             }
             Value::Range(lo, step, n) => Some((num(range_item(lo, step, *n)?), Rc::new(Value::Range(lo.clone(), step.clone(), n + 1)))),
             // (A record is the list of its [key, value] pairs, as a HashMap is.)
+            Value::Map(pairs) => return self.cell(&list_of(pairs.iter().map(|(k, x)| list_of(vec![k.clone(), x.clone()])).collect())),
             Value::Record(fields) => fields.split_first().map(|((k, x), rest)| (list_of(vec![string(k), x.clone()]), Rc::new(Value::Record(rest.to_vec())))),
-            Value::Map(pairs) => pairs.split_first().map(|((k, x), rest)| (list_of(vec![k.clone(), x.clone()]), Rc::new(Value::Map(rest.to_vec())))),
             _ => return err(format!("expected a list, got {}", self.type_name(&v))),
         })
     }
@@ -7533,7 +7560,7 @@ impl Engine {
                 let g = e.force(&f)?;
                 if !Engine::callable(&g) {
                     let t = e.type_of(&g)?;
-                    return err(format!("'>>=' needs a function on its right, not {}", show::render(e, &t, false)?));
+                    return Err(runtime(format!("'>>=' needs a function on its right, not {}", show::render(e, &t, false)?)).hint("to run it after the left side, discarding that value, use `>>`"));
                 }
                 let next = e.apply_value(&f, r)?;
                 Ok(IoStep::Then(e.in_monad(&next, "IO")?))
@@ -8275,7 +8302,6 @@ impl Engine {
             ("HashMap", 2) => {
                 let x = self.force(v)?;
                 let Value::Map(pairs) = &*x else { return Ok(Some(false)) };
-                let pairs = pairs.clone();
                 for (n, a) in args.iter().enumerate() {
                     let parts: Vec<V> = pairs.iter().map(|(k, w)| if n == 0 { k.clone() } else { w.clone() }).collect();
                     if free(a, binds) {
@@ -8322,7 +8348,7 @@ impl Engine {
     fn associations(&mut self, v: &V) -> Result<Vec<(V, V)>> {
         let x = self.force(v)?;
         match &*x {
-            Value::Map(pairs) => return Ok(pairs.clone()),
+            Value::Map(pairs) => return Ok(pairs.to_vec()),
             Value::Record(fields) => return Ok(fields.iter().map(|(k, f)| (string(k), f.clone())).collect()),
             _ => {}
         }
@@ -8343,14 +8369,94 @@ impl Engine {
         }
         Ok(out)
     }
-    // Where a key is in a map's entries.
-    fn map_position(&mut self, pairs: &[(V, V)], key: &V) -> Result<Option<usize>> {
-        for (n, (k, _)) in pairs.iter().enumerate() {
-            if self.equal(k, key)? {
+    // Where a key is in a map's entries: found by its hash in a map of more
+    // than a few, else by comparing each.
+    fn map_position(&mut self, map: &Entries, key: &V) -> Result<Option<usize>> {
+        let hash = if map.len() > 8 { self.key_hash(key)? } else { None };
+        let Some(hash) = hash else { return self.key_among(map, 0..map.len(), key) };
+        let mut places = map.places.take();
+        let filled = self.fill_places(map, &mut places);
+        let (mut found, mut at) = (Ok(None), hash);
+        if filled.is_ok() {
+            while let (Ok(None), Some(n)) = (&found, places.at.get(&at)) {
+                found = self.key_among(map, [*n], key);
+                at = at.wrapping_add(1);
+            }
+            if let Ok(None) = found {
+                found = self.key_among(map, places.others.iter().copied(), key);
+            }
+        }
+        map.places.replace(places);
+        filled.and(found)
+    }
+    fn fill_places(&mut self, map: &Entries, places: &mut Places) -> Result<()> {
+        while places.count < map.len() {
+            match self.key_hash(&map[places.count].0)? {
+                None => places.others.push(places.count),
+                Some(mut at) => {
+                    while places.at.contains_key(&at) {
+                        at = at.wrapping_add(1);
+                    }
+                    places.at.insert(at, places.count);
+                }
+            }
+            places.count += 1;
+        }
+        Ok(())
+    }
+    fn key_among(&mut self, map: &Entries, places: impl IntoIterator<Item = usize>, key: &V) -> Result<Option<usize>> {
+        for n in places {
+            if self.equal(&map[n].0, key)? {
                 return Ok(Some(n));
             }
         }
         Ok(None)
+    }
+    // A number every key equal to this one has too, or None where there is
+    // none (a type, a function, a key that fails): such a key is compared.
+    fn key_hash(&mut self, key: &V) -> Result<Option<u64>> {
+        let mut hash = Default::default();
+        match self.hash_key(key, &mut hash) {
+            // (A Float's bits end in zeros, and so does their hash.)
+            Ok(true) => Ok(Some(hash.finish() ^ hash.finish() >> 32)),
+            Err(e) if e.kind == Kind::Unknown => Err(e),
+            _ => Ok(None),
+        }
+    }
+    fn hash_key(&mut self, key: &V, hash: &mut FxHasher) -> Result<bool> {
+        let v = self.base_value(key)?;
+        match &*v {
+            Value::Num(n, _) => {
+                let Some(n) = numbers::hash(n) else { return Ok(false) };
+                hash.write_u64(n);
+            }
+            // (As the number it equals.)
+            Value::Char(c) => hash.write_u64((*c as u32 as f64).to_bits()),
+            Value::Str(s, at) => s[*at..].chars().take(256).for_each(|c| hash.write_u64((c as u32 as f64).to_bits())),
+            Value::Bool(b) => hash.write_u8(*b as u8),
+            Value::Variant { tag, fields, .. } => {
+                hash.write(tag.as_bytes());
+                for f in fields {
+                    if !self.hash_key(f, hash)? {
+                        return Ok(false);
+                    }
+                }
+            }
+            // (An endless list's first items are its hash: comparing ends at
+            // the first that differs.)
+            Value::Nil | Value::Cons(..) | Value::Record(_) | Value::Map(_) => {
+                let mut rest = v.clone();
+                for _ in 0..256 {
+                    let Some((x, xs)) = self.cell(&rest)? else { break };
+                    if !self.hash_key(&x, hash)? {
+                        return Ok(false);
+                    }
+                    rest = xs;
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
     // The one type of these values: theirs when they share one, else the
     // union of theirs.
@@ -8514,8 +8620,7 @@ impl Engine {
         match self.force(v) {
             Ok(_) => Ok(false),
             Err(error) => {
-                let name = error.message.strip_prefix("unbound variable '").and_then(|r| r.strip_suffix('\''));
-                match name {
+                match error.name.as_deref() {
                     Some(n) if env.get(n).is_none() && mentions(e, n) => Ok(true),
                     _ => Err(error),
                 }
@@ -8996,7 +9101,7 @@ impl Engine {
                     })
                 };
                 let (open_key, open_value) = (open(self, types.first())?, open(self, types.get(1))?);
-                let mut out: Vec<(V, V)> = vec![];
+                let mut out = Entries::default();
                 for (k, item) in pairs {
                     // (Keys are compared: a function has no equality.)
                     let key = self.force(&k)?;
@@ -9015,16 +9120,9 @@ impl Engine {
                         let (t, held) = (types[1].clone(), item.clone());
                         deferred(move |e| e.ascribe(&t, held.clone()))
                     };
-                    let mut placed = false;
-                    for p in out.iter_mut() {
-                        if self.equal(&p.0, &k)? {
-                            p.1 = item.clone();
-                            placed = true;
-                            break;
-                        }
-                    }
-                    if !placed {
-                        out.push((k, item));
+                    match self.map_position(&out, &k)? {
+                        Some(n) => out.set(n, (out[n].0.clone(), item)),
+                        None => out.push((k, item)),
                     }
                 }
                 Some(Rc::new(Value::Map(out)))
@@ -9095,8 +9193,8 @@ impl Engine {
             }
             Value::Type(u) if u.family.is_none() && &*u.name == "HashMap" && u.arguments.len() == 2 => {
                 if let Value::Map(pairs) = &*x {
-                    for (_, f) in pairs.clone() {
-                        self.settle(&u.arguments[1], &f, depth + 1, met)?;
+                    for (_, f) in pairs.iter() {
+                        self.settle(&u.arguments[1], f, depth + 1, met)?;
                     }
                 }
             }
@@ -9272,7 +9370,6 @@ impl Engine {
             Value::Io(_) => "IO",
             // (A map's: its keys' and values' types, a and b when it holds none.)
             Value::Map(pairs) => {
-                let pairs = pairs.clone();
                 let mut arguments = vec![];
                 for (n, name) in ["a", "b"].iter().enumerate() {
                     let parts: Vec<V> = pairs.iter().map(|(k, x)| if n == 0 { k.clone() } else { x.clone() }).collect();
@@ -9638,7 +9735,7 @@ impl Engine {
                 "Char" => Rc::new(Value::Char('\0')),
                 "Float" | "Float64" | "Float32" | "Inexact" => num(Numeric::Float(0.0)),
                 "Int" | "UInt" | "Number" | "Integer" | "Real" | "Exact" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Fraction" | "Complex" | "ComplexExact" => int(0),
-                "HashMap" => Rc::new(Value::Map(vec![])),
+                "HashMap" => Rc::new(Value::Map(Entries::default())),
                 "Bool" => boolean(false),
                 "String" => string(""),
                 "List" => nil(),
@@ -9932,7 +10029,8 @@ impl Engine {
                         }
                     }
                     if self.checking.is_some() && !union {
-                        return err(format!("cannot use {} where {} is required", given, show::render(self, &tf, false)?));
+                        let message = format!("cannot use {given} where {} is required", show::render(self, &tf, false)?);
+                        return Err(self.refused(message, &[v]));
                     }
                     // (An indexed family's value of other indices: expected
                     // Vec 3 Int, got Vec 4 Int.)
@@ -10410,7 +10508,7 @@ impl Engine {
             let text = |v: &Value| matches!(v, Value::Str(..));
             if text(&l) && !listy(&r) || text(&r) && !listy(&l) {
                 let (a, b) = (self.checker_type(&l)?, self.checker_type(&r)?);
-                return err(format!("operator '{op}' cannot combine {a} and {b}"));
+                return Err(self.refused(format!("operator '{op}' cannot combine {a} and {b}"), &[l, r]));
             }
             if matches!(&*l, Value::Nil | Value::Cons(..)) && matches!(&*r, Value::Nil | Value::Cons(..)) {
                 if let (Some(a), Some(b)) = (self.finite_length(&l)?, self.finite_length(&r)?) {
@@ -10466,9 +10564,20 @@ impl Engine {
         }
         if self.checking.is_some() {
             let (a, b) = (self.checker_type(&l)?, self.checker_type(&r)?);
-            return err(format!("operator '{op}' cannot combine {a} and {b}"));
+            return Err(self.refused(format!("operator '{op}' cannot combine {a} and {b}"), &[l, r]));
         }
         err(format!("cannot apply '{}' to {} and {}", op, self.type_name(&l), self.type_name(&r)))
+    }
+
+    // A refusal of values where others are wanted: an action among them is not
+    // the value it yields.
+    fn refused(&mut self, message: String, given: &[V]) -> Error {
+        let action = given.iter().any(|v| match self.force(v) {
+            Ok(x) => matches!(&*x, Value::Io(_)) || matches!(&*x, Value::Pending(p) if matches!(&**p, Pending::Return(_) | Pending::Bind(..))),
+            Err(e) => e.typed.is_some_and(|t| matches!(&*t, Value::Type(u) if &*u.name == "IO" && u.family.is_none())),
+        });
+        let e = runtime(message);
+        if action { e.hint("bind its result first: `x <- action`") } else { e }
     }
 
     // f applied to each item of a list (a string's characters), each field of
@@ -10573,7 +10682,7 @@ impl Engine {
         let v = self.force(v)?;
         Ok(match &*v {
             Value::Record(fields) => fields.iter().map(|(k, x)| (string(k), x.clone())).collect(),
-            Value::Map(pairs) => pairs.clone(),
+            Value::Map(pairs) => pairs.to_vec(),
             _ => self.elements(&v)?.into_iter().enumerate().map(|(i, x)| (int(i as i64), x)).collect(),
         })
     }
@@ -10600,7 +10709,13 @@ impl Engine {
                     return Err(self.unknown());
                 }
                 let (x, y) = (self.checker_type(a)?, self.checker_type(b)?);
-                return err(format!("cannot compare {x} and {y}"));
+                let refused = self.refused(format!("cannot compare {x} and {y}"), &[a.clone(), b.clone()]);
+                // (A list beside a value: each of its items may be meant.)
+                return Err(if refused.hint.is_none() && (ka == Some("sequence")) != (kb == Some("sequence")) {
+                    refused.hint("compare each item: `(< 2) * xs`, or `all (< 2) xs`")
+                } else {
+                    refused
+                });
             }
             let (x, y) = (show::render(self, a, false)?, show::render(self, b, false)?);
             return Err(runtime(format!("cannot compare {} and {}", x, y)).hint("both are numbers, lists, strings, records, functions or types"));
@@ -11364,12 +11479,8 @@ impl Engine {
                     }
                     // (Names neither binds are the check's to report,
                     // whether or not the field is read.)
-                    if let Some(message) = if self.checking.is_some() { unbound_expr(&e, &mut vec![], &here, self) } else { None } {
-                        // (Read alone, the name fails where it is written.)
-                        let mut names = vec![];
-                        names_unbound(&e, &here, &mut names);
-                        let read = names.iter().find(|(n, _)| message.ends_with(&format!(" '{n}'")));
-                        return Err(read.and_then(|(_, x)| self.eval(x, &here).err()).unwrap_or_else(|| runtime(message)));
+                    if let Some(error) = if self.checking.is_some() { unbound_expr(&e, &mut vec![], &here, self) } else { None } {
+                        return Err(error);
                     }
                     let right = self.eval(&e, &here)?;
                     let right = self.force(&right)?;
@@ -11514,7 +11625,7 @@ impl Engine {
                         let p = p.clone();
                         return Ok(IoStep::Done(crate::ffi::set(e, &p, &value)?));
                     }
-                    let Value::Mutable(c) = &*cell else { return err("set expects a Mutable target") };
+                    let Value::Mutable(c) = &*cell else { return Err(runtime("set expects a Mutable target").hint("a value never changes: make a cell (`i = Mutable 0`), or bind a new version (`i = i + 1`)")) };
                     // (Read against the old contents before the cell changes,
                     // afresh at each run: set c (c + 1) run twice adds 2.)
                     let v = e.force(&fresh(&value))?;
@@ -12265,7 +12376,7 @@ impl Engine {
                 let f = self.force(&args[0])?;
                 if !Engine::callable(&f) {
                     let t = self.type_of(&f)?;
-                    return err(format!("'>>=' needs a function on its right, not {}", show::render(self, &t, false)?));
+                    return Err(runtime(format!("'>>=' needs a function on its right, not {}", show::render(self, &t, false)?)).hint("to run it after the left side, discarding that value, use `>>`"));
                 }
                 let r = self.apply_value(&args[0], args[2].clone())?;
                 self.in_monad(&r, &target)?
@@ -12416,7 +12527,7 @@ impl Engine {
                 if self.checking.is_some() {
                     if let Some(at) = numbers.iter().position(|n| n.is_none()) {
                         let t = self.checker_type(&args[at])?;
-                        return err(format!("cannot use {t} where Number is required"));
+                        return Err(self.refused(format!("cannot use {t} where Number is required"), &args[at..=at]));
                     }
                 }
                 match numbers::numeric_native(name, &numbers)? {
@@ -12430,13 +12541,13 @@ impl Engine {
                 if self.checking.is_some() {
                     self.takes(name, &args)?;
                 }
-                let mut pairs = pairs.clone();
                 match name {
                     "insert" => {
+                        let mut pairs = pairs.clone();
                         // (A key already there keeps its place.)
                         for (k, x) in self.associations(&args[0])? {
                             match self.map_position(&pairs, &k)? {
-                                Some(n) => pairs[n] = (k, x),
+                                Some(n) => pairs.set(n, (k, x)),
                                 None => pairs.push((k, x)),
                             }
                         }
@@ -12444,14 +12555,15 @@ impl Engine {
                     }
                     _ => {
                         let key = self.force(&args[0])?;
-                        let at = self.map_position(&pairs, &key)?;
+                        let at = self.map_position(pairs, &key)?;
                         match (name, at) {
                             ("lookup", Some(n)) => return Ok(Step::Val(self.force(&pairs[n].1)?)),
                             ("lookup", None) => return err("HashMap key not found"),
                             ("has", _) => boolean(at.is_some()),
                             (_, Some(n)) => {
-                                pairs.remove(n);
-                                Rc::new(Value::Map(pairs))
+                                let mut left = pairs.to_vec();
+                                left.remove(n);
+                                Rc::new(Value::Map(left.into()))
                             }
                             _ => map.clone(),
                         }
@@ -13817,11 +13929,31 @@ const SETTLE_STEPS: u64 = 1000;
 const CHOICES: usize = 8;
 const PATHS: usize = 32;
 
+// The definition a name is defined directly inside, and whether as a record's
+// field: code in f = { code = [1]; ... }, size in config = [size = 3].
+fn defined_inside(statements: &[TopLevel], name: &str) -> Option<(Rc<str>, bool)> {
+    statements.iter().find_map(|s| {
+        let TopLevel::Def { name: owner, clauses } = s else { return None };
+        clauses.iter().find_map(|c| {
+            let (items, field) = match &*c.body {
+                Expr::Block { stmts, .. } => (stmts, false),
+                Expr::Record { items: Some(items), .. } => (items, true),
+                _ => return None,
+            };
+            let defines = items.iter().any(|x| match &**x {
+                Expr::StmDef { name: n, .. } => **n == *name,
+                Expr::PatDef { pattern, .. } => pattern_names(pattern).iter().any(|n| **n == *name),
+                _ => false,
+            });
+            defines.then(|| (owner.clone(), field))
+        })
+    })
+}
 // The first name a program reads that nothing binds, or constructor a
 // pattern names that nothing declares, as the checker reports it. A
 // scope's definitions are in scope for all of it; a block that opens a
 // record ([..] = r) may bind any name, so its names are not judged.
-fn unbound_in(statements: &[TopLevel], env: &Env, e: &mut Engine) -> Option<String> {
+fn unbound_in(statements: &[TopLevel], env: &Env, e: &mut Engine) -> Option<Error> {
     let mut bound: Vec<Rc<str>> = vec![];
     for s in statements {
         let found = match s {
@@ -13845,7 +13977,7 @@ fn unbound_in(statements: &[TopLevel], env: &Env, e: &mut Engine) -> Option<Stri
 // A declaration's fields name types: its parameters, or names bound.
 // (A variant with a result, VCons a (Vec k a) -> Vec (S k) a, binds the
 // indices it names.)
-fn unbound_fields(def: &DataDef, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
+fn unbound_fields(def: &DataDef, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<Error> {
     let at = bound.len();
     bound.extend(def.parameters.iter().cloned());
     bound.push(def.name.clone());
@@ -13856,7 +13988,7 @@ fn unbound_fields(def: &DataDef, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut En
 fn known_name(n: &str, bound: &[Rc<str>], env: &Env) -> bool {
     n == "_" || bound.iter().any(|b| &**b == n) || env.get(n).is_some()
 }
-fn unbound_clause(c: &Clause, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
+fn unbound_clause(c: &Clause, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<Error> {
     for p in &c.params {
         if let Some(m) = unknown_constructor(p, bound, env, e) {
             return Some(m);
@@ -13901,11 +14033,22 @@ fn free_heads(p: &Pattern) -> Vec<Rc<str>> {
         _ => vec![],
     }
 }
-fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine) -> Option<String> {
+// The name in scope (of those that count) a misspelled one is nearest to.
+fn near(name: &str, env: &Env, counts: fn(&str) -> bool) -> Option<String> {
+    let mut names = vec![];
+    let mut s = Some(env.clone());
+    while let Some(sc) = s {
+        names.extend(sc.vars.borrow().keys().filter(|k| counts(k)).map(|k| k.to_string()));
+        s = sc.parent.clone();
+    }
+    crate::error::did_you_mean(name, &names).map(|n| format!("did you mean '{n}'?"))
+}
+fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine) -> Option<Error> {
     match p {
         Pattern::Constr { tag, args, typed, head: false } => {
             if !known_name(tag, bound, env) {
-                return Some(format!("unknown constructor '{tag}' in a pattern"));
+                let e = Error { name: Some(tag.clone()), ..runtime(format!("unknown constructor '{tag}' in a pattern")) };
+                return Some(e.hint(near(tag, env, upper).unwrap_or_else(|| format!("declare a type with `{tag}` first"))));
             }
             // (A name is written with the arguments it takes everywhere.)
             if !typed && !bound.contains(tag) {
@@ -13913,7 +14056,8 @@ fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine
                     if let Value::Native(Native { kind: NativeKind::Constructor { family: Some(f), tag, .. }, .. }, applied) = &*made {
                         let takes = f.def.variants.iter().find(|v| v.tag == *tag).map(|v| v.arity).filter(|_| applied.is_empty());
                         if let Some(n) = takes.filter(|n| *n != args.len()) {
-                            return Some(format!("'{tag}' in a pattern takes {n} field{}", if n == 1 { "" } else { "s" }));
+                            let fields: String = ["x", "y", "z"].iter().cycle().take(n).map(|x| format!(" {x}")).collect();
+                            return Some(runtime(format!("'{tag}' in a pattern takes {n} field{}", if n == 1 { "" } else { "s" })).hint(if n == 0 { format!("write {tag}") } else { format!("write ({tag}{fields})") }));
                         }
                     }
                 }
@@ -13926,7 +14070,7 @@ fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine
             if let Some(op) = op.as_ref().filter(|op| !bound.contains(op)) {
                 let made = env.get(op).map(|b| e.force(&b));
                 if !matches!(made.as_ref().map(|m| m.as_deref()), Some(Ok(Value::Native(Native { kind: NativeKind::Constructor { .. }, .. }, _)) | Err(_))) {
-                    return Some(format!("'{op}' is not a constructor, so it cannot take a value apart"));
+                    return Some(runtime(format!("'{op}' is not a constructor, so it cannot take a value apart")));
                 }
             }
             unknown_constructor(head, bound, env, e).or_else(|| unknown_constructor(tail, bound, env, e))
@@ -13939,7 +14083,7 @@ fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine
 }
 // The statements of a block, a record written as items or a list of code:
 // each name one binds is in scope for all of them.
-fn unbound_block(stmts: &[E], bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
+fn unbound_block(stmts: &[E], bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<Error> {
     if stmts.iter().any(|s| is_use(s).is_some()) {
         return None;
     }
@@ -14005,9 +14149,9 @@ fn names_native(f: &E, native: &str, bound: &[Rc<str>], env: &Env, e: &mut Engin
     let Expr::Var(n) = &**f else { return false };
     !bound.contains(n) && env.get(n).and_then(|v| e.force(&v).ok()).is_some_and(|v| matches!(&*v, Value::Native(Native { kind: NativeKind::Named(n), .. }, a) if a.is_empty() && &**n == native))
 }
-fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
+fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<Error> {
     match &**x {
-        Expr::Var(n) => (!known_name(n, bound, env)).then(|| format!("unbound variable '{n}'")),
+        Expr::Var(n) => (!known_name(n, bound, env)).then(|| placed(crate::error::unbound(n), x)),
         // (A type's names may be its variables: only the value is read, and
         // not one ascribed Dynamic, whose names the run meets if it reads
         // them.)
@@ -14116,7 +14260,7 @@ fn untyped(mut error: Error) -> Error {
 // refuses) is where the expression the program wrote that ran it is.
 fn placed(mut error: Error, e: &E) -> Error {
     if error.pos.is_none() && matches!(error.kind, Kind::Runtime | Kind::Type) {
-        if let Some((start, end, src)) = crate::ast::location(e) {
+        if let Some((start, end, src)) = crate::ast::location(e).filter(|(_, _, s)| !s.library) {
             error.pos = Some(start);
             error.len = Some(end - start);
             error.src = Some(src);

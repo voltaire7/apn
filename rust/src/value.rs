@@ -320,8 +320,7 @@ pub enum Value {
     // A value computed when needed, and how it was written, if it was (kept
     // after it is computed: code reads it).
     Thunk(RefCell<Thunk>, Option<Written>),
-    // A HashMap: its pairs, each key once, in the order first inserted.
-    Map(Vec<(V, V)>),
+    Map(Entries),
     // An address in native memory (see ffi.rs).
     Pointer(Rc<crate::ffi::Pointer>),
     // A value no monad has been decided for yet: return x, throw e, and a
@@ -331,6 +330,43 @@ pub enum Value {
     // made as it is read, holding none of its cells (lo + n * step is the next).
     Range(Numeric, Numeric, u64),
     Mutable(RefCell<V>),
+}
+
+// A HashMap's pairs, each key once, in the order first inserted.
+#[derive(Clone, Default)]
+pub struct Entries {
+    pairs: Vec<(V, V)>,
+    // (Filled when a key is sought: see Engine::map_position.)
+    pub places: RefCell<Places>,
+}
+// Where the first `count` pairs' keys are, by hash: a key whose place another
+// has (an equal hash) is at the next free one. `others` have no hash.
+#[derive(Clone, Default)]
+pub struct Places {
+    pub at: FastMap<u64, usize>,
+    pub others: Vec<usize>,
+    pub count: usize,
+}
+impl From<Vec<(V, V)>> for Entries {
+    fn from(pairs: Vec<(V, V)>) -> Entries {
+        Entries { pairs, places: RefCell::default() }
+    }
+}
+impl std::ops::Deref for Entries {
+    type Target = [(V, V)];
+    fn deref(&self) -> &[(V, V)] {
+        &self.pairs
+    }
+}
+impl Entries {
+    // A pair whose key none here equals.
+    pub fn push(&mut self, pair: (V, V)) {
+        self.pairs.push(pair);
+    }
+    // A pair whose key equals the one there.
+    pub fn set(&mut self, at: usize, pair: (V, V)) {
+        self.pairs[at] = pair;
+    }
 }
 
 pub fn num(n: Numeric) -> V {

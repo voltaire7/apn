@@ -241,13 +241,21 @@ pub fn clause_bodies(e: &Expr) -> Vec<E> {
 // Where each expression a program wrote is (start and end, as character
 // indices, and its source), for a failure to name: weakly, so an
 // expression no program holds any more is forgotten.
-type Place = (std::rc::Weak<Expr>, usize, usize, Rc<str>);
+type Place = (std::rc::Weak<Expr>, usize, usize, Rc<Source>);
+// A text the parser read, and the file it is, where a program imports or
+// loads it (the program run is the one shown without a name).
+pub struct Source {
+    pub text: Rc<str>,
+    pub file: Option<std::path::PathBuf>,
+    // The standard library's: a failure in it is where the program called it.
+    pub library: bool,
+}
 thread_local! {
     static LOCATIONS: std::cell::RefCell<std::collections::HashMap<usize, Place>> = std::cell::RefCell::new(std::collections::HashMap::new());
     // Whether parsing records places (not while the prelude is read).
     pub static RECORDING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
-pub fn record_location(e: &E, start: usize, end: usize, text: &Rc<str>) {
+pub fn record_location(e: &E, start: usize, end: usize, text: &Rc<Source>) {
     LOCATIONS.with(|l| {
         let mut l = l.borrow_mut();
         if l.len() > 1 << 16 && l.len().is_power_of_two() {
@@ -264,7 +272,7 @@ pub fn own_location(e: &Expr) -> Option<(usize, usize)> {
 }
 // Where an expression was written: its start, end and source (a
 // parenthesized one's, where its parentheses are not recorded).
-pub fn location(e: &E) -> Option<(usize, usize, Rc<str>)> {
+pub fn location(e: &E) -> Option<(usize, usize, Rc<Source>)> {
     if let Expr::Block { stmts, .. } = &**e {
         if let [one] = stmts.as_slice() {
             if let Some(found) = location(one) {

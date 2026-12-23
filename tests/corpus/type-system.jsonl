@@ -97,3 +97,6 @@
 {"test":"checked type conversion: 1/3 + .5","checked":false,"steps":[{"source":"1/3 + .5","stdout":"","error":"runtime: lossy implicit numeric conversion; use inexact explicitly"}]}
 {"test":"checked type conversion: f (x : Float32) = x\nf (.1 : Float)","checked":false,"steps":[{"source":"f (x : Float32) = x\nf (.1 : Float)","stdout":"","error":"runtime: no clause of 'f' matches the given arguments"}]}
 {"test":"type binding prints the captured type","checked":false,"steps":[{"source":"myTypeOf (x : t) = print t\nmyTypeOf True","stdout":"Bool\n"}]}
+{"test":"a type variable of a constructor's field is its type's parameter","checked":true,"steps":[{"source":"Cell (contents : a) = _\nf : Cell Int -> Int\nf (Cell n) = n\nprint (f (Cell 3))\nprint (typeOf (Cell 1))","stdout":"3\nCell Int\n"}]}
+{"test":"a variable within a constructor's field is its type's parameter","checked":true,"steps":[{"source":"Many (xs : List a) = _\nprint (Many [1])","stdout":"Many [1]\n"}]}
+{"test":"a block's definition reading itself is described of one type","checked":true,"steps":[{"source":"f g = { x = g x; x }\ntypeOf f","stdout":"","value":"(a -> a) -> a"}]}

@@ -19,7 +19,9 @@ program after the steps before it, in the same scope (a REPL submission's
 reading: the program's value is its last statement's). `stdout` is all it
 printed. `value` is that value as `renderString` shows it (`raw`: strings
 unquoted), present where the test looked at it; `error` is the error it failed
-with, `kind: message` (lex, parse, type or runtime). A session is kept only if
+with, `kind: message` (lex, parse, type or runtime), with `hint` and `at` (its
+place, `line:column`) where the session is about them (`error-hints.jsonl`,
+`error-places.jsonl`). A session is kept only if
 a fresh interpreter reproduces it exactly, so it needs nothing outside APN,
 and only if no step was stopped by an interrupt (where a run that never ends
 stops depends on the host, not the language).

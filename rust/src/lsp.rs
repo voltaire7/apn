@@ -67,7 +67,7 @@ const DESCRIBED_AFTER_TYPES: &[(&str, &str)] = &[
 // An ordered map that keeps a key's first place when its value is replaced,
 // as JavaScript's Map does.
 #[derive(Default, Clone)]
-struct Ordered<V> {
+pub struct Ordered<V> {
     keys: Vec<String>,
     values: HashMap<String, V>,
 }
@@ -78,7 +78,7 @@ impl<V: Clone> Ordered<V> {
         }
         self.values.insert(k.to_string(), v);
     }
-    fn get(&self, k: &str) -> Option<&V> {
+    pub fn get(&self, k: &str) -> Option<&V> {
         self.values.get(k)
     }
     fn has(&self, k: &str) -> bool {
@@ -163,7 +163,7 @@ fn clause_type_names(clause: &Clause) -> (Vec<String>, Option<String>) {
 // The standard library's exports by name, with the modules defining each:
 // top-level names not starting with _, and each module's natives. The
 // prelude needs no import.
-fn standard_exports() -> Ordered<Vec<String>> {
+pub fn standard_exports() -> Ordered<Vec<String>> {
     let mut index: Ordered<Vec<String>> = Ordered::default();
     let mut add = |name: &str, module: &str| {
         if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
@@ -423,11 +423,15 @@ impl Server {
             "textDocument/semanticTokens/full" => {
                 let (mut line, mut start) = (0, 0);
                 let mut data = vec![];
+                // (An editor counts a line in UTF-16 units.)
+                let lines: Vec<Vec<char>> = text.split('\n').map(|l| l.chars().collect()).collect();
+                let units = |line: usize, from: usize, length: usize| lines[line].iter().skip(from).take(length).map(|c| c.len_utf16()).sum::<usize>();
                 for token in crate::highlight::tokens(&text, &mut vec![0]) {
                     let kind = crate::highlight::TOKEN_TYPES.iter().position(|k| *k == token.kind).unwrap_or(0);
-                    data.extend([token.line - line, if token.line == line { token.start - start } else { token.start }, token.length, kind, 0]);
+                    let (from, length) = (units(token.line, 0, token.start), units(token.line, token.start, token.length));
+                    data.extend([token.line - line, if token.line == line { from - start } else { from }, length, kind, 0]);
                     line = token.line;
-                    start = token.start;
+                    start = from;
                 }
                 reply(&mut out, format!("{{\"data\":[{}]}}", data.iter().map(usize::to_string).collect::<Vec<_>>().join(",")));
             }
@@ -616,6 +620,21 @@ mod tests {
     }
     fn diagnostics(answer: &Json) -> usize {
         answer.get("params").and_then(|p| p.get("diagnostics")).map(|d| d.arr().len()).unwrap_or(0)
+    }
+
+    // Colors are placed in UTF-16 units, in a source still being written.
+    #[test]
+    fn semantic_tokens_count_utf16_units() {
+        let mut server = initialized();
+        let mut colors = |text: &str| {
+            open(&mut server, "file:///tmp/colors.apn", text);
+            let answers = send(&mut server, r#"{"id":2,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///tmp/colors.apn"}}}"#);
+            answers[0].get("result").and_then(|r| r.get("data")).unwrap().text()
+        };
+        let kind = |k: &str| crate::highlight::TOKEN_TYPES.iter().position(|t| *t == k).unwrap();
+        let (p, s) = (kind("punctuation"), kind("string"));
+        assert_eq!(colors("[\"😀\nhello"), format!("[0,0,1,{p},0,0,1,3,{s},0,1,0,5,{s},0]"));
+        assert_eq!(colors("[\"😀\"]"), format!("[0,0,1,{p},0,0,1,4,{s},0,0,4,1,{p},0]"));
     }
 
     // Diagnostics follow open, change and close, and stale versions are ignored.

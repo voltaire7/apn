@@ -110,13 +110,12 @@ so moving a native to the prelude is checked by a test that exists.
 
 A record is the list of its pairs, in the run and in the checker: what takes a
 list takes it, `to Record` makes one from an association list, and a HashMap is
-an association list whose keys appear once. `v.x` is `v "x"` (the parser's
-`fieldExpansion`, which the run and the checker read), and `v.x = y` is
+an association list whose keys appear once. `v.x` is `v "x"`, and `v.x = y` is
 `with v "x" y`, along a nested path too
 (`json.user.name = "b"`), so the dot is the same on records, association lists
 and HashMaps ([records](semantics.md#records)).
 
-`v.(e)` is `{ [..] = v; e }` (`scopedExpansion`); opening a `Dynamic` record
+`v.(e)` is `{ [..] = v; e }`; opening a `Dynamic` record
 leaves the names the checker cannot find there to the run
 ([record-scoped expressions](semantics.md#record-scoped-expressions)).
 
