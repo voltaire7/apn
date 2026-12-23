@@ -369,6 +369,17 @@ fn fresh_term() -> Rc<Term> {
     Rc::new(Term::Atom(ATOMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
 }
 
+// A symbol as a number: its term is its name's call, given nothing.
+pub(super) fn symbol_number(name: &str) -> Error {
+    let mut e = unknown_of(type_value("Number", vec![]));
+    e.term = Some(call_term(name, vec![]));
+    e
+}
+// Whether a term is over a symbol, which no run computes.
+fn over_symbol(t: &Term) -> bool {
+    matches!(t, Term::Call(_, parts) if parts.is_empty() || parts.iter().any(|p| over_symbol(p)))
+}
+
 // What a native needs of its arguments that their types do not say: the
 // argument and the condition, which the path's facts must show.
 const NEEDS: &[(&str, usize, &str)] = &[
@@ -640,6 +651,10 @@ impl Engine {
     }
 
     // (Read once: a native's every call asks it.)
+    // Whether a native takes a number as its argument at i.
+    pub(super) fn takes_number(name: &str, i: usize) -> bool {
+        Engine::signature(name).is_some_and(|cases| cases.iter().any(|c| matches!(split(c).0.get(i), Some(Sig::Name(n, _)) if &**n == "Number")))
+    }
     fn signature(name: &str) -> Option<Rc<Vec<Sig>>> {
         thread_local! {
             static READ: std::cell::RefCell<HashMap<String, Option<Rc<Vec<Sig>>>>> = Default::default();
@@ -899,6 +914,26 @@ impl Engine {
                 // (A one-of member the call cannot take is one it does not
                 // choose; a union's member it cannot take is the error.)
                 if !one_of {
+                    // (A symbol stands for a number: x + 1 and sin x are the
+                    // terms they are.)
+                    let mut numbers = args.to_vec();
+                    let mut replaced = false;
+                    let symbol_of = |t: &V| match &**t {
+                        Value::Type(u) => u.family.clone().filter(|f| symbol(&f.def)),
+                        _ => None,
+                    };
+                    for (i, t) in combination.iter().enumerate() {
+                        if let Some(f) = t.as_ref().and_then(symbol_of).filter(|_| Engine::takes_number(name, i)) {
+                            let name = f.name.clone();
+                            numbers[i] = deferred(move |_| Err(symbol_number(&name)));
+                            replaced = true;
+                        }
+                    }
+                    if replaced {
+                        if let Ok(made) = self.typed_case(name, &numbers, met) {
+                            return Ok(made);
+                        }
+                    }
                     return Err(e);
                 }
                 refused.get_or_insert(e);
@@ -1655,8 +1690,9 @@ impl Engine {
             }
             let Some(t) = e.term else { continue };
             // (What a probed function needs of its parameters each call
-            // shows with its own values.)
-            if self.mentions_parameter(&t) {
+            // shows with its own values; 1 / x with x a symbol divides
+            // nothing.)
+            if self.mentions_parameter(&t) || over_symbol(&t) {
                 continue;
             }
             let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();

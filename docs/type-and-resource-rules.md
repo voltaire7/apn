@@ -68,8 +68,9 @@ field (`Order (u : UserId Int) (n : Int) = _`), `isType (UserId Int)`,
 
 ## Variant list indexes
 
-An enumeration, a family whose constructors all have no payload, gives each
-value its position as an `Int`, from zero in declaration order: declaring
+An enumeration, a family of several constructors that all have no payload (one
+alone is a [symbol](semantics.md#code)), gives each value its position as an
+`Int`, from zero in declaration order: declaring
 `Direction = North | East | South | West` also declares `to Int North = 0`
 through `to Int West = 3`. So its values index lists and take part in
 arithmetic, as any value with a `to Int` does

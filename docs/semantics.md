@@ -512,6 +512,21 @@ is `(x + 1) * 5`). The checker reports such a name as a misspelling wherever it
 checks, so a program meets one only in code marked `Dynamic`
 (`print ([x + 1] : Dynamic)`). Running one as an action is an error.
 
+`x = _` declares such a name, a **symbol**, which needs no `Dynamic`:
+
+```apn
+x = _
+g n = n * 5
+print [x + 1, 1 + 1]        # [x + 1, 2]
+print (g (x + 1))           # (x + 1) * 5
+print (sin x < 1 / x)       # sin x < 1 / x
+```
+
+Where a built-in takes a number a symbol stands for one, so the term is a number to
+the checker (`x + "a"` is a static error). A clause for the symbol comes first
+(`x + (n : Int) = ...`). It is a value otherwise, a type's only constructor:
+`x == x` is `True`, `x == 1` is `False`.
+
 A list item may be a binding, as a group's statement may: it binds for the
 items after it, as in a block, and is its field, `[key, value]`, as a record's
 is: `[x = 1, 123] == [["x", 1], 123]`, `print [x = 1, x + 1]` prints

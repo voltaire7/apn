@@ -3105,7 +3105,7 @@ impl Engine {
         loop {
             let inner = match &*v {
                 Value::Thunk(_, Some(w)) => match w.env() {
-                    Some(env) => return self.rewritten(&w.expr, &env, &mut vec![]).map(Some),
+                    Some(env) => return self.written_out(&w.expr, env).map(Some),
                     None => return Ok(None),
                 },
                 Value::Thunk(cell, None) => match &*cell.borrow() {
@@ -3117,9 +3117,21 @@ impl Engine {
             };
             match inner {
                 Ok(x) => v = x,
-                Err((e, env)) => return self.rewritten(&e, &env, &mut vec![]).map(Some),
+                Err((e, env)) => return self.written_out(&e, env).map(Some),
             }
         }
+    }
+    // (A value a name was given is what the name was given, as far as it is
+    // written: z = [1,x] * 2 is the term [1,x] * 2, not z.)
+    fn written_out(&mut self, e: &E, env: Env) -> Result<E> {
+        let (mut e, mut env, mut within) = (e.clone(), env, vec![]);
+        while let Expr::Var(n) = &*e.clone() {
+            let Some(v) = env.get(n).filter(|v| !within.iter().any(|w| Rc::ptr_eq(w, v))) else { break };
+            let Some((given, at)) = self.how_written(&v) else { break };
+            within.push(v);
+            (e, env) = (given, at);
+        }
+        self.rewritten(&e, &env, &mut within)
     }
     // (within: the names being rewritten; one met again stays, x = y + x.)
     fn rewritten(&mut self, e: &E, env: &Env, within: &mut Vec<V>) -> Result<E> {
@@ -3138,7 +3150,7 @@ impl Engine {
         }
         match &**e {
             // (Dynamic holds every value: the term is of it as it is.)
-            Expr::App { f, a, ascribed: true, .. } if stuck && self.eval(f, env).and_then(|t| self.force(&t)).is_ok_and(|t| self.holds_all(&t)) => self.rewritten(a, env, within),
+            Expr::App { f, a, ascribed: true, .. } if self.eval(f, env).and_then(|t| self.force(&t)).is_ok_and(|t| self.holds_all(&t)) => self.rewritten(a, env, within),
             Expr::Var(n) => {
                 let Some(v) = env.get(n) else { return Ok(e.clone()) };
                 // (A definition is its name, a parameter what it was given.)
@@ -4351,7 +4363,7 @@ impl Engine {
             }
             // (An enumeration has to Int by declaration: each constructor its
             // position, to Int East is 1.)
-            if !def.variants.is_empty() && def.parameters.is_empty() && def.variants.iter().all(|v| v.arity == 0 && v.result.is_none() && v.logic.is_none()) {
+            if enumeration(&def) {
                 let clauses: Vec<Clause> = def.variants.iter().enumerate().map(|(n, v)| Clause {
                     params: vec![Pattern::Constr { tag: "Int".into(), args: vec![], typed: false, head: false }, Pattern::Constr { tag: v.tag.clone(), args: vec![], typed: false, head: false }],
                     body: rc(Expr::Int(BigInt::from_i64(n as i64))),
@@ -6048,7 +6060,7 @@ impl Engine {
                         if let Some(e) = self.typed_argument(name, &args)? {
                             return self.typed_call(name, &args, e);
                         }
-                        match self.call_native(name, args.clone()) {
+                        match self.call_native(name, args.clone()).map_err(|e| self.stopped_by_symbol(name, &args, e)) {
                             Err(e) if e.kind == Kind::Unknown && !spent(&e) => self.typed_call(name, &args, e),
                             // (A native refusing values the check knows, of
                             // types its signature does not take, is the type
@@ -6060,7 +6072,7 @@ impl Engine {
                             r => r,
                         }
                     }
-                    NativeKind::Named(name) => self.call_native(name, args),
+                    NativeKind::Named(name) => self.call_native(name, args.clone()).map_err(|e| self.stopped_by_symbol(name, &args, e)),
                     // (A p5 method: an action asking the page.)
                     NativeKind::Host { target, method, call } => {
                         let (target, method, call) = (target.clone(), method.clone(), *call);
@@ -6541,7 +6553,7 @@ impl Engine {
         let k = self.force(k)?;
         // (An enumeration's value: its type's constructors all take nothing.)
         if let Value::Variant { tag, fields, family: Some(f) } = &*k {
-            if fields.is_empty() && f.def.parameters.is_empty() && f.def.variants.iter().all(|v| v.arity == 0 && v.result.is_none()) {
+            if fields.is_empty() && enumeration(&f.def) {
                 return Ok(f.def.variants.iter().position(|v| v.tag == *tag).map(|i| i as i64));
             }
         }
@@ -8420,7 +8432,40 @@ impl Engine {
                 return Ok(made);
             }
         }
-        Ok(x)
+        match &*x {
+            Value::Variant { family: Some(f), .. } if symbol(&f.def) => Err(self.symbolic(f)),
+            _ => Ok(x),
+        }
+    }
+    // What a built-in given a symbol for a number fails with: a name with no
+    // rule stopped it, so the term is finished (x + 1 stays x + 1). A static
+    // run holds it as a number only the run knows.
+    fn symbolic(&self, f: &Rc<Family>) -> Error {
+        if self.checking.is_some() {
+            return typed::symbol_number(&f.name);
+        }
+        Error { name: Some(f.name.clone()), ..runtime(format!("{} is a symbol, with no value to compute with", f.name)) }
+    }
+    // The failure of a native given a symbol where it takes a number, every
+    // number it takes being known: the symbol's (sin x).
+    fn stopped_by_symbol(&mut self, name: &str, args: &[V], failed: Error) -> Error {
+        if failed.unbound() || failed.kind == Kind::Unknown {
+            return failed;
+        }
+        let mut found = None;
+        for (i, a) in args.iter().enumerate() {
+            if Engine::takes_number(name, i) {
+                match self.force(a) {
+                    Ok(x) => if let Value::Variant { family: Some(f), .. } = &*x {
+                        if symbol(&f.def) {
+                            found.get_or_insert(f.clone());
+                        }
+                    },
+                    Err(_) => return failed,
+                }
+            }
+        }
+        found.map_or(failed, |f| self.symbolic(&f))
     }
     // An operand of a type the program defines, met by one of another type,
     // converts the other through a to instance the program gave, and the
@@ -14393,6 +14438,19 @@ pub static CHECK_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 fn check_steps() -> Option<u64> {
     let n = CHECK_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
     (n != u64::MAX).then_some(n)
+}
+// Whether a type's constructors are all names alone, with no fields and no
+// type or value of their own.
+fn names_alone(def: &DataDef) -> bool {
+    def.parameters.is_empty() && def.variants.iter().all(|v| v.arity == 0 && v.result.is_none() && v.logic.is_none())
+}
+// Several such names are an enumeration, each with its position; one is a
+// symbol (x = _), which stands for itself.
+fn enumeration(def: &DataDef) -> bool {
+    def.variants.len() > 1 && names_alone(def)
+}
+fn symbol(def: &DataDef) -> bool {
+    def.variants.len() == 1 && names_alone(def)
 }
 // Whether a type is a variable (a) or _, which take any value as it is.
 fn takes_any(t: &Value) -> bool {

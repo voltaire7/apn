@@ -192,6 +192,7 @@ pub fn render(e: &mut Engine, v: &V, raw: bool) -> Result<String> {
 // Nested values (not successive cells of a list, which may stream) are
 // tracked: a value holding itself has no first element to show.
 fn render_in(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Result<String> {
+    let written = v;
     let v = match e.force(v) {
         Err(error) => return term_text(e, v, error),
         Ok(v) => v,
@@ -203,7 +204,9 @@ fn render_in(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Re
     ancestors.push(key);
     let r = e.nested(|e| render_value(e, &v, raw, ancestors));
     ancestors.pop();
-    r
+    // (A part with no code of its own, an item of [1,x] * 2, leaves the whole
+    // the term.)
+    r.or_else(|error| term_text(e, written, error))
 }
 
 fn render_value(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Result<String> {
