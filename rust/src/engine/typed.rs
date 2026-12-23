@@ -225,6 +225,19 @@ fn split(s: &Sig) -> (Vec<Sig>, Sig) {
     let (params, result) = parts(s);
     (params.into_iter().cloned().collect(), result.clone())
 }
+// The parameter at i of a signature that takes this many.
+fn parameter(mut s: &Sig, i: usize, count: usize) -> Option<&Sig> {
+    let mut found = None;
+    let mut at = 0;
+    while let Sig::Arrow(p, r) = s {
+        if at == i {
+            found = Some(&**p);
+        }
+        at += 1;
+        s = r;
+    }
+    found.filter(|_| at == count)
+}
 // A signature's parameters and result, borrowed.
 fn parts(mut s: &Sig) -> (Vec<&Sig>, &Sig) {
     let mut params = vec![];
@@ -653,11 +666,11 @@ impl Engine {
     // (Read once: a native's every call asks it.)
     // Whether a native takes a number as its argument at i.
     pub(super) fn takes_number(name: &str, i: usize) -> bool {
-        Engine::signature(name).is_some_and(|cases| cases.iter().any(|c| matches!(split(c).0.get(i), Some(Sig::Name(n, _)) if &**n == "Number")))
+        Engine::signature(name).is_some_and(|cases| cases.iter().any(|c| matches!(parts(c).0.get(i), Some(Sig::Name(n, _)) if &**n == "Number")))
     }
     fn signature(name: &str) -> Option<Rc<Vec<Sig>>> {
         thread_local! {
-            static READ: std::cell::RefCell<HashMap<String, Option<Rc<Vec<Sig>>>>> = Default::default();
+            static READ: std::cell::RefCell<FastMap<Rc<str>, Option<Rc<Vec<Sig>>>>> = Default::default();
         }
         if let Some(known) = READ.with(|r| r.borrow().get(name).cloned()) {
             return known;
@@ -666,7 +679,7 @@ impl Engine {
             let parsed: Vec<Sig> = cases.iter().filter_map(|c| parse_sig(c)).collect();
             (parsed.len() == cases.len()).then(|| Rc::new(parsed))
         });
-        READ.with(|r| r.borrow_mut().insert(name.to_string(), read.clone()));
+        READ.with(|r| r.borrow_mut().insert(name.into(), read.clone()));
         read
     }
 
@@ -1725,9 +1738,8 @@ impl Engine {
     // native runs: a parameter of a named type is one the native forces.
     pub(super) fn typed_argument(&mut self, name: &str, args: &[V]) -> Result<Option<Error>> {
         let Some(cases) = Engine::signature(name) else { return Ok(None) };
-        let cases: Vec<Vec<&Sig>> = cases.iter().map(|c| parts(c).0).filter(|p| p.len() == args.len()).collect();
         for (i, a) in args.iter().enumerate() {
-            if cases.iter().any(|params| matches!(params[i], Sig::Name(..) | Sig::Items(..))) {
+            if cases.iter().any(|c| parameter(c, i, args.len()).is_some_and(|p| matches!(p, Sig::Name(..) | Sig::Items(..)))) {
                 if let Err(e) = self.force(a) {
                     if e.kind == Kind::Unknown && e.typed.is_some() {
                         return Ok(Some(e));

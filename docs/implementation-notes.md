@@ -66,8 +66,11 @@ Tests: `semantics`, `tail-call`, `do`, `io`, `monad`, `eager-binding`.
 - **Joining.** Clauses written for a type beside it join a function
   everywhere. A method's (`METHODS`) go to `instances`, any other function's to
   `attachments` under the function a name finally is (`function_root`). A fast
-  path for a native must step aside when clauses have joined it, as `counted`
-  does.
+  path for a native must step aside when clauses have joined it, as `counted`,
+  `direct` and `whole_pair` do.
+- **Fast paths and the check.** A static run spends the same steps on the same
+  code whatever is made faster: what the budget covers is what a program is
+  told, so a shortcut that skips steps (`direct`) is the run's alone.
 - **Fixity.** A file sees the prelude's fixities and its own. A chain with an
   operator from elsewhere is marked `reassociate` and grouped where it runs.
 - **Trees** (`apn --sk`, `sk.rs`) run a function as its tree of `S` and `K`,
@@ -94,6 +97,11 @@ Tests: `semantics`, `tail-call`, `do`, `io`, `monad`, `eager-binding`.
 - Collections are frequent and small on purpose (`FEWEST`): what they read is
   then still in the processor's cache. The more a collection finds in use, the
   longer the next waits.
+
+- A native that reads a list to its end lets go of its argument first
+  (`foldl`): a cell read is then freed at once, not held by the call.
+- Small blocks come from `alloc.rs`'s lists, one set a thread, and are kept for
+  reuse until the program ends.
 
 `collect.rs`'s test runs loops of each shape of state and bounds the scopes.
 

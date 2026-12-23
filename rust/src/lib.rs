@@ -9,6 +9,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub const STACK: usize = 4 << 30;
 
+mod alloc;
 pub mod ast;
 pub mod bigint;
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,3 +55,6 @@ pub mod value;
 pub mod word_motion;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+
+#[global_allocator]
+static ALLOCATOR: alloc::Allocator = alloc::Allocator;

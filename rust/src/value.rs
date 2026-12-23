@@ -32,19 +32,45 @@ impl std::hash::Hasher for FxHasher {
     }
 }
 pub type FastMap<K, T> = HashMap<K, T, std::hash::BuildHasherDefault<FxHasher>>;
+pub type FastSet<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<FxHasher>>;
 
+// Whether two names are one (most are a few letters: compared here, no call
+// made to do it).
+#[inline]
+fn same_name(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && (a.as_ptr() == b.as_ptr() || if a.len() <= 8 { a.iter().zip(b).all(|(x, y)| x == y) } else { a == b })
+}
 // A scope's names in the order first bound; a large scope is also indexed.
 #[derive(Default)]
 #[derive(Clone)]
 pub struct Vars {
     entries: Vec<(Rc<str>, V)>,
     index: Option<FastMap<Rc<str>, usize>>,
+    // The bits of the names here (see bit): a name whose bit is not among
+    // them is not here.
+    bits: u64,
+}
+// One of 64 bits a name has.
+#[inline]
+fn bit(name: &str) -> u64 {
+    let b = name.as_bytes();
+    let (first, last) = (b.first().copied().unwrap_or(0) as usize, b.last().copied().unwrap_or(0) as usize);
+    1 << ((first * 7 + last * 3 + b.len()) % 64)
 }
 impl Vars {
+    #[inline]
     pub fn get(&self, name: &str) -> Option<&V> {
+        self.get_at(name, bit(name))
+    }
+    #[inline]
+    fn get_at(&self, name: &str, bit: u64) -> Option<&V> {
+        if self.bits & bit == 0 {
+            return None;
+        }
         match &self.index {
             Some(index) => index.get(name).map(|&i| &self.entries[i].1),
-            None => self.entries.iter().find(|(k, _)| &**k == name).map(|(_, v)| v),
+            None => self.entries.iter().find(|(k, _)| same_name(k, name)).map(|(_, v)| v),
         }
     }
     pub fn contains_key(&self, name: &str) -> bool {
@@ -60,6 +86,7 @@ impl Vars {
             self.entries[i].1 = v;
             return false;
         }
+        self.bits |= bit(&key);
         self.entries.push((key.clone(), v));
         if let Some(index) = &mut self.index {
             index.insert(key, self.entries.len() - 1);
@@ -83,6 +110,7 @@ impl Vars {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.index = None;
+        self.bits = 0;
     }
 }
 
@@ -109,7 +137,8 @@ pub fn trial(parent: &Env) -> Env {
 }
 // Code's scope, its names these values.
 pub fn bound(names: &[Rc<str>], values: Vec<V>, parent: &Env) -> Env {
-    let vars = Vars { entries: names.iter().cloned().zip(values).collect(), index: None };
+    let bits = names.iter().fold(0, |bits, n| bits | bit(n));
+    let vars = Vars { entries: names.iter().cloned().zip(values).collect(), index: None, bits };
     crate::collect::made(Scope { parent: Some(parent.clone()), vars: RefCell::new(vars), version: false, trial: false, parameters: true, place: 0 })
 }
 pub fn parameters(parent: &Env) -> Env {
@@ -119,8 +148,9 @@ pub fn parameters(parent: &Env) -> Env {
 impl Scope {
     pub fn get(self: &Env, name: &str) -> Option<V> {
         let mut s = self;
+        let bit = bit(name);
         loop {
-            if let Some(v) = s.vars.borrow().get(name) {
+            if let Some(v) = s.vars.borrow().get_at(name, bit) {
                 return Some(v.clone());
             }
             match &s.parent {
@@ -128,6 +158,9 @@ impl Scope {
                 None => return None,
             }
         }
+    }
+    pub fn put(&self, name: Rc<str>, v: V) {
+        self.vars.borrow_mut().insert(name, v);
     }
     pub fn set(&self, name: &str, v: V) {
         self.vars.borrow_mut().insert(name.into(), v);

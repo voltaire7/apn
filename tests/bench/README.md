@@ -8,15 +8,16 @@ interpreter the Rust one replaced:
 | Program | What it exercises | TypeScript | Rust |
 | --- | --- | --- | --- |
 | `startup.apn` | reading the prelude and checking a program | 0.53 s | 0.005 s |
-| `fib.apn` | calls and arithmetic (`fib 25`) | 1.64 s | 1.61 s |
-| `fold.apn` | a lazy list and a fold (`[1..1000000]`) | 1.18 s | 1.83 s |
-| `sieve.apn` | lazy streams (1000 primes) | 1.60 s | 2.58 s |
-| `examples/features.apn` | the language tour | 1.43 s | 0.18 s |
+| `fib.apn` | calls and arithmetic (`fib 25`) | 1.64 s | 0.82 s |
+| `fold.apn` | a lazy list and a fold (`[1..1000000]`) | 1.18 s | 0.60 s |
+| `sieve.apn` | lazy streams (1000 primes) | 1.60 s | 1.76 s |
+| `examples/features.apn` | the language tour | 1.43 s | 0.13 s |
 
-Deno 2.8.0 and the Rust engine as of December 2026 (6,247 corpus sessions
-passing), best of three on a 4-core container. Both check each program
+Deno 2.8.0 and the Rust engine as of December 2026 (6,250 corpus sessions
+passing), best of five on a 4-core container. Both check each program
 before running it. Rust's check is a static run of the program's pure code
-within a step budget, so a program whose work is all pure (these three) pays
-for it about twice, up to the budget (well over half of each time above);
+within a step budget, so a program whose work is all pure (`fib`, `fold`,
+`sieve`) pays for it about twice, up to the budget: that is about two thirds
+of each time above (`--check-budget=1` leaves the run alone);
 TypeScript infers types instead, and spends its time reading and checking the
 prelude.

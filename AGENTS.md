@@ -58,6 +58,7 @@ Key files (`rust/src/`):
   prover the checker asks what the path's facts show;
   `engine/proofs.rs` — the inductive proofs of the indices a definition claims
 - `value.rs` — runtime `Value` enum, `Env`; `collect.rs` — frees cycles of them;
+  `alloc.rs` — the allocator;
   `show.rs` — rendering
 - `numbers.rs`, `bigint.rs` — numeric tower and exact integers
 - `describe.rs` — `typeOf`'s descriptions of functions (natives' from

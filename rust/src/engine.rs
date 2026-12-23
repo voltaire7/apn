@@ -1000,6 +1000,9 @@ impl Engine {
         let x = self.force(&r)?;
         // (A mark names the value it was made for, not its address, which a
         // later value may reuse once it is freed.)
+        if self.checking.as_ref().is_none_or(|c| c.dynamic.is_empty()) {
+            return Ok(false);
+        }
         let marked = |c: &Checking, v: &V| c.dynamic.get(&(Rc::as_ptr(v) as *const u8 as usize)).is_some_and(|w| w.upgrade().is_some_and(|m| Rc::ptr_eq(&m, v)));
         Ok(self.checking.as_ref().is_some_and(|c| marked(c, &r) || marked(c, &x)))
     }
@@ -1186,6 +1189,10 @@ impl Engine {
             };
             if let Some(Pattern::Var(n)) = value {
                 let given = binds[before..].iter().rev().find(|(m, _)| m == n).map(|(_, x)| x.clone());
+                // (A number, a Char or a Bool has nothing more to read.)
+                if given.as_ref().and_then(already).is_some_and(|x| matches!(&*x, Value::Num(..) | Value::Char(_) | Value::Bool(_))) {
+                    return r;
+                }
                 let here = scope(Some(env), false);
                 for (m, x) in binds.iter() {
                     here.set(m, x.clone());
@@ -2883,6 +2890,10 @@ impl Engine {
     // The order a function's clauses are tried in for these arguments:
     // literals first, a constructor's rank by the value, then as written.
     fn clause_sequence(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Vec<usize>> {
+        if cf.clauses.len() == 1 {
+            self.shape(cf)?;
+            return Ok(vec![0]);
+        }
         let shape = self.shape(cf)?;
         Ok(match &shape.fixed_order {
             Some(o) => o.clone(),
@@ -2966,7 +2977,7 @@ impl Engine {
             let mut set: Vec<Rc<str>> = vec![];
             for (n, v) in binds {
                 if !set.contains(&n) {
-                    child.set(&n, v);
+                    child.put(n.clone(), v);
                     set.push(n);
                 }
             }
@@ -4428,7 +4439,14 @@ impl Engine {
     // ---- evaluation
 
     // A value read as data: a Mutable cell's contents.
+    #[inline]
     pub fn force(&mut self, v: &V) -> Result<V> {
+        match already(v) {
+            Some(x) if !matches!(&*x, Value::Mutable(_)) => Ok(x),
+            _ => self.forced(v),
+        }
+    }
+    fn forced(&mut self, v: &V) -> Result<V> {
         let mut v = self.reference(v)?;
         while let Value::Mutable(cell) = &*v {
             let inner = self.cell_value(cell);
@@ -4438,7 +4456,14 @@ impl Engine {
     }
 
     // A value computed (its thunks), a Mutable cell kept as the cell.
+    #[inline]
     pub fn reference(&mut self, v: &V) -> Result<V> {
+        match already(v) {
+            Some(x) => Ok(x),
+            None => self.computed(v),
+        }
+    }
+    fn computed(&mut self, v: &V) -> Result<V> {
         let mut v = v.clone();
         loop {
             // (A C function of no arguments is called where it is read, again
@@ -5106,6 +5131,9 @@ impl Engine {
                 }
                 Expr::Var(n) => Step::Val(self.lookup(n, &env)?),
                 Expr::Binop { op, l, r, reassociate } => {
+                    if let (false, Some(v)) = (*reassociate, self.direct(op, l, r, &env)?) {
+                        return Ok(v);
+                    }
                     if *reassociate {
                         let fixities = self.fixities.clone();
                         let regrouped = parser::reassociate(&e, &|o: &str| -> Fixity {
@@ -5906,6 +5934,53 @@ impl Engine {
         core
     }
 
+    // An operator that reads both its operands first, meaning what the prelude
+    // has it mean: they are computed here, with no thunks between, and plain
+    // whole numbers combined; any others are given to it as they are.
+    fn direct(&mut self, op: &str, l: &E, r: &E, env: &Env) -> Result<Option<V>> {
+        if self.checking.is_some() || self.sk {
+            return Ok(None);
+        }
+        let Some(f) = env.get(op).and_then(|f| already(&f)) else { return Ok(None) };
+        let Value::Native(Native { kind: NativeKind::Named(name), .. }, applied) = &*f else { return Ok(None) };
+        if !applied.is_empty() || whole(name).is_none() {
+            return Ok(None);
+        }
+        if !self.attachments.is_empty() && self.attachments.contains_key(&FnKey::Native(name.clone())) {
+            return Ok(None);
+        }
+        let exact = std::mem::replace(&mut self.exact, false);
+        let operands = self.operand(l, env).and_then(|a| Ok((a, self.operand(r, env)?)));
+        self.exact = exact;
+        let (a, b) = operands?;
+        if let Some(v) = self.whole_pair(name, &a, &b) {
+            return Ok(Some(v));
+        }
+        match self.apply2(&f, a, b)? {
+            Step::Val(v) => Ok(Some(v)),
+            Step::Tail(e, env) => self.eval(&e, &env).map(Some),
+        }
+    }
+    // What a native operator makes of two whole numbers already computed (not
+    // where clauses joined to it, or a value marked Dynamic, may have a say).
+    fn whole_pair(&self, name: &Rc<str>, a: &V, b: &V) -> Option<V> {
+        let combine = whole(name)?;
+        let (Value::Num(Numeric::Int(x), None), Value::Num(Numeric::Int(y), None)) = (&*already(a)?, &*already(b)?) else { return None };
+        if self.checking.as_ref().is_some_and(|c| !c.dynamic.is_empty()) || (!self.attachments.is_empty() && self.attachments.contains_key(&FnKey::Native(name.clone()))) {
+            return None;
+        }
+        combine(x.to_i64()?, y.to_i64()?)
+    }
+    fn operand(&mut self, e: &E, env: &Env) -> Result<V> {
+        let v = match &**e {
+            Expr::Var(n) => match env.get(n) {
+                Some(v) => v,
+                None => self.eval(e, env)?,
+            },
+            _ => self.eval(e, env)?,
+        };
+        self.force(&v)
+    }
     fn call2(&mut self, op: &str, l: &E, r: &E, env: &Env) -> Result<Step> {
         let f = self.lookup(op, env)?;
         let a = self.argument(l, env)?;
@@ -5997,7 +6072,7 @@ impl Engine {
                             }
                             let here = scope(Some(&cf.env), false);
                             for (n, x) in &binds {
-                                here.set(n, x.clone());
+                                here.put(n.clone(), x.clone());
                             }
                             found = self.mismatch_reason(p, a, &here)?;
                             break;
@@ -6057,6 +6132,9 @@ impl Engine {
                     // (In a static run, a native given a value only the run
                     // knows gives one of its signature's type.)
                     NativeKind::Named(name) if self.checking.is_some() => {
+                        if let Some(v) = args.get(1).and_then(|b| self.whole_pair(name, &args[0], b)) {
+                            return Ok(Step::Val(v));
+                        }
                         if let Some(e) = self.typed_argument(name, &args)? {
                             return self.typed_call(name, &args, e);
                         }
@@ -6072,7 +6150,18 @@ impl Engine {
                             r => r,
                         }
                     }
-                    NativeKind::Named(name) => self.call_native(name, args.clone()).map_err(|e| self.stopped_by_symbol(name, &args, e)),
+                    NativeKind::Named(name) => {
+                        if let Some(v) = args.get(1).and_then(|b| self.whole_pair(name, &args[0], b)) {
+                            return Ok(Step::Val(v));
+                        }
+                        // (Kept for the failure's sake only where numbers are
+                        // taken: a list given is let go of as it is read.)
+                        let given = (0..args.len()).any(|i| Engine::takes_number(name, i)).then(|| args.clone());
+                        self.call_native(name, args).map_err(|e| match given {
+                            Some(args) => self.stopped_by_symbol(name, &args, e),
+                            None => e,
+                        })
+                    }
                     // (A p5 method: an action asking the page.)
                     NativeKind::Host { target, method, call } => {
                         let (target, method, call) = (target.clone(), method.clone(), *call);
@@ -6308,7 +6397,7 @@ impl Engine {
                     }
                 }
                 let child = parameters(env);
-                child.set(&params[*at], arg.clone());
+                child.put(params[*at].clone(), arg.clone());
                 if at + 1 == params.len() {
                     return Ok(Step::Tail(body.clone(), child));
                 }
@@ -7496,7 +7585,7 @@ impl Engine {
                 // variable, which takes any value, bound for the clause.)
                 let here = scope(Some(env), false);
                 for (n, x) in binds.iter() {
-                    here.set(n, x.clone());
+                    here.put(n.clone(), x.clone());
                 }
                 let mut free = vec![];
                 type_variables(type_, false, &mut free);
@@ -8705,7 +8794,7 @@ impl Engine {
                 _ => {
                     let here = scope(Some(env), false);
                     for (n, x) in binds.iter() {
-                        here.set(n, x.clone());
+                        here.put(n.clone(), x.clone());
                     }
                     let wanted = e.eval(a, &here)?;
                     e.same_index(&wanted, &found)
@@ -9177,6 +9266,9 @@ impl Engine {
     // v as a member of type t (converted losslessly), or None.
     pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
+        if let Some(x) = already(v).filter(|x| plainly(&t, x)) {
+            return Ok(Some(x));
+        }
         if let Some(x) = self.decided_call(&t, v)? {
             return self.member(&t, &x);
         }
@@ -10430,6 +10522,11 @@ impl Engine {
         Err(mistyped("evaluating this type takes more steps or deeper calls than the check follows").hint("--check-budget=N gives it more steps; a type found by the run is Dynamic").of(Fault::TooDeep))
     }
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
+        if let (Some(tf), Some(x)) = (already(t), already(&v)) {
+            if plainly(&tf, &x) {
+                return Ok(x);
+            }
+        }
         self.of_a_type(t)?;
         let tf = self.force(t)?;
         let x = match self.ascribe_value(&tf, v.clone()) {
@@ -11891,7 +11988,7 @@ impl Engine {
         Step::Val(Rc::new(Value::Io(Rc::new(f))))
     }
 
-    fn call_native(&mut self, name: &str, args: Vec<V>) -> Result<Step> {
+    fn call_native(&mut self, name: &str, mut args: Vec<V>) -> Result<Step> {
         let a = args[0].clone();
         let v = match name {
             "intrinsics.add" => self.operate("+", &args[0], &args[1])?,
@@ -13077,7 +13174,8 @@ impl Engine {
             }
             "foldl" => {
                 let (f, mut acc) = (args[0].clone(), args[1].clone());
-                let mut cur = args[2].clone();
+                // (Read cell by cell, none kept.)
+                let mut cur = std::mem::replace(&mut args[2], nil());
                 while let Some((h, t)) = self.cell(&cur)? {
                     acc = match self.apply2(&f, acc, h)? {
                         Step::Val(v) => v,
@@ -14319,13 +14417,13 @@ struct Checking {
     probing: bool,
     unknown: bool,
     // The functions the run called, by their clauses' (or body's) address.
-    called: HashSet<usize>,
+    called: FastSet<usize>,
     // The functions given a function's type and not yet run for it, each by
     // its code with what it takes (see probe_contract); and the code of all.
     contracts: Vec<(usize, V, V)>,
     contracted: HashSet<usize>,
     // The values that crossed a Dynamic boundary, by address.
-    dynamic: HashMap<usize, std::rc::Weak<Value>>,
+    dynamic: FastMap<usize, std::rc::Weak<Value>>,
     // A choice the run cannot decide (a condition or a pattern on what it
     // cannot know) is taken each way it may go, a statement run once for
     // each path: the alternative to take at each choice, in order, and the
@@ -14392,7 +14490,7 @@ struct Checking {
     held: Vec<Computed>,
     // The operands compared whose types are shown to agree (typed::one_type),
     // by their code.
-    agreeing: HashSet<(usize, usize)>,
+    agreeing: FastSet<(usize, usize)>,
     // The actions run, by where they are.
     ran: HashSet<usize>,
     // The unions values were ascribed (x : Int | String = 1), by the value,
@@ -14432,6 +14530,66 @@ fn spent(e: &Error) -> bool {
 }
 // The steps of the check's budget an action takes.
 const ACTION_STEPS: u64 = 100;
+// A value already computed, through the thunks that were (None for one still to
+// compute, and for a C function, which is called where it is read).
+#[inline]
+fn already(v: &V) -> Option<V> {
+    match &**v {
+        Value::Thunk(cell, _) => match &*cell.borrow() {
+            Thunk::Done(x) => already_done(x),
+            _ => None,
+        },
+        Value::Native(Native { kind: NativeKind::Foreign { .. }, arity: 0 }, _) => None,
+        _ => Some(v.clone()),
+    }
+}
+fn already_done(v: &V) -> Option<V> {
+    let mut v = v.clone();
+    loop {
+        let next = match &*v {
+            Value::Thunk(cell, _) => match &*cell.borrow() {
+                Thunk::Done(x) => x.clone(),
+                _ => return None,
+            },
+            Value::Native(Native { kind: NativeKind::Foreign { .. }, arity: 0 }, _) => return None,
+            _ => return Some(v),
+        };
+        v = next;
+    }
+}
+// Whether a computed value is of a built-in type as it is, which has nothing to
+// convert: 5 of Int, 'a' of Char.
+fn plainly(t: &Value, x: &Value) -> bool {
+    let Value::Type(u) = t else { return false };
+    if u.family.is_some() || u.read || u.refine.is_some() || !u.arguments.is_empty() || !u.choices.is_empty() {
+        return false;
+    }
+    match x {
+        Value::Num(Numeric::Int(_), None) => &*u.name == "Int",
+        Value::Num(Numeric::Float(_), None) => &*u.name == "Float",
+        Value::Bool(_) => &*u.name == "Bool",
+        Value::Char(_) => &*u.name == "Char",
+        _ => false,
+    }
+}
+// What a native operator makes of two whole numbers, where that is one of
+// machine size (None where it is not, or fails); None for an operator that may
+// not read both its operands.
+fn whole(name: &str) -> Option<fn(i64, i64) -> Option<V>> {
+    Some(match name {
+        "intrinsics.add" => |x, y| x.checked_add(y).map(int),
+        "intrinsics.sub" => |x, y| x.checked_sub(y).map(int),
+        "intrinsics.mul" => |x, y| x.checked_mul(y).map(int),
+        "intrinsics.mod" => |x, y| x.checked_rem(y).map(int),
+        "intrinsics.eq" => |x, y| Some(boolean(x == y)),
+        "intrinsics.ne" => |x, y| Some(boolean(x != y)),
+        "intrinsics.lt" => |x, y| Some(boolean(x < y)),
+        "intrinsics.gt" => |x, y| Some(boolean(x > y)),
+        "intrinsics.le" => |x, y| Some(boolean(x <= y)),
+        "intrinsics.ge" => |x, y| Some(boolean(x >= y)),
+        _ => return None,
+    })
+}
 // How far a static run goes in each statement before what it computes is
 // left to the run (--check-budget=N; u64::MAX, from none, for no limit).
 pub static CHECK_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2_000_000);
