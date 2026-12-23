@@ -107,6 +107,11 @@ pub fn scope(parent: Option<&Env>, version: bool) -> Env {
 pub fn trial(parent: &Env) -> Env {
     crate::collect::made(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: true, trial: true, parameters: false, place: 0 })
 }
+// Code's scope, its names these values.
+pub fn bound(names: &[Rc<str>], values: Vec<V>, parent: &Env) -> Env {
+    let vars = Vars { entries: names.iter().cloned().zip(values).collect(), index: None };
+    crate::collect::made(Scope { parent: Some(parent.clone()), vars: RefCell::new(vars), version: false, trial: false, parameters: true, place: 0 })
+}
 pub fn parameters(parent: &Env) -> Env {
     crate::collect::made(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: false, trial: false, parameters: true, place: 0 })
 }
@@ -187,7 +192,7 @@ pub struct ClauseFn {
     // An overloaded name's previous meaning, applied when no clause matches.
     pub fallback: Option<V>,
     // What its clauses are, read once (see Shape).
-    pub shape: std::cell::OnceCell<Shape>,
+    pub shape: std::cell::OnceCell<Rc<Shape>>,
 }
 
 // Facts about a function's clauses that do not change: whether a parameter
@@ -201,6 +206,8 @@ pub struct Shape {
     // Each clause's overloads differing only in result type, itself among
     // them (none for a clause without).
     pub overloads: Vec<Vec<usize>>,
+    // Its tree, if it has one (apn --sk).
+    pub tree: std::cell::OnceCell<Option<Rc<crate::sk::Tree>>>,
 }
 
 #[derive(Clone)]
@@ -219,14 +226,11 @@ pub enum NativeKind {
     // A method of a p5 object the page holds (see p5.rs): its target as the
     // page reads it, its name, and whether it yields p5's answer (call).
     Host { target: Rc<str>, method: Rc<str>, call: bool },
-    // A leaf of a function's tree (apn --sk, see sk.rs): S, K, or what the
-    // run decides of an expression's value.
-    Tree(crate::sk::Tree, Env),
-    // What a function's tree takes from the run: a
-    // pattern's test, the order clauses are tried in, a fixed point.
-    Run(RunFn),
+    // A leaf of a function's tree (apn --sk, see sk.rs): S, K, or what it
+    // takes from the run, in the function's scope.
+    Tree(Rc<crate::sk::Tree>, Env),
 }
-pub type RunFn = Rc<dyn Fn(&mut crate::engine::Engine, Vec<V>) -> Result<V>>;
+
 
 #[derive(Clone)]
 pub struct Native {
@@ -244,15 +248,21 @@ pub enum Pending {
     Call(Rc<ClauseFn>, Vec<V>, Vec<usize>),
 }
 
+// What a tree applies, and what it is applied to: a value, or a part of the
+// tree in its function's scope, no value until it is read.
+#[derive(Clone)]
+pub enum Part {
+    Value(V),
+    Tree(Rc<crate::sk::Tree>, Env),
+}
 pub enum Thunk {
     Pending(E, Env),
     Deferred(Box<dyn FnOnce(&mut crate::engine::Engine) -> Result<V>>),
     // A field, as a member of the type its value's type gives it.
     As(V, V),
-    // A function applied to a value, as a tree's parts are (--sk).
-    Apply(V, V),
-    // A tree applied to another in a scope.
-    Tree(Rc<crate::sk::Tree>, Rc<crate::sk::Tree>, Env),
+    // A tree applied to arguments, the last first (--sk), and whether they are
+    // reduced as far as they go before a call.
+    Tree(Part, Vec<Part>, bool),
     // A tree's value, read as that of the expression it is made from.
     Read(V, E, Env),
     // A cons's tail, checked to be a list when it is read.

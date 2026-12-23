@@ -12,7 +12,7 @@ use crate::ast::*;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Tree {
     S,
     K,
@@ -25,32 +25,60 @@ pub enum Tree {
     Elaborate(E, Rc<[Rc<str>]>),
     // Code as it is written, a function of the names given.
     Quote(E, Rc<[Rc<str>]>),
+    // What the tree takes from the run.
+    Run(Rc<Given>),
+}
+impl Tree {
+    // How many arguments the function a leaf is takes.
+    pub fn arity(&self) -> usize {
+        match self {
+            Tree::S => 3,
+            Tree::K => 2,
+            Tree::Elaborate(_, names) => names.len() + 1,
+            Tree::Quote(_, names) => names.len(),
+            Tree::Run(given) => match &**given {
+                Given::Fits(_, before) | Given::Binds(_, before, _) => before.len() + 1,
+                Given::Tries { clauses, .. } => clauses[0].params.len() + clauses.len(),
+                Given::Fix(n) => n + 1,
+                Given::Condition(_) => 3,
+            },
+            Tree::Name(_) | Tree::Leaf(_) | Tree::App(..) => 0,
+        }
+    }
 }
 
-// What the tree takes from the run, each a name in the leaves' scope (no
-// program can write one).
+// The functions a tree takes from the run.
+pub enum Given {
+    // Whether a value fits a pattern, given the names bound before it that it
+    // mentions and then the value.
+    Fits(Pattern, Vec<Rc<str>>),
+    // What a name the pattern binds is bound to, given the same.
+    Binds(Pattern, Vec<Rc<str>>, Rc<str>),
+    // The clauses tried in the run's order, given the arguments and then the
+    // clauses, each a function of the clauses after it.
+    Tries { clauses: Vec<Clause>, failure: String, shape: Shaped },
+    // The fixed point of n values, each a function of all of them, given to a
+    // function of all of them: a cycle the run ties.
+    Fix(usize),
+    // A condition and what follows from it, true and false: a pattern's test
+    // or a guard, or a conditional as a program writes it (its own truthy).
+    Condition(bool),
+}
+// What the clauses are where they were last tried (see Shape).
+pub type Shaped = std::cell::RefCell<Option<(std::rc::Weak<crate::value::Scope>, Rc<crate::value::Shape>)>>;
+
+// What a translation asks of the run.
 pub trait Host {
     // Whether a run reads what is written (see Elaborate): with none, a
     // function in another is its tree.
     fn runs(&self) -> bool;
-    // The run's test of one pattern, given the values of the names bound
-    // before it that it mentions and then the value: whether the value fits
-    // it, the names it binds there, and the name of each one's value.
-    fn test(&mut self, p: &Pattern, before: &[Rc<str>]) -> (Rc<str>, Vec<(Rc<str>, Rc<str>)>);
+    // The names a pattern binds, given those bound before it that it mentions.
+    fn binds(&mut self, p: &Pattern, before: &[Rc<str>]) -> Vec<Rc<str>>;
     // The match e writes in place (the prelude's ~ given written
     // alternatives): its value and its alternatives as clauses.
     fn written_match(&mut self, e: &E) -> Option<(E, Vec<Clause>)>;
-    // The run's order of trying clauses, given the arguments and then the
-    // clauses, each a function of the clauses after it.
-    fn tries(&mut self, clauses: &[Clause], failure: &str) -> Rc<str>;
     // Whether a name is bound where the function was written.
     fn visible(&self, name: &str) -> bool;
-    // The fixed point of n values, each a function of all of them, given to a
-    // function of all of them: a cycle the host ties.
-    fn fix(&mut self, n: usize) -> Rc<str>;
-    // A condition and what follows from it, true and false: a pattern's test
-    // or a guard, or a conditional as a program writes it (its own truthy).
-    fn condition(&mut self, written: bool) -> Rc<str>;
 }
 
 thread_local! {
@@ -65,6 +93,9 @@ pub fn fresh(prefix: &str) -> Rc<str> {
     format!("{prefix}{n}").into()
 }
 
+fn run(given: Given) -> Tree {
+    Tree::Run(Rc::new(given))
+}
 fn tapp(f: Tree, a: Tree) -> Tree {
     Tree::App(Rc::new(f), Rc::new(a))
 }
@@ -161,7 +192,7 @@ fn translate(e: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tre
             }
         },
         Expr::Ternary { cond, then, els } => {
-            let choice = Tree::Name(host.condition(true));
+            let choice = run(Given::Condition(true));
             [cond, then, els].into_iter().try_fold(choice, |t, x| Some(tapp(t, translate(x, bound, host)?)))?
         }
         // (e.x: the field of a name, given e.)
@@ -228,7 +259,7 @@ fn clauses_code(clauses: &[Clause], arity: usize, name: &str, failure: &str, bou
         }
     }
     let values: Vec<Rc<str>> = (0..arity).map(|_| fresh("$v")).collect();
-    let tries = Tree::Name(host.tries(clauses, failure));
+    let tries = run(Given::Tries { clauses: clauses.to_vec(), failure: failure.to_string(), shape: Default::default() });
     let given = values.iter().fold(tries, |t, v| tapp(t, Tree::Name(v.clone())));
     let tree = clauses.iter().try_fold(given, |t, c| Some(tapp(t, attempt(c, &values, bound, host)?)))?;
     Some(values.iter().rev().fold(tree, |t, v| abstract_name(v, t)))
@@ -244,7 +275,7 @@ fn attempt(clause: &Clause, values: &[Rc<str>], bound: &HashSet<Rc<str>>, host: 
     // Each step wraps what follows it.
     enum Step {
         Bind(Rc<str>, Rc<str>),
-        Test { fits: Rc<str>, names: Vec<(Rc<str>, Rc<str>)>, given: Vec<Rc<str>> },
+        Test { p: Pattern, names: Vec<Rc<str>>, before: Vec<Rc<str>>, value: Rc<str> },
     }
     let mut steps = vec![];
     for (p, value) in clause.params.iter().zip(values) {
@@ -257,11 +288,9 @@ fn attempt(clause: &Clause, values: &[Rc<str>], bound: &HashSet<Rc<str>>, host: 
             _ => {
                 let own = pattern_names(p);
                 let before: Vec<Rc<str>> = bound.iter().filter(|x| !own.contains(x) && pattern_mentions(p, &HashSet::from([(*x).clone()]))).cloned().collect();
-                let (fits, names) = host.test(p, &before);
-                bound.extend(names.iter().map(|(n, _)| n.clone()));
-                let mut given = before;
-                given.push(value.clone());
-                steps.push(Step::Test { fits, names, given });
+                let names = host.binds(p, &before);
+                bound.extend(names.iter().cloned());
+                steps.push(Step::Test { p: p.clone(), names, before, value: value.clone() });
             }
         }
     }
@@ -269,23 +298,25 @@ fn attempt(clause: &Clause, values: &[Rc<str>], bound: &HashSet<Rc<str>>, host: 
     let body = match &clause.guard {
         Some(g) => {
             let g = translate(g, &bound, host)?;
-            tested(g, body, &next, host)
+            tested(g, body, &next)
         }
         None => body,
     };
     let tree = steps.into_iter().rev().fold(body, |within, step| match step {
         Step::Bind(n, value) => tapp(abstract_name(&n, within), Tree::Name(value)),
-        Step::Test { fits, names, given } => {
-            let call = |f: Rc<str>| given.iter().fold(Tree::Name(f), |t, x| tapp(t, Tree::Name(x.clone())));
-            let then = names.into_iter().rev().fold(within, |inner, (x, binds)| tapp(abstract_name(&x, inner), call(binds)));
-            tested(call(fits), then, &next, host)
+        Step::Test { p, names, before, value } => {
+            let call = |f: Given| before.iter().chain([&value]).fold(run(f), |t, x| tapp(t, Tree::Name(x.clone())));
+            let then = names.into_iter().rev().fold(within, |inner, x| {
+                tapp(abstract_name(&x, inner), call(Given::Binds(p.clone(), before.clone(), x.clone())))
+            });
+            tested(call(Given::Fits(p.clone(), before.clone())), then, &next)
         }
     });
     Some(abstract_name(&next, tree))
 }
 // What follows where a test holds, else the clauses after it.
-fn tested(test: Tree, then: Tree, next: &Rc<str>, host: &mut dyn Host) -> Tree {
-    [test, then, Tree::Name(next.clone())].into_iter().fold(Tree::Name(host.condition(false)), tapp)
+fn tested(test: Tree, then: Tree, next: &Rc<str>) -> Tree {
+    [test, then, Tree::Name(next.clone())].into_iter().fold(run(Given::Condition(false)), tapp)
 }
 
 // A block of definitions and then its value as lambdas (lambda.md,
@@ -321,7 +352,7 @@ fn block_tree(e: &E, bound: &HashSet<Rc<str>>, host: &mut dyn Host) -> Option<Tr
         }
     }
     let inner: HashSet<Rc<str>> = bound.iter().chain(&names).cloned().collect();
-    let mut tree = Tree::Name(host.fix(names.len()));
+    let mut tree = run(Given::Fix(names.len()));
     for ((name, defs), valued) in names.iter().zip(written).zip(valued) {
         let value = match &*defs[0] {
             Expr::StmDef { clauses, .. } if valued => translate(&clauses[0].body, &inner, host)?,
@@ -367,6 +398,13 @@ pub fn tree_text(t: &Tree, argument: bool) -> String {
         Tree::Leaf(e) => crate::printer::source(e),
         Tree::App(f, a) => format!("{} {}", tree_text(f, false), tree_text(a, true)),
         Tree::Elaborate(..) => "elaborate".to_string(),
+        Tree::Run(given) => match &**given {
+            Given::Fits(p, _) => format!("(fits {})", crate::printer::pattern_source(p)),
+            Given::Binds(p, _, n) => format!("({n} of {})", crate::printer::pattern_source(p)),
+            Given::Tries { .. } => "tries".to_string(),
+            Given::Fix(_) => "fix".to_string(),
+            Given::Condition(_) => "if".to_string(),
+        },
         Tree::Quote(e, _) => format!("{{{}}}", crate::printer::source(e)),
     };
     if argument && s.contains(' ') { format!("({s})") } else { s }
@@ -381,23 +419,14 @@ mod tests {
         fn runs(&self) -> bool {
             false
         }
-        fn test(&mut self, _: &Pattern, _: &[Rc<str>]) -> (Rc<str>, Vec<(Rc<str>, Rc<str>)>) {
-            panic!("a pattern's test is the run's")
+        fn binds(&mut self, _: &Pattern, _: &[Rc<str>]) -> Vec<Rc<str>> {
+            panic!("a pattern's names are the run's")
         }
         fn written_match(&mut self, _: &E) -> Option<(E, Vec<Clause>)> {
             None
         }
-        fn tries(&mut self, _: &[Clause], _: &str) -> Rc<str> {
-            panic!("a clause's order is the run's")
-        }
         fn visible(&self, _: &str) -> bool {
             false
-        }
-        fn fix(&mut self, _: usize) -> Rc<str> {
-            panic!("a cycle is the run's")
-        }
-        fn condition(&mut self, _: bool) -> Rc<str> {
-            panic!("a condition is the run's")
         }
     }
     // Each row of lambda.md's table of translations: every form written gives the tree.

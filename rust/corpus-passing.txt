@@ -87,7 +87,7 @@ scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
 semantics.jsonl 1-185
 single-field-assignment.jsonl 1-9
-sk.jsonl 1-22
+sk.jsonl 1-23
 slot-replacement.jsonl 1-14
 standard-library.jsonl 1-135
 std-import.jsonl 1-12

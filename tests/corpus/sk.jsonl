@@ -20,3 +20,4 @@
 {"test":"text joined in parts is text","checked":false,"sk":true,"steps":[{"source":"j (x :: r) = x ++ (\"b\" ++ \"e\")\ng i = j (map (x -> \"a\") i) ++ \"z\"\nprint [\"c\", g [1,2]]","stdout":"[\"c\",\"abez\"]\n"}]}
 {"test":"a pattern's repeated type variable is one type","checked":false,"sk":true,"steps":[{"source":"f ([x,y] : [t,t]) = x\nf _ = \"none\"\nprint (f [1, \"hi\"])\ng (v : [x = t]) = [t,v.x]\nprint (g [x = 1])","stdout":"none\n[Int,1]\n"}]}
 {"test":"a list defined in a block and its updates are the list's","checked":false,"sk":true,"steps":[{"source":"f k = {\n    c = [a = 1, a * 2]\n    c 0 = (a = k)\n    c 1\n}\nprint (f 4)","stdout":"8\n"}]}
+{"test":"an argument passed on unchanged is the value it names","checked":false,"sk":true,"steps":[{"source":"h 0 a = a\nh n a = h (n - 1) a\nprint (h 30000 (length [1,2,3]))","stdout":"3\n"}]}

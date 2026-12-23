@@ -73,6 +73,9 @@ Tests: `semantics`, `tail-call`, `do`, `io`, `monad`, `eager-binding`.
 - **Trees** (`apn --sk`, `sk.rs`) run a function as its tree of `S` and `K`,
   with what the tree takes from the run as host functions. They must compute
   what the closure computes: `sk`, and the test on `docs/lambda.md`'s table.
+  `reduced` applies `S` and `K` to parts of the tree in place, and what it did
+  stays done when it stops; a call's arguments are reduced first (`settled`),
+  so a loop's turn holds no turn before it.
 
 ## Memory
 
