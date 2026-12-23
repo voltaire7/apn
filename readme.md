@@ -105,7 +105,7 @@ The linter also reports the house style (`x = 1`, `[1,2,3]`, `[x = 1, y = 2]`, `
 most 99 characters) as warnings; the parser reads any spacing it can. `apn --no-prelude file.apn` runs (and
 checks) a file without the prelude: only `intrinsics.*` and what it defines, so even `+`
 is the program's to bind. `apn --check-budget=N` (or `none`) sets how many steps the
-checker evaluates each statement before leaving a value to the run. `apn --sk file.apn` runs each function
+checker evaluates each statement for. `apn --sk file.apn` runs each function
 as its tree of `S` and `K` ([lambda calculus](docs/lambda.md)). `apn --version` prints the
 version.
 Try live diagnostics, completion, hover, and an outline in a temporary Neovim
@@ -129,9 +129,8 @@ apn examples/types/dependent-vectors.apn
 ```
 
 See [Static checking and dependent patterns](docs/gradual-and-dependent-types.md) for
-`Vect n t`, inferred pattern binders, strict checking boundaries, and editor setup.
-`apn file.apn`, the REPL, and `--check` reject implicit, unresolved dynamic boundaries.
-`--check` checks dependencies without executing code.
-Explicit `Dynamic` boundaries retain runtime checks; see
+`Vect n t`, inferred pattern binders, and what the check reports.
+`apn file.apn`, the REPL, and `--check` reject what the checker cannot decide;
+`--check` checks a file and what it imports without running it.
+Code marked `Dynamic` is checked as it runs instead; see
 [the runnable example](examples/types/dynamic-boundaries.apn).
-Gradual editor diagnostics remain available.

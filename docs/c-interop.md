@@ -64,7 +64,7 @@ arguments in their registers (the x86-64 System V and AArch64 conventions).
 | `Int8`, `UInt8` | `int8_t`, `uint8_t` | 8-bit integers |
 | `Int16`, `UInt16` | `int16_t`, `uint16_t` | 16-bit integers |
 | `Int32`, `UInt32` | `int32_t`, `uint32_t` | 32-bit integers |
-| `Int64`, `UInt64` | `int64_t`, `uint64_t` | Exact BigInt transport |
+| `Int64`, `UInt64` | `int64_t`, `uint64_t` | 64-bit integers |
 | `Float32` | `float` | Binary32 |
 | `Float` / `Float64` | `double` | Binary64 |
 | `Bool` | `_Bool` / `bool` | C boolean, not an arbitrary int |
@@ -125,7 +125,7 @@ Pointers do not implicitly dereference during arithmetic; use `peek` explicitly.
 | `ffi.offset bytes pointer` | Nonnegative byte offset, retaining backing memory and remaining bounds |
 | `ffi.nullPointer []` | Null Pointer value |
 | `typeOf pointer`, `isType Pointer pointer` | Normal type inspection |
-| `(Pointer p)` | Pattern binding the pointer itself |
+| `(p : Pointer)` | Pattern binding the pointer itself |
 
 Null dereferences and known allocation-bound violations are errors. C pointer
 round trips retain input memory and bounds when they refer to a known allocation.

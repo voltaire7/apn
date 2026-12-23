@@ -8,7 +8,8 @@ mean [1,2]                         # Some 3/2
 frequencies $ words $ "one two one" # [["one", 2], ["two", 1]], a HashMap
 ```
 
-The prelude, `lib/prelude.apn`, needs no import: it defines every binary
+The prelude, `lib/prelude.apn`, needs no import. With the interpreter's own
+functions, it gives every binary
 operator (`(+) = intrinsics.add`, ...; the `intrinsics` record holds the
 functions APN cannot define) and its fixity, `negate` and `not` (the functions
 `-x` and `!x` are), `enumFrom`, `enumFromThen`, `enumFromTo` and
@@ -18,7 +19,7 @@ functions APN cannot define) and its fixity, `negate` and `not` (the functions
 and `load` (see [module imports](semantics.md#module-imports)),
 and the Functor, Applicative
 and Monad functions (`map`, `<$>`, `return`, `<*>`, `>>=`, `>>`, `=<<`,
-`sequence`, `mapM`, `map2`–`map4`, `when`, `unless`, `loop`, `while`, `for`, `return`, `throw`, `empty`, `guard`), and is in scope in every file and module
+`sequence`, `mapM`, `map2`–`map4`, `when`, `unless`, `loop`, `while`, `for`, `throw`, `empty`, `guard`), and is in scope in every file and module
 (`apn --no-prelude` runs a file without it, from the intrinsics up). See [operators](semantics.md#defining-and-overloading-operators).
 
 The standard library is the folder `lib/std/`, imported as `std`: a record of
@@ -62,10 +63,10 @@ opens it: `[sum] <- import "std/sequence"` sums Ints and Floats alike.
 
 `load "file"` runs `file.apn` beside the running file in a scope of its own,
 again each time it runs, yielding its value, while `import` runs a module once
-(see [module imports](semantics.md#module-imports)). `parse` turns any source
+(see [module imports](semantics.md#module-imports)). The REPL shows what a
+`load` yields, as any action's result, but no imported module. `parse` turns any source
 text into code, and `std.io`'s `readFileFrom` reads a file beside the running
 one (`readFile` reads from the working directory).
-`sq` lives in `number`; `halt` lives in `system`.
 
 ## Functions — `function`
 
@@ -95,7 +96,7 @@ points.
 | --- | --- |
 | `to String x`, `from String text` | Display text; read a `Bool` or number literal back (`Dynamic`) |
 | `to JSON x`, `from JSON text` | JSON text; decode it (`Dynamic`) |
-| `to T x` for another type | Applies `T`, as a conversion: `to Float 3`, `to Quote [year = 1]` |
+| `to T x` for another type | Converts as ascription does: `to Float 3`, `to Quote [year = 1]` |
 | `to [T1,T2] x` | A list template converts position by position: `to [Char,Char] "hi"`; `[Char]` is exactly one `Char` |
 
 They are methods, like `map`: a program adds a type by defining an instance
@@ -153,8 +154,8 @@ in `std`. Numeric collection operators work without an import. See
 
 ## Sequences — `sequence`
 
-Existing `map`, `filter`, `take`, `drop`, `zipWith`, `iterate`, `foldl`, and
-`foldr` remain builtins. Function arguments come first; data comes last for `$`.
+`map`, `filter`, `take`, `drop`, `zipWith`, `iterate`, `foldl`, and `foldr` are
+the prelude's. Function arguments come first; data comes last for `$`.
 
 | API | Behavior |
 | --- | --- |
@@ -200,8 +201,7 @@ are skipped without being demanded.
 | `pi`, `degrees d`, `turns t` | π, and angles in radians as Elm's Basics: `degrees 180` and `turns 0.5` are `pi` |
 
 Empty statistics return `None`. Exact inputs preserve exact arithmetic:
-`variance [1,2,3]` is `Some 2/3`. Irrational square roots are inexact. Typed numeric
-operations retain APN's existing overflow checks and lossless conversion rules.
+`variance [1,2,3]` is `Some 2/3`. Irrational square roots are inexact.
 
 ## Text — `text`
 
@@ -222,8 +222,8 @@ combining marks and multi-code-point emoji remain separate characters.
 
 ## Persistent maps — `map`
 
-These operate on existing `HashMap` values. Builtin construction, `insert`,
-`lookup`, `has`, `remove`, `keys`, `values`, and `pairs` are unchanged.
+These work on a `HashMap`, beside the prelude's `insert`, `lookup`, `has`,
+`remove`, `keys`, `values` and `pairs`.
 
 | API | Behavior |
 | --- | --- |
@@ -233,11 +233,10 @@ These operate on existing `HashMap` values. Builtin construction, `insert`,
 | `mapValues f m` | Transform values, preserve keys |
 | `filterMap predicate m` | Keep entries for which `predicate key value` is true |
 | `merge left right`, `mergeWith combine left right` | Right-biased merge, or resolve collisions explicitly |
-| `frequencies xs` | Map each scalar key to an exact count |
+| `frequencies xs` | Map each value to its count |
 | `groupBy project xs` | Map projected keys to lists in original encounter order |
 
-Every operation returns a new map. Input maps remain unchanged, and insertion
-order is preserved. Keys follow the existing HashMap scalar-key rules.
+Every operation returns a new map, in insertion order.
 
 Run `apn examples/standard-library.apn` for a complete example.
 
@@ -281,8 +280,7 @@ declares, as every value of S and K is:
 
 `toAST (parse source)` gives source text's statements as terms. Building code
 is building terms. `fromAST` writes a term as source, with parentheses only
-where the parser needs them (so it passes the
-[parentheses rule](semantics.md)), which reads back as the same term:
+where the parser needs them, which reads back as the same term:
 `fromAST (App (App (Sym "->") [Sym "a"]) (App (App (Sym "+") (Sym "a")) 1))`
 is `a -> a + 1`. `eval` runs it as written
 source runs, at the program's top level (as
@@ -305,7 +303,7 @@ name is an inner lambda shadowing it, as a new version does; `x <- e; rest` is
 `e >>= x -> rest`, and an action statement `s; rest` is `s >> rest`. A
 binding that refers to itself is a fixed point, through Curry's Y combinator
 written out, so the result needs no library. A definition with several
-clauses, or patterns for parameters, is a lambda per argument and a `match`
+clauses, or patterns for parameters, is a lambda per argument and a match (`~`)
 over them; sections and `$` become lambdas and application. A list's
 bindings scope over its later items as a block's do: each other item is the
 block of the bindings before it, ending in the item, and a binding is a
@@ -359,10 +357,6 @@ evaluator. `metaParse source` returns the reader's output as `toAST`'s terms
 it evaluates the evaluator's source, then runs the program with that evaluator.
 See [the proof, supported subset and primitive boundary](metacircular-evaluator.md).
 
-The standard-library native boundary is the conversion between a String's
-text and its characters, `upper`, `lower`, and the I/O primitives `readFile`, `readStdin`, `readLine`, `getArgs`. Sequence search, scans, merge sort, and text splitting,
-joining, replacement and trimming are implemented in APN.
-
 
 ## Input and puzzle utilities — `io`, `search`
 
@@ -372,7 +366,7 @@ the end), and `getArgs` yields the script arguments. `readInput` chooses the fir
 argument or `"-"`). Run one with `<-`: `input <- readInput`.
 
 `bfsDistances neighbors starts` returns shortest unweighted distances for all
-reachable scalar-key nodes. Sequence helpers include `count predicate xs`,
+reachable nodes. Sequence helpers include `count predicate xs`,
 `repeatApply n f seed`, and finite shallow forcing with `forceList xs`.
 Text helpers include `parseInt text`, `integers text`, and `nonEmptyLines text`.
 See [runnable Advent of Code solutions and limits](advent-of-code.md).
@@ -448,7 +442,7 @@ to JSON [["ids", ["jawed"]]]   # "{\"ids\":[\"jawed\"]}"
 | any other list (also lazy or a range, if finite) | array |
 | `String`, `Char` | string |
 | `Int` (exact, any size), `Float` | number |
-| `Bool` | `True`, `False` |
+| `Bool` | `true`, `false` |
 
 A fraction, complex number, variant or function has no JSON form and is an
 error; convert it first. `from JSON` returns an object as its pairs (a key
@@ -488,21 +482,6 @@ opened, as Elm's examples open `Json.Decode`.
 `halt` exits successfully when used (`halt = exit 0`); importing `system`
 or `std` does not run it. The builtin `exit n` exits with an explicit status.
 
-Constructor declarations use capitalized bindings: `Option a = Some a | None`.
-A new capitalized name also supports a single constructor: `Box a = Box a`.
-An already declared constructor on the left remains a destructuring pattern
-unless `|` introduces alternatives. Neither `type` nor `data` is a keyword.
-
-A leading `|` is optional, and alternatives can span lines:
-
-```apn
-Option a =
-    | Some a
-    | None
-```
-
-`Box x = _` declares a single constructor, also when its name is already in
-scope.
 
 ## Creative coding — `p5`, `glsl`
 
@@ -517,17 +496,6 @@ code, `Glsl "time"`) write
 GLSL, with `vec`, `swizzle`, `fract`, `distance`, `mix`, `getTexture` and
 `call name args` for any other function. See the [p5 reference](p5.md).
 
-## Matching
-
-`match value handlers` is an intrinsic function available without importing std.
-It selects the first matching unary function from a lazy list of alternatives.
-See [pattern functions and contracts](pattern-functions.md).
-
-A bare `load "file"` (or `import "path"`) in the REPL runs it without displaying
-the value it yields. This avoids forcing unused exports such as infinite lists.
-Use `module <- load "file"` to keep the value, then read selected fields, or
-`[..] = module` to open them. Printing the whole module (`print module`) can
-stream indefinitely if it holds infinite lists.
 
 ## Resource scopes and type utilities
 

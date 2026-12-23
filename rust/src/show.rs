@@ -174,9 +174,11 @@ fn compound(e: &mut Engine, v: &V) -> Result<bool> {
             compound(e, &inner)?
         }
         Value::Variant { fields, .. } => !fields.is_empty(),
-        Value::Io(_) | Value::Closure { .. } | Value::Clauses(..) => true,
-        // (A function under its type's contract shows as both.)
-        Value::Native(Native { kind: NativeKind::Contract { .. }, .. }, _) => true,
+        // (A section's parentheses are its own.)
+        Value::Closure { params, body, applied, .. } => !applied.is_empty() || crate::printer::section(params, body).is_none(),
+        Value::Io(_) | Value::Clauses(..) => true,
+        // (A function under its type's contract shows in its own parentheses.)
+        Value::Native(Native { kind: NativeKind::Contract { .. }, .. }, _) => false,
         Value::Native(_, applied) => !applied.is_empty(),
         Value::Num(_, _) | Value::Type(_) => render(e, &v, false)?.contains(char::is_whitespace),
         _ => false,
@@ -199,7 +201,7 @@ fn render_in(e: &mut Engine, v: &V, raw: bool, ancestors: &mut Vec<usize>) -> Re
         return Err(runtime("cannot display a cyclic nested value"));
     }
     ancestors.push(key);
-    let r = render_value(e, &v, raw, ancestors);
+    let r = e.nested(|e| render_value(e, &v, raw, ancestors));
     ancestors.pop();
     r
 }
@@ -628,7 +630,7 @@ fn function_text(e: &mut Engine, v: &V) -> Result<String> {
         Value::Native(Native { kind: NativeKind::Contract { target, from, to }, .. }, _) => {
             let (target, from, to) = (target.clone(), from.clone(), to.clone());
             let t = Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, to], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })));
-            format!("(({}) ({}))", render(e, &t, false)?, render(e, &target, false)?)
+            format!("({} : {})", argument_text(e, &target)?, render(e, &t, false)?)
         }
         Value::Clauses(f, _) => f.clauses.iter().map(|c| if args.is_empty() { clause_source(c) } else { format!("({}){}", clause_source(c), args) }).collect::<Vec<_>>().join("\n"),
         _ => "<function>".into(),

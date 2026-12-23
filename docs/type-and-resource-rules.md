@@ -1,6 +1,5 @@
 # Distinct types, variant indexing, and scoped resources
 
-These features use ordinary definitions. There are no new keywords.
 
 ## Distinct types
 
@@ -22,10 +21,10 @@ Count = Int
 ((5 : Count) : Int)         # 5
 sqrt (4 : Count)            # 2: builtins and (x : Int) patterns see the Int
 (5 : Count) == 5            # True
-(1 : Count) + Age 2         # error: cannot combine Count and Age (Age = Int)
+(1 : Count) + (2 : Age)     # error: cannot combine Count and Age (Age = Int)
 ```
 
-Applying `Count` or a list type (`([1,2] : List Count)`) makes one. Its typed
+Ascription makes one, of a value or a list of them (`([1,2] : List Count)`). Its typed
 pattern, `(c : Count)`, takes a `Count` or a plain value it converts, as
 `(x : Int32)` takes `5` and `(x : Float)` takes `1`, binding a `Count` (what
 ascription makes); never another name's (`(2 : Age)`). Given a plain `5`, an `Int`'s own clause,
@@ -56,8 +55,8 @@ UserId a + UserId b = UserId (a + b)
 UserId 2 + UserId 1         # UserId 3
 ```
 
-A `UserId` is not an `Int`: `(x : Int)` patterns, builtins (`sqrt`) and `Int (UserId
-3)` reject it, and it equals no plain number (`UserId 3 == 3` is false). Its own
+A `UserId` is not an `Int`: `(x : Int)` patterns, builtins (`sqrt`) and `(UserId 3
+: Int)` reject it, and comparing it to a plain number is a type error. Its own
 pattern, `(UserId x)`, takes it apart and binds the `Int` to `x`; that pattern
 accepts only a `UserId`. Applying `UserId` makes one from an `Int`, checking the
 value as `Int` would (`UserId .2` is a lossy conversion); nothing else converts
@@ -92,23 +91,20 @@ Arithmetic operators `+`, `-`, `*`, `/`, `%`, `^`, and unary negation use these
 same positions and return ordinary numbers, and an `(i : Int)` parameter takes
 them. For example, `East + 1` is
 `2`, `West / South` is `3/2`, and `-East` is `-1`. Numeric collection arithmetic
-uses the same rule for elements. APN's existing numeric rules still apply.
-Variants retain their identity when printed, pattern-matched, or compared for
-equality; `North == 0` remains false. Constructors such as `Direction` and
-families with payloads have no positions.
+uses the same rule for elements. They print, match and compare as themselves
+(`North == 0` is a type error).
 
 ## Exhaustiveness diagnostics
 
 The linter/LSP warns when a known variant family has no unconditional handler
-for one or more constructors in a literal `match` list. Local family declarations,
-direct constructor expressions, `(Family value)` parameters, and explicitly
-imported `option` families provide the necessary information. Catch-all
-lambdas cover everything. Guards and constrained payload patterns do not prove
-coverage. Unknown or dynamically constructed alternatives remain runtime-checked.
+for one or more constructors in a literal list of alternatives (`x ~ [...]`). Local
+family declarations, direct constructor expressions, `(value : Family)` parameters,
+and explicitly imported `option` families provide the necessary information.
+Catch-all lambdas cover everything. Guards and constrained payload patterns do not
+prove coverage.
 
 Warnings never evaluate source and do not turn a successful lint command into an
-error exit. This is a conservative diagnostic, not a static type system or proof
-of exhaustiveness for arbitrary programs. Runtime `match` semantics are unchanged.
+error exit. A value no alternative takes is an error when the program runs.
 
 ## Assertions
 
@@ -120,8 +116,8 @@ area w h = assert (w >= 0 && h >= 0) (w * h)
 action (`assert ok (print "ready")`), in any monad. `c` must be truthy; on
 failure it reports the original condition expression, file name and line,
 with a source caret. Aliases such as `check = assert` work too. `<repl>` identifies interactive source. Wrapped
-calls report the expression passed to the intrinsic, not a reconstructed call
-stack. Assertions are always enabled and evaluate their argument once.
+calls report the expression passed to `assert`, not a call stack. Assertions are
+always enabled and evaluate their argument once.
 
 ## Scoped resources
 

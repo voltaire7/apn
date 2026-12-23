@@ -2,8 +2,8 @@
 
 The linter checks APN source without executing it. The language server runs that
 same checker as you edit and sends diagnostics and other editor information to
-Neovim over its standard LSP connection. Neither command evaluates imports,
-loads files named by APN code, runs effects, or forces lazy values.
+Neovim over its standard LSP connection. Neither runs a program: a file it
+imports or loads is read, never run.
 
 ## Try locally without changing your configuration
 
@@ -40,7 +40,7 @@ restore it and the diagnostic disappears without saving. In this session:
 To add the same support to an already-running Neovim session, run:
 
 ```vim
-:luafile /Users/voltaire/Code/hobby/apn/editors/neovim/apn.lua
+:luafile /path/to/apn/editors/neovim/apn.lua
 ```
 
 This enables APN support only for that Neovim session, including already-open APN
@@ -64,12 +64,12 @@ files (including warning-only results), 1 for errors, and 2 for missing file arg
 
 The linter checks syntax and APN's strict layout rules. It reports the
 first parse/lex error in each file, because the parser does not yet recover after
-an error. It does not claim to detect undefined variables, runtime
-errors or general type errors. It warns about a parameter its body never uses
+an error. Undefined names and type errors are the [checker](gradual-and-dependent-types.md)'s,
+which `--types` adds. It warns about a parameter its body never uses
 (`f x y = x` warns about `y`; write `_` to discard it), including a name a
 typed pattern's type binds (`a` in `first (x::_ : List a) = x`; a name
 repeated in another parameter's type is a use). Names starting with `_`
-are exempt. It warns about a `match` alternative that never runs because one
+are exempt. It warns about a match's alternative that never runs because one
 tried before it takes every value it does (`x -> 0` then `y -> 1`; clauses are
 [tried most specific first](semantics.md#clause-ranking), and a function's
 equivalent clause replaces the earlier one instead). The constructors it knows are
@@ -115,15 +115,8 @@ program. Standard output is reserved for LSP messages.
 - Hover shows matching top-level declarations or built-in arity/type information.
   It is a declaration reference, not inferred type information; local shadowing
   and imported definitions are not resolved.
-- Syntax colors match the terminal and the web editor (one tokenizer and
-  palette, `rust/src/highlight.rs`): yellow numbers, green strings/chars, blue
-  names where they are applied (not where a statement or item defines one:
-  `wallis n = ...` is white, as `wallis : Int -> Float` is, and so is the
-  first `double` in `[double x = x * 2, double 3]`, as `f` and `g` in `[f x,
-  g y] = [x, y]`), cyan constructors, mauve booleans/import, peach operators and
-  numeric markers, gray punctuation/assignment, and muted comments. Ternary
-  colons are peach; record/cons colons are gray. Colors remain available on
-  incomplete source, and are scoped to APN so your LazyVim theme is unchanged.
+- Syntax colors are the [REPL](repl.md)'s, also on incomplete source, and are
+  scoped to APN so your LazyVim theme is unchanged.
 - A top-level document outline for named definitions and type declarations.
 
 The server negotiates full document synchronization and UTF-16 positions.
@@ -138,7 +131,6 @@ The server implements the relevant parts of the
 
 Spacing and the rest of the house style come as warnings (code `style`), as
 `apn --lint` reports them; the parser reads any spacing it can.
-For optional type diagnostics, pass `init_options = { typeChecking = True }`
+For optional type diagnostics, pass `init_options = { typeChecking = true }`
 to the APN LSP configuration, or use `apn --lint --types FILE.apn` independently.
-See [Static checking and dependent patterns](gradual-and-dependent-types.md) for supported
-checks and dynamic boundaries.
+See [static checking](gradual-and-dependent-types.md) for what they report.

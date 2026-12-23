@@ -25,13 +25,12 @@ pub const HELP: &str = "Usage:
   apn --sk ...                    Any of the above running each function as its tree
                                   of S and K (docs/lambda.md) rather than a closure
   apn --check-budget=N ...        Let the checker evaluate N steps per statement
-                                  (default 2000000) before leaving a value to the run;
-                                  none lifts the limit (checking then may not finish)
+                                  (default 2000000); none lifts the limit
+                                  (checking then may not finish)
 
 Files and REPL submissions are statically checked by default.
 Use -- before a filename beginning with '-'. Options after FILE.apn are
-script arguments, not APN options. Type :help inside the REPL for language help.
-The apn launcher also accepts --allow-ffi[=PATH,...] as its first argument.";
+script arguments, not APN options. Type :help inside the REPL for language help.";
 
 pub struct Options {
     pub args: Vec<String>,

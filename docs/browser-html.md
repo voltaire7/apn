@@ -61,8 +61,8 @@ main = browser.sandbox [init = 0, update = update, view = view]
 
 `init` is the initial model. A click sends its message to `update msg model`;
 the resulting model is passed to `view`. Multiline lists need no commas.
-Inside an enclosing parenthesized expression, existing APN layout rules suppress
-newlines; use commas there or bind the view separately, as above.
+Inside enclosing parentheses newlines separate nothing: use commas there or bind
+the view separately, as above.
 `main` may also be a view alone (`main = text "Hello!"`).
 
 ## Elements: commands and subscriptions

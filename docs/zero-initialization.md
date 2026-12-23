@@ -1,7 +1,7 @@
 # Zero is initialization
 
-Types are not their zero values. `Int` prints `Int`, `Int + 1` is an error,
-and `Int == 0` is false. A value is given a type by ascription, as everywhere:
+Types are not their zero values. `Int` prints `Int`, and `Int + 1` and
+`Int == 0` are errors. A value is given a type by ascription, as everywhere:
 a list or record of supplied fields ascribed a record template is initialized
 (`x : T` alone, a [declaration](semantics.md#declarations-and-ascription), is
 the same for one name):
@@ -27,9 +27,8 @@ record/list slots initialize recursively. Extra named fields are appended;
 nonempty positional lists must supply exactly one value per field. Only `[]`
 initializes every field from its default. Default fields remain lazy.
 
-Assignments rebind a scoped copy and preserve numeric annotations. The displayed
-`0.0` above is internally `(0.0 : Float)`, so later assignments remain checked Float
-conversions. The original template remains unchanged.
+Assignments rebind a scoped copy and keep each slot's type, so `vec.x = 1`
+converts to `1.0`. The template itself is unchanged.
 
 Assigning a value to a type slot makes it that type's default
 ([slot assignment](templates-and-types.md#slot-assignment)). Untouched slots
@@ -46,30 +45,25 @@ A constructed Float field keeps its type: assigning `Int` to it fails with
 
 ## Default values for omitted slots
 
-| Type | Default display |
+| Type | Default |
 | --- | --- |
 | `Int` | `0` |
 | `Float` | `0.0` |
-| `UInt`, fixed-width integers | Typed zero, e.g. `(0 : UInt32)` |
-| `Float32`, `Float64` | `(0.0 : Float32)`, `(0.0 : Float64)` |
-| `Fraction` | `(0 : Fraction)` (mathematical zero, never 0/0) |
-| `Complex`, `ComplexExact` | `(0 : Complex)`, `(0 : ComplexExact)` |
+| `UInt`, fixed-width integers | `0`, of that type |
+| `Float32`, `Float64` | `0.0`, of that type |
+| `Fraction`, `Complex`, `ComplexExact` | `0` |
 | `Number`, `Real`, `Integer`, `Exact` | Exact integer `0` |
 | `Inexact` | Inexact `0.0` |
 | `Bool` | `False` |
 | `String` | `""` |
 | `Char` | `'\0'` (the NUL code point) |
 | `List` | `[]` |
-| `Record` | Empty record, displayed `[]` |
-| `HashMap` | `([] : HashMap _ _)` |
+| `Record` | Empty record, `[]` |
+| `HashMap` | Empty map, `[]` |
 | `Pointer` | `Pointer 0x0` (null; dereferencing still errors) |
 
-These are construction defaults, not alternate meanings of bare type names.
-`[Int]` remains a one-element list. `([1] : [Int])` constructs one value;
-`([1,2,3] : [Int])` and `([] : [Int])` are length errors. Use `to Int * [1,2,3]` to map.
-
-Int and Float values omit their type labels in output. Specialized numeric types
-retain their labels. All annotations participate in checked arithmetic.
+A list type has no defaults for missing items: `([1] : [Int])` is a list of one
+`Int`, and `([1,2,3] : [Int])` and `([] : [Int])` are length errors.
 
 ## Constructors and type inspection
 
@@ -84,10 +78,7 @@ Int == Float           # False
 3 * (0 : Int)          # 0
 ```
 
-Types remain first-class callable values. Reflection and generic `(t x)` patterns
-return the same callable type descriptions. Function iteration and composition
-are unchanged. Passing `Int` to an `(x : Int)` pattern fails: the descriptor is
-not an integer.
+Passing `Int` to an `(x : Int)` pattern fails: a type is not an integer.
 
 ## Variant defaults
 
@@ -103,13 +94,13 @@ User = | MkUser Int String
 User                       # User, the type descriptor
 ```
 
-Recursive families with no finite default and missing required type parameters
-report an error when the affected field is demanded. Recursive family expansion
-is bounded to 128 levels. Supplied fields bypass default initialization.
+Fields are lazy, so a recursive family whose first constructor holds itself
+(`T = | Mk T`) has an endless default. Supplied fields bypass default
+initialization.
 
-`Type`, `Function`, function contracts, `Mutable`, and the abstract `Variant`
-guard require explicit values; initialization does not invent functions or
-allocate mutable cells. Use `Mutable (0 : Int)` for an explicit cell.
+A function's type stays the type until a value replaces it, and a `Mutable` slot
+needs an explicit value: initialization neither invents functions nor allocates
+cells.
 
 ## Lossless construction
 
@@ -123,9 +114,8 @@ Ascription applies the same checks to bare and annotated numbers:
 (inexact 9007199254740993 : Float) # 9007199254740992.0
 ```
 
-Overflow and imaginary-part loss still error. `.2` remains an inexact binary64
-literal, not an infinitely precise number whose representation is chosen later.
-Numeric patterns remain lossless and do not match `.2` as an Int.
+Overflow and imaginary-part loss are errors too. Numeric patterns are lossless,
+so `(x : Int)` does not match `.2`.
 
 Choose `floor`, `ceiling`, `round`, `truncate`, or `inexact` explicitly when the
 value needs rounding first. Float32 arithmetic rounds its results to binary32.

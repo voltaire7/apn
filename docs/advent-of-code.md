@@ -1,8 +1,7 @@
 # Advent of Code in APN
 
 Three first-part solutions exercise text input, sequence processing, exact
-counting and graph traversal. The puzzle logic and reusable algorithms are APN;
-new natives are limited to file input, stdin input, and command-line arguments.
+counting and graph traversal, all written in APN.
 
 Run from the repository root:
 
@@ -50,11 +49,9 @@ reads its lines so. File paths resolve against the process working directory. Te
 UTF-8; stdin decoding handles multibyte characters spanning read buffers.
 
 Input calls are IO actions: `x <- action` runs one and binds what it read,
-once; `input = readInput` only names the action. Stdin helpers are
-intended for script execution, not simultaneous use with the interactive REPL
-editor. `load` still executes APN source and is distinct from `readFile`.
+once; `input = readInput` only names the action.
 
-## Library additions
+## Library functions
 
 | API | Behavior |
 | --- | --- |
@@ -68,7 +65,7 @@ editor. `load` still executes APN source and is distinct from `readFile`.
 
 BFS visits each discovered key once, marking it before enqueueing. It uses
 level frontiers and handles duplicate edges, duplicate starts, cycles, and an
-empty set of starts. Nodes must obey HashMap's scalar-key restriction. The hill
+empty set of starts. The hill
 solver maps grid coordinates to integer indexes and stores characters in a map,
 so repeated coordinate lookup does not traverse a list.
 
@@ -85,17 +82,8 @@ BFS similarly demands each level's depth before the next iteration.
 Tests check all three published sample answers, malformed input, CRLF, empty
 and singleton sonar data, unreachable grids, cycles and duplicate BFS edges,
 2,000 increasing sonar measurements, 256 fish generations, a 2,000-character
-field, and a 1,000-edge path. File arguments and both stdin invocation forms
-are also checked manually through the launcher.
+field, and a 1,000-edge path.
 
-On the development machine, the 2,000-reading sonar test took about one second,
-256 fish generations a few milliseconds, and a 1,000-edge path about 50 ms.
-These are illustrative single-run measurements, not performance guarantees.
-
-This is enough to solve these representative puzzles in short APN programs;
-it does not establish that every Advent of Code puzzle is practical yet.
-Persistent HashMap updates currently copy the underlying map, so BFS map work
-can become quadratic as the visited set grows. Sets, efficient priority queues,
-structural map keys, and broader parser utilities remain future work. Solutions
-also assume the expected puzzle-input shape; diagnostics are useful but are
-not a general schema-validation framework.
+A HashMap update copies the map, so BFS work grows quadratically with the visited
+set. The library has no sets or priority queues. Solutions assume the expected
+shape of the puzzle's input.

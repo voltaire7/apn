@@ -15,8 +15,8 @@ is not run, so `x` is never looked up. A body of `_` makes data (see
 [semantics](semantics.md#definitions-and-actions)); use `[]` when a matched
 branch should do nothing.
 
-`match` is an intrinsic function, available by default. It tries a list of unary
-functions as a function's clauses are tried: the most specific that fits first (a
+`x ~ alternatives` gives `x` to a list of unary functions, tried as a
+function's clauses are: the most specific that fits first (a
 literal before a type pattern before a name, `[x,y]` before `x :: rest`; see
 [ranking](semantics.md#clause-ranking)), in written order where neither contains the other:
 
@@ -97,14 +97,13 @@ Variant payloads convert the same way: `g (Some (x : Float)) = x` returns `1.0`
 for `g (Some 1)`, and `g (Some 300)` is a static range error for
 `g (Some (x : UInt8))`, also through a variable (`k = Some 300`) or another
 function (`h x = g (Some x)` rejects `h 300`). This holds for every field of
-a constructor with several: with `P = P2 Int Int | P0`, `g (P2 a (y : UInt8))`
+a constructor: with `P = P2 Int Int | P0`, `g (P2 a (y : UInt8))`
 accepts `g (P2 1 3)` and rejects `g (P2 1 300)`, and with
 `Pair a b = MkPair a b | NoPair`, `g (MkPair (x : Float) (y : UInt8))` rejects
 `g (MkPair 1 300)`. Record literals are checked by field the same way: for
-`g ([x : UInt8] r)`, `g [x = 300]` is a static range error, as are
+`g (r : [x : UInt8])`, `g [x = 300]` is a static range error, as are
 `k = [x = 300]; g k`, `h r = g r; h [x = 300]` and `h v = g [x = v * 100]; h 3`,
-while `h 1` passes. A spread (`[..] = other`) contributes its fields in order, as
-at runtime, so `g [x = 300, [..] = [x = 3]]` passes (the spread's `x` wins) and
+while `h 1` passes. A spread (`[..] = other`) contributes its fields in order, so `g [x = 300, [..] = [x = 3]]` passes (the spread's `x` wins) and
 `g [x = 3, [..] = [x = 300]]` is rejected; with `h b = g [[..] = b, x = 3]`, a field of
 `b` is checked at each call of `h`.
 
@@ -165,8 +164,7 @@ changed = change original
 [original.child.x,changed.child.x] # [1,10]
 ```
 
-List index updates work the same way. Shared references such as `Mutable` and
-live environment views are exceptions to ordinary copy-and-rebind behavior.
+List index updates work the same way. A `Mutable` cell is shared, not copied.
 See [slot assignment](templates-and-types.md#slot-assignment).
 
 ### Evaluation
@@ -181,9 +179,8 @@ firstPair [42,missing]     # 42; the unused second element is not evaluated
 ```
 
 An exact-length list pattern checks the spine length; a cons pattern only needs
-a nonempty list and can accept an infinite one. Record literals retain their
-existing field-expression evaluation rules: passing a record does not make all
-its fields uniformly lazy. See [evaluation semantics](semantics.md#patterns-variants-and-scope).
+a nonempty list and can accept an infinite one. See
+[evaluation semantics](semantics.md#patterns-variants-and-scope).
 
 ## Dispatch behavior
 
@@ -202,14 +199,9 @@ body propagates; it does not select another branch. Empty/exhausted alternatives
 raise a non-exhaustive-match error. The dispatcher traverses alternatives
 iteratively, including lazily generated lists.
 
-There is no trailing fallback argument or public attempt-result wrapper.
-Applying a successful result to another argument retains ordinary application
-semantics. This matches values, not the source syntax of an unevaluated
-application such as `1 2`.
-
 ## Typing a function through its definition
 
-Constrain inputs with patterns and results with ordinary constructor application:
+Constrain inputs with patterns and results with ascription:
 
 ```apn
 func = (x : Int) -> ({ x + x } : Int)
@@ -222,10 +214,9 @@ typeOf twice                  # Int -> Int
 ```
 
 Both definitions describe the same input and result types. `(x : Int)` checks or
-losslessly converts the argument and binds its payload to `x`. `({ x + x } : Int)`
-ascribes the body's result. The checker infers the function's type from
-these existing patterns and expressions; no separate signature is needed.
-The function itself remains a callable value, not a type descriptor.
+losslessly converts the argument and binds it to `x`; `({ x + x } : Int)`
+ascribes the body's result. The checker infers the function's type from these;
+no separate signature is needed.
 
 A lambda ascribes its result in parentheses: `(x : Int) -> (x + x : Int)`.
 Without one, the checker still infers a result type from the body.
@@ -244,23 +235,21 @@ func (*2)                       # 246 (typed Int)
 increment 123                  # 124
 ```
 
-The pattern binds `f` through a wrapper. Calling it applies the input constructor,
-then calls the original function, then applies the output constructor to its
-result. Numeric inputs require lossless conversion, whether bare or explicitly typed. Wrong types raise errors. No function body is run merely to match a
-function contract. Consequently a callable can match and later fail its contract;
-that failure is an error, not a reason to try another handler. A function that
-already takes just the contract's input, its result left open and not tied to
-the input (`(f : Int -> b)`, not `a -> a`)
-for `f = (x : Int) -> x + 1`), is bound as itself, as `(5 : Int)` is `5`.
+The pattern binds `f` through a wrapper. Calling it converts the argument to the
+input type, calls the original function, and converts its result to the output
+type, both losslessly; a value of another type is an error. No function body is
+run merely to match a function contract. Consequently a function can match and
+later fail its contract; that failure is an error, not a reason to try another
+clause.
 
 `({ ... } : Int)` independently constrains the enclosing function's result. A
 contract is an ordinary typed pattern whose type is a lambda, read as the
 function type it spells out; arrows associate right, so `Int -> Int -> Int`
 describes a curried function. A lowercase name not bound to a type is a type
-variable: `((a -> a) f)` accepts a function whose result has its argument's
+variable: `(f : a -> a)` accepts a function whose result has its argument's
 type, checked at each call (`f 1` must return an Int). A function type may take
-functions: `((a -> b) -> List a -> List b)`. See "Function types" in
-[semantics](semantics.md).
+functions: `(a -> b) -> List a -> List b`. See
+[function types](semantics.md#function-types).
 
 In expressions, `->` creates a lambda, regardless of whether its names refer to
 types; it is read as a type only where a type is expected (a typed pattern, a
@@ -269,9 +258,8 @@ constructor field, an ascription (`((+ 1) : a -> a)`), `isType`, or beside a typ
 construct a function contract. `a -> a` is the identity lambda.
 
 A type is stated by a declaration, an ascription or a typed pattern
-(see [declarations and ascription](semantics.md#declarations-and-ascription));
-`(x : Int)` is the typed pattern `(x : Int)`, and `x = 5 : Int` is `x = 5 : Int`.
-Their `:` is spaced: `f x: Int = x` and `(x: Int) -> x` are syntax errors.
+(see [declarations and ascription](semantics.md#declarations-and-ascription)).
+Its `:` is spaced: `f x: Int = x` and `(x: Int) -> x` are syntax errors.
 
 
 ## Declared variant types in patterns
@@ -293,7 +281,7 @@ variant to `value` without forcing its fields (`(value : Option t)` also binds
 `(Some x)` instead binds the payload. Unrelated values fail the parent type
 pattern and may fall through to another clause. `(value : Option _)` and `isType
 (Option _) value` also check this membership; `typeOf (Some 123)` returns `Option
-Int`. `(Some 123 : Option Int)` applies the parameter's payload contract lazily.
+Int`. `(Some 123 : Option Int)` converts the payload when it is read.
 See [templates and type aliases](templates-and-types.md).
 
 When the parent and constructor share a name (`Box x = _`), that name keeps
@@ -307,19 +295,16 @@ The name of a parameter-taking definition participates in repeated-name matching
 ```apn
 x x = x
 x x                       # returns x itself
-x 1                       # error: argument 'x' must equal the function 'x'; got Int
+x 1                       # error: no clause of 'x' matches these arguments
 ```
 
-The parameter named `x` must equal the function bound by the definition.
-Functions compare by identity here: an alias of `x` matches, but a separately
-created function does not, even if its body is identical. Partial application
-retains the original definition's identity. The rule also applies to names
-inside nested parameter patterns.
+The parameter named `x` must equal the function bound by the definition, as `==`
+compares [functions](semantics.md#values-are-sets): `x` itself, and any function
+written alike (`x (a -> a)`). The rule also applies to names inside nested
+parameter patterns.
 
 Other captured variables can still be shadowed by parameters. A lambda starts
 its own parameter scope: `x = x -> x` remains an ordinary identity function.
-Static checking rejects known incompatible argument types; matching checks
-function identity at runtime, because sharing a type does not imply equality.
 
 ## Wildcard fields in schema patterns
 
@@ -337,13 +322,9 @@ Named records may include extra fields. Positional lists must supply exactly the
 schema's field count. A wildcard field has no default and must be supplied.
 
 Wildcards can be mixed with explicit types or nested in record/list schemas:
-`([x : _, y : Float] v)` preserves `x` and converts `y` as usual. Each `_` is
-independent. Inference can constrain how the body uses a field, but `_` adds no
-conversion and does not opt out of static checking like `Dynamic`.
-
-This meaning applies in schema patterns. Ordinary expressions such as
-`value = _` makes data and `[x : _]` gives a field any type; `_` remains a
-wildcard in ordinary matching patterns.
+`(v : [x : _, y : Float])` preserves `x` and converts `y` as usual. Each `_` is
+independent; it adds no conversion and does not opt out of static checking like
+`Dynamic`.
 
 ## Dotted patterns: keep the whole value
 
@@ -375,17 +356,15 @@ v.x = 1                           # v = 1, x = 1 (v previously unbound)
 whole.[a,b] = [1,2]              # whole = [1,2], a = 1, b = 2
 ```
 
-For an ordinary dotted `=` assignment, an already-bound root keeps the existing
-field-update meaning. An existing scalar root errors; it does not fall back to
-binding two names. Roots visible from an outer scope count as already bound,
-and ordinary field updates retain their existing scoped-copy behavior.
-Function parameters always introduce patterns, even if an outer name exists.
-`<-` explicitly captures an eager pattern binding.
+Where the root of a dotted `=` is already bound, here or in an outer scope, it is
+a [field update](templates-and-types.md#slot-assignment) instead, an error when
+its value is no record or list. Function parameters always introduce patterns,
+even if an outer name exists, and so does `<-`.
 
 ## Capturing type shapes and value shapes
 
-A lowercase name not already bound in a schema pattern captures the supplied
-value's type. Concrete type names retain their existing checking/conversion role.
+A lowercase name not already bound in a pattern's type captures the supplied
+value's type. Concrete type names check and convert as elsewhere.
 
 ```apn
 inspect ([x] : [t]) = print [t,x]
@@ -398,14 +377,9 @@ inspectPair [1, "hi"]             # [Int, String, 1, "hi"]
 
 The first shape describes/captures types, the second destructures values.
 Each list shape has its written length; `[t]` is one slot, not an arbitrary-length
-list. Nested lists and record schemas also work. Repeating `t` requires the same
-type in each position. Existing lowercase type bindings are used as schemas;
-capitalized constructors such as `Int` are never new capture names.
-
-Like `(t x)`, a captured numeric type exposes its numeric payload separately:
-`inspect [(1 : Int32)]` prints `[Int32,1]`. `_` accepts a value without capturing
-its type or stripping its annotation. These patterns still participate in static
-inference; they are not `Dynamic` boundaries.
+list. Nested lists and record types (`(v : [x : t])`) also work. Repeating `t`
+requires the same type in each position. A lowercase name already bound to a
+type is that type. `_` accepts a value without capturing its type.
 
 List schema patterns also accept records when the value pattern is a list of
 names. Those names select fields; the corresponding type slots check or capture
@@ -426,7 +400,8 @@ pairTypes ([x,y] : [a,b]) = [a,b,x,y]
 pairTypes [y = "hi", x = 1]       # [Int, String, 1, "hi"]
 ```
 
-This selects by the value pattern's names, not record order. Use `whole.([t] [x])` to retain the complete original record.
+This selects by the value pattern's names, not record order. Use
+`whole.([x] : [t])` to keep the complete original record too.
 
 ## Record remainder patterns
 
@@ -446,5 +421,5 @@ withoutX [x = 1, y = 2]            # [y = 2]
 There may be one remainder entry, anywhere in the pattern. Explicit fields must
 exist. The remainder is a record (including when empty), preserves source order,
 and shares untouched lazy fields and references. This works in bindings,
-function parameters, and pattern lambdas used by `match`. Its meaning is the
+function parameters, and lambdas. Its meaning is the
 counterpart of `[..] = r` spreading a record in a record literal.

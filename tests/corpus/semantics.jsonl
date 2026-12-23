@@ -183,3 +183,4 @@
 {"test":"a list pattern within a cons pattern","checked":true,"steps":[{"source":"([a, b] -> a) <= ((x :: xs) -> x)","stdout":"","value":"True"}]}
 {"test":"functions of different scopes joined keep their own names","checked":true,"steps":[{"source":"f = { k = 1; x -> x + k }\ng = { k = 2; 0 -> k }\n[(f | g) 0, (f | g) 1, (g | f) 1]","stdout":"","value":"[2,2,2]"}]}
 {"test":"a loop's sum is a number whether or not its operator was read before","checked":false,"steps":[{"source":"go n a = n == 0 ? a : go (n - 1) (a + n)\nprint (go 30000 0)","stdout":"450015000\n"}]}
+{"test": "an inert term marked Dynamic shows as the term it is", "checked": true, "steps": [{"source": "print (x : Dynamic)\ny = 5\ng n = n * y\nprint (g (x + 1) : Dynamic)\nprint ([(x : Dynamic) + 1] : Dynamic)", "stdout": "x\n(x + 1) * 5\n[x + 1]\n"}]}

@@ -13,7 +13,7 @@ Concrete scalars (numbers, strings, characters, and booleans) are not callable.
 ## Concrete defaults
 
 ```apn
-0 123                       # error: cannot apply a number
+0 123                       # error: cannot use Int where a -> b is required
 [x = (0 : Int)] [x = floor .2]  # [x = 0]
 [x = (0 : Int)] [x = (.2 : Float)] # error: lossy conversion
 [x = 0] [x = 123]           # [x = 123]
@@ -32,10 +32,8 @@ Bool only from its own kind; a function or action only from its own kind. A
 function field is replaced, never applied: `[x = 0, y = (*2)] [x = 1, y = 2]` is an error.
 Standalone `"old" "new"`, `'a' 'b'`, and `False True` are application errors.
 
-Numeric parameter patterns always require lossless conversion, including for
-bare literals. `f (x : Int) = x` accepts `2.0` but does not match `.2`; another
-clause may handle it, otherwise application reports no matching clause. Direct
-construction `(.2 : Int)` also errors; use `(floor .2 : Int)` to round down explicitly.
+Numeric parameter patterns convert losslessly too: `f (x : Int) = x` takes `2.0`
+but does not match `.2`, which another clause may handle.
 
 ## Lists
 
@@ -45,7 +43,7 @@ a list's functions applies to a value by `zipWith ($)`:
 ```apn
 zipWith ($) [(* 2), (* 3)] [1,2]   # [2,6]
 ([1, "hi"] : [Int,String])  # [1, "hi"], a list of types converting
-to Int * [1,2,3]           # mapping, separate from template application
+to Int * [1,2,3]           # [1,2,3]: to Int of each
 map (to Int) [0..]         # lazy mapping over an infinite list
 ```
 
@@ -71,7 +69,7 @@ Strings supply Unicode code-point characters using the same positional rules:
 ```apn
 ("hi" : [Char,Char])    # ['h','i']
 ("h" : [Char])          # ['h']
-("hello" : List Char)   # "hello": a String is its characters
+("hello" : List Char)   # ['h','e','l','l','o']
 ```
 
 On records, `record.values` looks up the field `values`, while
@@ -133,8 +131,7 @@ entries "x" = 10
 ```
 
 Integer and enumeration arguments still index by position, list arguments still
-select indices, and dot syntax still applies list templates. An association list remains
-a list; it does not acquire record fields or record construction behavior.
+select indices. An association list remains a list.
 
 ## Records
 
@@ -153,8 +150,6 @@ A nonempty list argument must supply exactly one value per record field.
 The empty list `[]` explicitly initializes all fields from their defaults.
 A schema's result keeps its fields; see [record fields](semantics.md#records).
 
-Keys retain their full string contents, including any quote characters, through application.
-`([x = 1] : [x : Int, x : Int])` produces `[x = 0, x = 1]`.
 
 For passing collections to functions, destructuring parameters, and records as
 named arguments, see [lists and records as arguments](pattern-functions.md#lists-and-records-as-arguments).
@@ -182,9 +177,8 @@ Use `obj key` for a computed name. `obj.(expression)` performs
 [scoped evaluation](semantics.md#record-scoped-expressions).
 See [records](semantics.md#records) for the full rules.
 
-List dot syntax performs template application, not indexing or assignment:
-`templates.values` and `templates.(expression)`, of function slots.
-Use `arr indices = values` for a list update, not `arr.[indices] = values`.
+Use `arr indices = values` for a list update, not `arr.[indices] = values`, which
+names a field.
 
 ## Slot assignment
 
@@ -215,7 +209,7 @@ xs = [Int]
 ```
 
 A `Type` field's values are types: `([Int] : [type : Type])` and
-`([type : Int] : [type : Type])` are both `[type : Int]`. Records are replaced, never
+`([type : Int] : [type : Type])` are both `[type = Int]`. Records are replaced, never
 merged; a function is replaced by a function, never called:
 
 ```apn
@@ -368,10 +362,8 @@ to [Int,Int] [1,2]          # [1,2]
 isType Type [(* 2)]        # False
 ```
 
-Aliases are shared type-level bindings, not repeatable zero-argument actions.
-Each names a subtype of what it describes (see
-[distinct types](type-and-resource-rules.md#distinct-types)). `Type` accepts descriptions while their
-ordinary container representation remains inspectable.
+A name for a scalar type names a subtype of it (see
+[distinct types](type-and-resource-rules.md#distinct-types)).
 Mixed defaults such as `[x : Int, y = 0]` are templates, not type descriptions.
 
 Patterns accept aliases and inline descriptions:
@@ -642,15 +634,13 @@ record slot (`([] : [b : Box Int])` is `[b = Box 0]`), `isType (Box Int) (Box 1)
 type's argument, a `to` instance (`to (Money Float) (x : Float) = Money x`).
 `Some Int` is the `Some` values holding an `Int`, a part of `Option Int`. A
 constructor with logic runs it only on values: `Mod7 Int` is a type. Bare, a
-constructor taking fields is a function, so `(f : Some)` takes an `a -> Some
-a`. So `f (b : Box Int) = ...` takes a `Box Int` whole, `kind (b : Box t) = t`
+constructor taking fields is a function and no type (`(f : Some)` is an error).
+So `f (b : Box Int) = ...` takes a `Box Int` whole, `kind (b : Box t) = t`
 binds its field's type, and `unbox (Box x) = x`, with as many arguments as
 `Box` has fields, takes it apart.
 
 Nominal wrappers are single-constructor types (`UserId (id : Int) = _`); see
-[distinct types](type-and-resource-rules.md#distinct-types). No automatic
-cross-type conversion or zero-cost representation is implied. Class/instance syntax and static type
-inference are not part of this change.
+[distinct types](type-and-resource-rules.md#distinct-types).
 
 Record-template patterns also accept positional lists with exactly as many
 items as the template has fields: `f (Vector3 v) = v` accepts `f [1,2,3]`
@@ -658,7 +648,7 @@ when `Vector3 = [x : Float, y : Float, z : Float]`. Conversion is the same lazy
 conversion as `[1,2,3] : Vector3`. Wrong lengths do not match; shape checking
 reads at most one cell beyond the required count, including infinite inputs.
 Field conversion errors remain deferred until those fields are demanded.
-Equally matching record templates retain source-order dispatch.
+Of equally specific record patterns, the first written is tried first.
 
 ## Flattening record fields
 

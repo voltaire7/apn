@@ -15,7 +15,7 @@ reopened by accident.
 - **Applying a list, string or record to a key indexes it, and applying data to
   a record of handlers takes it apart**: both stay.
 - **A name with no definition is inert data** ([code](semantics.md#code)); a
-  misspelled one is the checker's and the linter's to report.
+  misspelled one is the checker's to report.
 - **Overloads on the result type** ([semantics](semantics.md#overloading-on-the-result-type))
   stay values undecided until a context names a type. Rejected: the checker
   picking the clause and passing it on, as Haskell's type classes do. It gives

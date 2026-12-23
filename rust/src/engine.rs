@@ -1423,8 +1423,7 @@ impl Engine {
             self.failed.clear();
             match s {
                 TopLevel::Type(def) => {
-                    let here = env.clone();
-                    if let Some(v) = self.declare(def, &here)? {
+                    if let Some(v) = self.declare(def, env)? {
                         *last = v;
                     }
                 }
@@ -1679,6 +1678,27 @@ impl Engine {
             next.set(&name, v);
         }
         *env = next;
+    }
+
+    // A declaration, whose names the whole scope sees; one the scope has bound
+    // anew since is bound anew again, for the code after it.
+    fn declare(&mut self, def: &DataDef, env: &mut Env) -> Result<Option<V>> {
+        let names: Vec<Rc<str>> = std::iter::once(&def.name).chain(def.variants.iter().map(|v| &v.tag)).cloned().collect();
+        let rooted = |env: &Env, name: &Rc<str>| env.root().vars.borrow().get(name).cloned();
+        let before: Vec<Option<V>> = names.iter().map(|n| rooted(env, n)).collect();
+        let at = env.clone();
+        let last = self.declare_in(def, &at)?;
+        let mut hidden = vec![];
+        for (name, old) in names.into_iter().zip(before) {
+            if let Some(v) = rooted(env, &name) {
+                let set = old.is_none_or(|o| !Rc::ptr_eq(&o, &v));
+                if set && Engine::scope_binding(env, &name).is_some_and(|b| !Rc::ptr_eq(&b, &v)) {
+                    hidden.push((name, v));
+                }
+            }
+        }
+        self.bind_names(env, hidden);
+        Ok(last)
     }
 
     // The binding a name has in this scope (any of its versions).
@@ -1980,7 +2000,10 @@ impl Engine {
             _ => None,
         };
         match (name(l), name(r)) {
-            (Some(a), Some(b)) if !Rc::ptr_eq(&a, &b) => Err(mistyped(format!("cannot combine {} and {}", a.name, b.name)).hint("convert one explicitly, as in `Money (amount distance)`")),
+            (Some(a), Some(b)) if !Rc::ptr_eq(&a, &b) => {
+                let base = show::render(self, b.base.as_ref().unwrap(), false)?;
+                Err(mistyped(format!("cannot combine {} and {}", a.name, b.name)).hint(format!("convert one explicitly, as in `((x : {base}) : {})`", a.name)))
+            }
             (Some(a), _) | (_, Some(a)) => Ok(Some(a)),
             _ => Ok(None),
         }
@@ -2170,7 +2193,9 @@ impl Engine {
         // (A binding being computed is no method or function to join: it is
         // the very definition being made.)
         let busy = matches!(&*previous, Value::Thunk(c, _) if c.try_borrow().map_or(true, |t| matches!(&*t, Thunk::Busy)));
-        if !typed || busy {
+        // (Nor is a function of this scope's own, which clauses add to.)
+        let own = matches!(&*previous, Value::Clauses(f, a) if a.is_empty() && f.arity == arity) && Engine::scope_binding(env, name).is_some();
+        if !typed || busy || own {
             return Ok(None);
         }
         let method = match &*self.force(&previous)? {
@@ -3112,6 +3137,8 @@ impl Engine {
             }
         }
         match &**e {
+            // (Dynamic holds every value: the term is of it as it is.)
+            Expr::App { f, a, ascribed: true, .. } if stuck && self.eval(f, env).and_then(|t| self.force(&t)).is_ok_and(|t| self.holds_all(&t)) => self.rewritten(a, env, within),
             Expr::Var(n) => {
                 let Some(v) = env.get(n) else { return Ok(e.clone()) };
                 // (A definition is its name, a parameter what it was given.)
@@ -3137,6 +3164,10 @@ impl Engine {
                 self.rewritten_parts(e, env, within)
             }
         }
+    }
+    // Whether every value is of this type.
+    fn holds_all(&self, t: &Value) -> bool {
+        matches!(t, Value::Type(u) if self.takes_any(u) || u.family.is_none() && &*u.name == "Dynamic")
     }
     fn rewritten_parts(&mut self, e: &E, env: &Env, within: &mut Vec<V>) -> Result<E> {
         let mut failed = Ok(());
@@ -4204,7 +4235,7 @@ impl Engine {
     }
 
     // A type declaration: new constructors, or a union of existing types.
-    fn declare(&mut self, def: &DataDef, env: &Env) -> Result<Option<V>> {
+    fn declare_in(&mut self, def: &DataDef, env: &Env) -> Result<Option<V>> {
         // (An alternative naming a list's own constructor, by its name or
         // another bound to it (Nil, Cons), is that constructor.)
         let mut list_tags = vec![];
@@ -4930,6 +4961,16 @@ impl Engine {
     }
 
 
+    // Work nested in what asked for it, which the stack bounds.
+    pub fn nested<T>(&mut self, work: impl FnOnce(&mut Engine) -> Result<T>) -> Result<T> {
+        if self.depth > STACK_LIMIT {
+            return Err(runtime("call stack overflow").of(Fault::TooDeep).of_run());
+        }
+        self.depth += 1;
+        let r = work(self);
+        self.depth -= 1;
+        r
+    }
     pub fn eval(&mut self, e: &E, env: &Env) -> Result<V> {
         self.depth += 1;
         if self.depth > STACK_LIMIT {
@@ -5387,8 +5428,7 @@ impl Engine {
                 self.eval_def(name, clauses, env)?;
             }
             Expr::TypeDef(def) => {
-                let here = env.clone();
-                self.declare(def, &here)?;
+                self.declare(def, env)?;
             }
             Expr::PatDef { pattern, value, eager, update } => {
                 self.pattern_binding(pattern, value, *eager, env, update.as_ref())?;
@@ -6535,6 +6575,10 @@ impl Engine {
     // A slot's new value, as its old one requires: a type's member where
     // it holds a type, else a value of the old one's type (a number
     // converted losslessly to its numeric type, text, a Bool, a function).
+    fn no_type<T>(&mut self, t: &V) -> Result<T> {
+        let shown = show::render(self, t, false)?;
+        err(format!("{shown} is not a type"))
+    }
     fn assign_slot(&mut self, slot: &V, value: V) -> Result<V> {
         self.assign_field(slot, value, false)
     }
@@ -6556,7 +6600,15 @@ impl Engine {
             let (a, b) = (show::render(e, &a, false)?, show::render(e, &b, false)?);
             Err(unfit(&a, &b))
         };
-        let data = self.force(&value)?;
+        let data = match self.force(&value) {
+            // (One only the run knows is of the slot's type as any is of the
+            // type it is given.)
+            Err(e) if e.kind == Kind::Unknown && matches!(&*slot, Value::Bool(_) | Value::Str(..) | Value::Num(..) | Value::Char(_)) => {
+                let t = self.type_of(&slot)?;
+                return self.ascribe(&t, value).and_then(|x| self.force(&x));
+            }
+            r => r?,
+        };
         match &*slot {
             Value::Bool(_) if !matches!(&*data, Value::Bool(_)) => mismatch(self, &data),
             Value::Str(..) => match &*data {
@@ -6581,7 +6633,11 @@ impl Engine {
                 let t = Rc::new(Value::Type(Rc::new(TypeV { name: f.name.clone(), arguments: vec![], family: Some(f.clone()), choices: vec![], refine: None, counts: None, description: None, read: false })));
                 self.ascribe(&t, data)
             }
-            _ => Ok(value),
+            // (One given a type holds that type's: Mutable ([] : List Int).)
+            _ => match self.declared_of(&slot) {
+                Some(t) => self.ascribe(&t, data),
+                None => Ok(value),
+            },
         }
     }
 
@@ -9157,7 +9213,7 @@ impl Engine {
         if matches!(&*t, Value::Closure { .. } | Value::Clauses(..)) {
             return match self.function_type(&t)? {
                 Some(ft) => self.member(&ft, v),
-                None => err(format!("{} is not a type", show::kind_name(&t))),
+                None => self.no_type(&t),
             };
         }
         // (A constructor that is its type's own name, Type = _, is that type
@@ -9168,9 +9224,7 @@ impl Engine {
                 return self.member(&own, v);
             }
         }
-        let Value::Type(ty) = &*t else {
-            return err(format!("{} is not a type", show::kind_name(&t)));
-        };
+        let Value::Type(ty) = &*t else { return self.no_type(&t) };
         if &*ty.name == "->" && ty.family.is_none() {
             let x = self.force(v)?;
             if !Engine::callable(&x) {
@@ -9501,12 +9555,11 @@ impl Engine {
         if let Some(item) = self.repeated_type(&t)? {
             t = Rc::new(Value::Type(Rc::new(TypeV { name: "List".into(), arguments: vec![item], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })));
         }
-        if matches!(&*t, Value::Type(u) if self.takes_any(u) || u.family.is_none() && &*u.name == "Dynamic") {
+        if self.holds_all(&t) {
             return Ok(());
         }
         let x = self.force(v)?;
         match &*t {
-            Value::Type(u) if self.takes_any(u) || u.family.is_none() && &*u.name == "Dynamic" => {}
             Value::Type(u) if u.family.is_some() && !u.arguments.is_empty() => {
                 if let Value::Variant { tag, fields, .. } = &*x {
                     if let Some(types) = self.field_types(u, tag) {
@@ -10221,7 +10274,7 @@ impl Engine {
                                 if !self.is_type_value(&spec_type)? {
                                     return Err(runtime(format!("{} needs an explicit field value", v.tag)));
                                 }
-                                fields.push(self.default_field(&spec_type)?);
+                                fields.push(deferred(move |e| e.default_field(&spec_type)));
                             }
                             let ctor = f.env.get(&v.tag).ok_or_else(|| runtime("no constructor"))?;
                             let mut made = ctor;
@@ -11158,10 +11211,16 @@ impl Engine {
     // a <= b: a's set within b's.
     pub fn subset(&mut self, a: &V, b: &V) -> Result<bool> {
         let (ka, kb) = (self.set_kind(a)?, self.set_kind(b)?);
-        // (Types compare as types, a list of types beside one too; a type
-        // beside a value compares nothing.)
-        if (ka == Some("type") || kb == Some("type")) && self.is_type_value(a)? && self.is_type_value(b)? {
-            return self.within(a, b);
+        // (Types compare as types, a list of types beside one too, [] being the
+        // empty list's; a type beside a value compares nothing.)
+        if ka == Some("type") || kb == Some("type") {
+            let mut both = true;
+            for v in [a, b] {
+                both = both && (matches!(&*self.force(v)?, Value::Nil) || self.is_type_value(v)?);
+            }
+            if both {
+                return self.within(a, b);
+            }
         }
         let same = ka == kb && ka.is_some() && (ka != Some("sequence") || matches!(&*self.force(a)?, Value::Str(..)) == matches!(&*self.force(b)?, Value::Str(..)));
         if !same {
@@ -11223,6 +11282,27 @@ impl Engine {
         if Rc::ptr_eq(&a, &b) || !union(&a) && !union(&b) && self.equal(&a, &b)? {
             return Ok(true);
         }
+        // (A union, a list or record of types beside one too: each member's.)
+        if let Value::Type(x) = &*a {
+            if union(&a) {
+                for c in x.choices.clone() {
+                    if !self.within(&c, &b)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+        }
+        if let Value::Type(y) = &*b {
+            if union(&b) {
+                for c in y.choices.clone() {
+                    if self.within(&a, &c)? {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+        }
         let (Value::Type(x), Value::Type(y)) = (&*a, &*b) else {
             // (What a record's type holds are records.)
             if let (Value::Record(_), Value::Type(y)) = (&*a, &*b) {
@@ -11258,22 +11338,6 @@ impl Engine {
         };
         if matches!(&*y.name, "_" | "$any" | "Dynamic") {
             return Ok(true);
-        }
-        if !x.choices.is_empty() && x.refine.is_none() {
-            for c in x.choices.clone() {
-                if !self.within(&c, &b)? {
-                    return Ok(false);
-                }
-            }
-            return Ok(true);
-        }
-        if !y.choices.is_empty() && y.refine.is_none() {
-            for c in y.choices.clone() {
-                if self.within(&a, &c)? {
-                    return Ok(true);
-                }
-            }
-            return Ok(false);
         }
         if x.refine.is_some() && x.choices.len() == 1 {
             let base = x.choices[0].clone();
@@ -12093,16 +12157,16 @@ impl Engine {
                     let Value::Mutable(c) = &*cell else { return Err(runtime("set expects a Mutable target").hint("a value never changes: make a cell (`i = Mutable 0`), or bind a new version (`i = i + 1`)")) };
                     // (Read against the old contents before the cell changes,
                     // afresh at each run: set c (c + 1) run twice adds 2.)
-                    let v = e.force(&fresh(&value))?;
-                    // (A static run writes beside the cell, never in it.)
                     // (A checked run keeps the payload's type, writes inside
                     // Dynamic too: set cell "bad" on an Int cell fails.)
-                    let v = if e.checked && e.checking.is_none() {
-                        let old = c.borrow().clone();
-                        e.assign_slot(&old, v)?
+                    let v = if e.checked {
+                        let old = e.cell_value(c);
+                        e.assign_slot(&old, fresh(&value))?
                     } else {
-                        v
+                        fresh(&value)
                     };
+                    let v = e.force(&v)?;
+                    // (A static run writes beside the cell, never in it.)
                     match &mut e.checking {
                         Some(c2) => {
                             c2.cells.insert(c as *const _ as usize, (cell.clone(), v));
@@ -13655,7 +13719,7 @@ fn free_names(e: &E, out: &mut Vec<Rc<str>>) {
                 out.push(m.clone());
             }
         }
-        _ => children(e).iter().for_each(|c| free_names(c, out)),
+        _ => children(e).iter().chain(&crate::ast::clause_bodies(e)).for_each(|c| free_names(c, out)),
     }
 }
 

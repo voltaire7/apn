@@ -2701,7 +2701,7 @@ impl Parser {
         }
         let equals = self.next();
         if equals.is_sym(":=") {
-            return Err(error::parse("APN defines with =, not :=", equals.pos).hint(format!("{} = Int names a type; {} (Int x) = _ declares a new one", name, name)));
+            return Err(error::parse("APN defines with =, not :=", equals.pos).hint(format!("{} = Int names a type; {} (x : Int) = _ declares a new one", name, name)));
         }
         let op = sym(&equals).unwrap_or("=").to_string();
         let mut body = self.parse_def_body(&op)?;

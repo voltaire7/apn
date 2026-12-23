@@ -86,7 +86,6 @@ A type is written as the values it holds (see
 | --- | --- |
 | `toAST [f x + 1]` gives data | `fromAST` writes it back as source |
 | `to String 12` | `from String "12"` |
-| Printing a value | shows it as it was written |
 
 ## Where the symmetry breaks
 

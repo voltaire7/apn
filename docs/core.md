@@ -1,7 +1,7 @@
 # The core
 
 This page is the core of APN: the few primitives the rest of the language is
-written in, each with how far today's interpreter has it.
+written in.
 [Semantics](semantics.md) stays authoritative for what a program means.
 
 One idea runs through the language: **a value is what you can take apart, and
@@ -24,16 +24,16 @@ as lambdas, and lists the ones that are not.
 
 ## The primitives
 
-| # | Primitive | Written | Today |
-| --- | --- | --- | --- |
-| 1 | Names and application | `f x` | present |
-| 2 | Clauses: lambdas with patterns and guards, tried most specific first | `p \| g -> e` | present |
-| 3 | A scope binding its names for all of itself | `{ xs = 1 :: xs; ... }` | present |
-| 4 | Data: a constructor's value, and its pattern, the value applied | `Box x = _`, `v [Box = f]` | present |
-| 5 | Sets: types as values, union, intersection, refinement, membership | `A \| B`, `x : T` | present |
-| 6 | Actions as values, run only by statements and `<-` | `x <- m` | present |
-| 7 | Code as data: a list keeps its items as written | `[x + 1]` | present |
-| 8 | Evaluation order: laziness by default, `intrinsics.seq` to force, `fail` to stop | `seq a b` | present |
+| # | Primitive | Written |
+| --- | --- | --- |
+| 1 | Names and application | `f x` |
+| 2 | Clauses: lambdas with patterns and guards, tried most specific first | `p \| g -> e` |
+| 3 | A scope binding its names for all of itself | `{ xs = 1 :: xs; ... }` |
+| 4 | Data: a constructor's value, and its pattern, the value applied | `Box x = _`, `v [Box = f]` |
+| 5 | Sets: types as values, union, intersection, refinement, membership | `A \| B`, `x : T` |
+| 6 | Actions as values, run only by statements and `<-` | `x <- m` |
+| 7 | Code as data: a list keeps its items as written | `[x + 1]` |
+| 8 | Evaluation order: laziness by default, `intrinsics.seq` to force, `fail` to stop | `seq a b` |
 
 Literals (numbers, characters, strings) are spellings of values whose models
 are in [intrinsics](intrinsics.md). The natives no APN definition can replace
@@ -53,8 +53,7 @@ needs.
 ### 4. Data
 
 A constructor's value is a function of a record of functions by constructor
-([in lambdas](lambda.md#data): `Box x = _` is `h -> h.Box x`, and a function
-written so is equal to it), and its pattern is that application, so data
+([in lambdas](lambda.md#data)), and its pattern is that application, so data
 needs no primitive to be taken apart. Some values are stored natively and are
 data all the same, each with its APN definition in
 [intrinsics](intrinsics.md): a list is `[]` or `x :: xs`, a natural `Z` or
@@ -80,14 +79,8 @@ constructor's pattern takes the value apart by what made it; a typed pattern
 asks which set the value is in, which the value alone does not say:
 
 ```apn
-f (xs : List Int) = "ints"
-f [1,2.5]                 # "ints": the checker typed the list List Int
 kind (b : Box t) = t      # kind (Box 1.5) is Float: t is a type, no part of b
 ```
-
-`(xs : List Int)` decides by the type the checker gave the value, and
-`(b : Box t)` binds a type variable; a matcher sees neither, and the checker
-would still need a rule to give the binding the type `T`.
 
 ### 6–8. Effects, code, order
 
@@ -96,15 +89,6 @@ so applying one runs nothing. A list literal is code: its items keep the scope
 they were written in, so quoting needs no form of its own. Evaluation is lazy;
 `seq` and `fail` are the two things a definition can use but not make.
 
-## What the core would remove
-
-| Today | In the core |
-| --- | --- |
-| A checker rule written by hand for each native (`S`, ...) | the type of its definition (done: the views are the prelude's, typed as it is) |
-| Natives with an APN definition in [intrinsics](intrinsics.md) (list functions, maps, `$`, `\`, `&&`, `\|\|`) | prelude definitions, with the interpreter's version kept as a faster way to compute the same thing (done; step 2 says why the rest stay) |
-
-The corpus (`intrinsics.jsonl`) already runs the definitions against the natives,
-so moving a native to the prelude is checked by a test that exists.
 
 ## Records
 
@@ -123,26 +107,17 @@ leaves the names the checker cannot find there to the run
 
 1. `S`, `Z` and `Lambda` are constructors of values stored natively, with APN
    definitions.
-2. Natives with a definition move to the prelude, which the checker types and
-   evaluates as it does any prelude function; the interpreter (and the
-   checker's evaluator) keep the native only as a faster way to compute.
-   Moving `head` and `tail` this way needs the checker to treat a clause
-   `fail message` as no value: a call certainly evaluated that certainly takes
-   one is a static error, and a call typed for mixed items takes its type from
-   the other clauses; and a clause `fail message` gives its function no result
-   type of its own, so `first [] = fail "empty"` leaves `first (x :: _) = x`
-   a function of a list of any length (all done, for any function). Moved
-   (`MODELED` in `rust/src/engine.rs`): `head`, `tail`, `null`, `take`, `drop`,
-   `filter`, `iterate`, `foldl` (strict through `intrinsics.seq`, which
-   `std/function`'s `seq` is), `foldr`, `length` (its recursive clauses
-   declaring their `Int` result), `zipWith`, `enumerate`, the map functions (`keys`,
-   `values`, `has`, `lookup`, `remove`, `insert`, each declaring its type),
-   and the operators `$`, `\`, `&&` and `||` (`f \ g = x -> f (g x)`), which
-   the checker types as any function: a call evaluates the arguments its
-   definition certainly reaches, so `False && head []` leaves `head []` unrun
-   as `both False (head [])` does for `both a b = truthy a ? truthy b : False`. The interpreter does not run their definitions, so
-   they cannot join the native. The others stay native, each for what its
-   move would lose:
+2. A native with a definition has it in the prelude, which the checker types and
+   evaluates as it does any prelude function; the native is only a faster way to
+   compute it. These are (`MODELED` in `rust/src/engine.rs`) `head`, `tail`,
+   `null`, `take`, `drop`, `filter`, `iterate`, `foldl`, `foldr`, `length`,
+   `zipWith`, `enumerate`, the map functions (`keys`, `values`, `has`, `lookup`,
+   `remove`, `insert`), and the operators `$`, `\`, `&&` and `||`. So they follow
+   the rules of any function: a clause `fail message` gives no value and no
+   result type (`head []`, certainly evaluated, is a static error), and a call
+   evaluates the arguments its definition certainly reaches, so
+   `False && head []` leaves `head []` unrun. The others stay native, each for
+   what its move would lose:
 
    - `truthy`: its definition could give an action's truth only as a failure
      (`truthy (_ : IO _) = fail "..."`), an error where a call certainly

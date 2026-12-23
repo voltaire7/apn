@@ -18,7 +18,7 @@ continuation-lines.jsonl 1-8
 conversion.jsonl 1-29
 core.jsonl 1-208
 declaration-forms.jsonl 1-14
-default-checking.jsonl 1-106 108-140 142-570 572-933 935-952 954-1171
+default-checking.jsonl 1-106 108-140 142-570 572-933 935-952 954-1175
 direct.jsonl 1-945
 do.jsonl 1-40
 dollar-format.jsonl 1-21
@@ -70,7 +70,7 @@ operators.jsonl 1-51
 p5.jsonl 1-5
 p5js-examples.jsonl 1-7
 package-import.jsonl 1-5
-pattern-functions.jsonl 1-54
+pattern-functions.jsonl 1-57
 placeholder.jsonl 1-8
 polar-literal.jsonl 1-20
 record-assignment.jsonl 1-22
@@ -85,7 +85,7 @@ repl-regressions.jsonl 1-10
 repl-session.jsonl 1
 scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
-semantics.jsonl 1-185
+semantics.jsonl 1-186
 single-field-assignment.jsonl 1-9
 sk.jsonl 1-23
 slot-replacement.jsonl 1-14
@@ -103,7 +103,7 @@ truthiness.jsonl 1-22
 type-description.jsonl 1-45
 type-level-evaluation.jsonl 1-5
 type-shape-pattern.jsonl 1-20
-type-system.jsonl 1-102
+type-system.jsonl 1-106
 typed-pattern-forms.jsonl 1-62
 use.jsonl 1-20
 variant-arithmetic.jsonl 1-18
@@ -111,4 +111,4 @@ variant-index.jsonl 1-15
 variant-type.jsonl 1-35
 vect-pattern.jsonl 1-35
 wildcard-schema.jsonl 1-35
-zero-initialization.jsonl 1-95
+zero-initialization.jsonl 1-96

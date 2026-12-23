@@ -65,8 +65,7 @@ Environments are persistent HashMaps. A closure is a map containing its
 parameter, body and lexical environment. Applying a closure extends that
 captured environment and evaluates its body. Recursive scopes tie a lazy knot
 between bindings and their environment. List elements and arguments remain
-lazy through the host's existing call-by-need machinery. This evaluator reuses
-APN's thunk sharing rather than implementing a second mutable thunk heap.
+lazy through the host's own call-by-need evaluation.
 
 The evaluator dispatches through a lazy table of cases. Only the selected
 case is demanded. As a result, unused branches and arguments can contain errors,
@@ -80,9 +79,7 @@ and recursive lists remain productive.
   with identifier parameters.
 - Ternary conditionals and blocks containing definitions followed by a result.
 - Recursive and mutually recursive definitions, lexical closures, lazy lists.
-- Singleton list templates map lazily; longer templates apply positionally.
-  Template elements are evaluated by the metacircular apply function, including
-  object-language closures. Integer application remains indexing.
+
 - Newline or semicolon separators (a deeper line continues its statement, and a
   line ending in `{` opens a block 4 deeper), `#` comments, common string escapes.
 - Exact fractions produced by division, inherited from APN arithmetic.
@@ -109,18 +106,8 @@ The object language checks nothing before it runs, so its any type `_` is
 `Dynamic`. Those are explicit value-level operations, not evaluation shortcuts.
 `lib/std/meta/primitives.apn` is the complete list.
 
-The non-I/O standard-library native layer contains six functions: `seq`,
-`fail`, `upper`, `lower`, and the character conversions a String's storage as
-text needs (`chars`, `fromChars`). Prefix consumers, predicates,
-scans, stable merge sort, splitting/joining, replacement, words, and trimming
-are APN definitions. Three additional script-input natives (`readFile`, `readStdin`, `getArgs`)
-are outside the metacircular primitive environment. Core interpreter natives (including folds, primitive
-arithmetic, and I/O) remain; six is not the total native count of the language.
+Self-interpretation consumes more stack and time than direct execution, so a
+deep program reaches the host's evaluation-depth limit sooner.
 
-Self-interpretation consumes more stack and time than direct execution. The
-host's bounded evaluation-depth limit is 512, raised from 200 to accommodate
-these nested interpreters; it is not unlimited recursion. Deep programs can
-still hit that limit. Sequence operations that require the end of an infinite
-input still do not terminate.
-
-List application selects indices, including a list of indices. Record plucks remain outside this core subset.
+Applying a list selects an index, or a list of them. Record fields are outside
+this core subset.

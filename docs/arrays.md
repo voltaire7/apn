@@ -13,7 +13,7 @@ records. Unary `-` negates every numeric leaf. Concatenation remains `++`.
 [x = 1, y = 2] + [y = 20, x = 10] # [x = 11, y = 22]
 ```
 
-Two collections must have matching structure: lists pair by position and require
+Two collections must have the same structure: lists pair by position and require
 equal lengths, records require exactly the same key strings and pair by key.
 Result records preserve the left operand's field order. Nested structures are
 processed recursively. A number on either side broadcasts through the entire
@@ -24,9 +24,10 @@ operated on elementwise, but rectangular matrix helpers reject ragged matrices.
 
 Leaves must be numbers. Numeric type promotion, exact fractions, complex values,
 overflow checks and division-by-zero behavior are the same as scalar arithmetic.
-A String is a list of Chars, which are numbers, so `+` on one adds item by
-item (`"ab" + 1` is `['b','c']`); `++` joins text. Record type placeholders must be initialized before arithmetic demands
-them. Lists and records cannot be implicitly mixed.
+The checker refuses a String beside a number (`"ab" + 1`), nearly always a slip
+for `++`; its characters are numbers, so `("ab" : List Char) + 1` is
+`['b','c']`. Record type placeholders must be initialized before arithmetic
+demands them. Lists and records cannot be implicitly mixed.
 
 Results are lazy. Shape and leaf errors appear when the relevant portion is
 consumed. `head ([1] + [2,3])` returns `3`, but consuming the whole result errors.

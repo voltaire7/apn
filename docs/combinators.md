@@ -5,9 +5,8 @@ selfFactorial = (self -> n -> self self n) (self -> n -> n == 0 ? 1 : n * self s
 selfFactorial 5  # 120
 ```
 
-This is the supplied Scheme factorial translated directly into APN. `self`
-replaces `!`, which APN reserves for negation. The definition does not refer to
-`selfFactorial`: recursion comes from passing a function to itself.
+The definition does not refer to `selfFactorial`: recursion comes from passing a
+function to itself.
 
 ## The classical combinators
 
@@ -55,24 +54,23 @@ APN's laziness lets it produce a value without chasing the self-application
 forever, so no variant that delays it (`Z`) is needed. `(x -> x x) (x -> x x)`
 is the divergent term Omega.
 
-`fix` uses a shared lazy knot instead. Its one-element list ensures the binding
-is a memoized value rather than a repeatable application action:
+`fix` ties a lazy knot instead, a value defined by itself:
 
 ```apn
 fix f = {
-    result = [f (head result)]
-    head result
+    result = f result
+    result
 }
 
 take 5 (fix (xs -> 1 :: xs))  # [1,1,1,1,1]
 ```
 
 A fixed point need not terminate: `fix id` has no productive outer value.
-Strict recursion still has the host interpreter's bounded evaluation depth.
+Strict recursion is still bounded by the interpreter's evaluation depth.
 
 ## What Haskell can express
 
-Ordinary Haskell rejects the direct unwrapped `x x` pattern used here: assigning
+Haskell rejects the direct `x x` used here: assigning
 one monomorphic type to `x` would require that type to contain itself as its
 function argument type. That does not make fixed points or factorial impossible
 in Haskell. Haskell supports recursive bindings and provides
@@ -84,7 +82,8 @@ factorial = fix (\recurse n -> if n == 0 then 1 else n * recurse (n - 1))
 ```
 
 The distinction is the direct self-application encoding under the type system,
-not whether the language can express recursion. APN accepts this encoding
-because values do not have to satisfy that static type equation.
+not whether the language can express recursion. APN accepts this encoding, as
+its checker runs the definition on what it is given instead of solving that
+equation ([recursion and self-application](gradual-and-dependent-types.md#recursion-and-self-application)).
 
 Run `apn examples/combinators.apn` for the complete demonstration.

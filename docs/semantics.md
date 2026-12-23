@@ -48,15 +48,14 @@ is an error, not an argument.
 
 A line holds at most 99 characters (code points), each string, character or
 number literal on it, and its comment, counting as one: a line may overflow
-only by what cannot be broken. A longer one is a syntax error. Break it as above:
-arguments, operator chains, list items and record fields continue on deeper
-lines.
+only by what cannot be broken. A longer one is a warning (house style). Break
+it as above: arguments, operator chains, list items and record fields continue
+on deeper lines.
 
-Definition brace layout is mandatory: write `func = {` on one line. In a
-multiline brace block, each statement starts exactly four spaces deeper than
-that opening line, and the closing `}` aligns with the opening line. Inline
-`func = { expr; expr }` is valid. A newline after `=` may introduce an indented
-expression, but never an opening `{`, even for an inline block.
+In a multiline brace block, each statement starts exactly four spaces deeper
+than the line of the opening `{`, and the closing `}` aligns with that line.
+The house style keeps a definition's `{` on its `=` line (`func = {`); inline,
+`func = { expr; expr }`.
 
 A closing `)` starting a separate line must align with the indentation of the
 line containing its opening `(`. A closing parenthesis after an expression on
@@ -101,7 +100,7 @@ parse, except where a spacing reads as something else, as `[x:1]` does):
   stay as they are). The items are a line's in one
   bracket, so `[[1,2],[3]]` but `[[1 + 1], [3]]`, and `[1, 2]` or `[1 + 1,2]` is
   a warning. This covers list items and patterns, record fields, bare
-  selections (`v.[x,y]`), ranges (`[1,3..9]`), `match` clause lists and import
+  selections (`v.[x,y]`), ranges (`[1,3..9]`), lists of alternatives and import
   lists. A bracket just before `=` or `->` pairs its items with the bracket just
   after it, so both sides count as one: `[a, b] = [f 1, 2]`,
   `[f x, g y] = [x, y]`, `f [x, y] = [x + x, y + y]` and
@@ -123,7 +122,7 @@ parse, except where a spacing reads as something else, as `[x:1]` does):
   `a == -1`); a spaced one always subtracts, so `y = - 3` is an error and
   `(- 2)` a section. Before a closing bracket an operator ends a section
   (`(1 +)`).
-- A record field is `key: value`, not `key:value`: `[x = 1]`, not `[x:1]`;
+- A record field's `=` is spaced as a binding's: `[x = 1]`, not `[x=1]`;
   likewise keyed patterns and selections (`[a = x, b = y]`).
 - `( )` and `[ ]` take no space inside (`(f x)`, `[1,2]`); a `{ }` block on one
   line takes exactly one (`{ 123 }`, not `{123}` or `{ 123  }`). Empty groups
@@ -192,8 +191,8 @@ separated by `, ` (as in Idris); juxtaposition is one pattern, as inside a
 definition's parentheses: `Some x -> x` takes a `Some` apart, as
 `f (Some x) = x` does, and `t x -> t`, a name bound to nothing applied, takes a
 type value apart (given `List Int`, `t` is `List`), as `f (t x) = t` does;
-`(x : t) -> t` binds the argument's type. This holds everywhere, `match`
-alternatives included.
+`(x : t) -> t` binds the argument's type. This holds everywhere, the
+alternatives of `~` included.
 Directly inside `[ ]`, a `,` separates the list's items, so a lambda with
 several parameters there is parenthesized: `[(x, y -> x), f]`. A function may be written as several
 equations, tried most specific first ([ranking](#clause-ranking)):
@@ -267,7 +266,7 @@ record with a value per constructor is its own, as a constructed value is
 for `get` a program adds that names `True` or `False` is what a ternary there
 uses. A record's fields are lazy, so only the
 selected branch runs, and the branches may differ in type (`x ? "yes" : False`;
-see [choices](gradual-and-dependent-types.md), as for `match` and clauses).
+see [choices](gradual-and-dependent-types.md), as for `~` and clauses).
 The ternary's `:` is not cons (`::`), so a branch may
 cons freely: `b ? x :: xs : []`. A ternary inside a ternary, in any of its
 places, is parenthesized: `c ? (d ? 1 : 2) : 3`, `n < 0 ? -1 : (n > 0 ? 1 : 0)`;
@@ -297,8 +296,7 @@ pointing away from the end produces `[]` (`[0,1..-100]`). `[a..]` and
 `[a,b..]` are infinite lazy ranges.
 Range bounds are expressions, evaluated when the range is (`[1..n]`,
 `[a,b..end]`, `[start..]`), and a range prints as written. They must evaluate
-to real numbers. Existing automatic descending
-steps are preserved, so `[1..0]` is `[1,0]`; std factorial handles zero separately.
+to real numbers. `[1..0]` is `[1,0]`, a descending range.
 A range pattern `[lo..hi]` matches any integer from `lo` to `hi` inclusive.
 
 ### Bindings and output
@@ -337,7 +335,7 @@ binding runs. A list of definition heads defines each by its own item of a list
 written on the right: `[f x, g y] = [x, y]` is `f x = x` and `g y = y` (a list
 of names alone, `[a,b] = [1,2]`, is the pattern binding above). A bare `[x,y]`
 pattern also matches a record, selecting the fields named `x` and `y` (extra
-fields are ignored), in bindings, function parameters, and `match` alternatives. A new capitalized name on the
+fields are ignored), in bindings, function parameters, and the alternatives of `~`. A new capitalized name on the
 left defines a function that computes (a type alias among them), or with the
 body `_` a constructor; see
 [templates and type aliases](templates-and-types.md#constructor-functions)
@@ -380,18 +378,15 @@ See [named and distinct types](type-and-resource-rules.md#distinct-types).
 
 A declaration or an ascription states a type (see
 [declarations and ascription](#declarations-and-ascription)); otherwise `:`
-writes a record entry or a ternary's else, and cons is `::`. The constructor
-forms `x = 5 : Int` and `f (x : Int) = ...` mean what `x = 5 : Int` and
-`f (x : Int) = ...` do; see [pattern functions](pattern-functions.md). A type pattern is also a binding,
+writes a ternary's else, and cons is `::`. A type pattern is also a binding,
 so `x : Int = 1` (or `x <- ...` with `(x : Int) <- ...`) declares a typed name: the
 value converts as an argument converts for `f (x : Int)`, so `y : Float = 1`
 binds `1.0` and `z : Int = 2.5` is a lossy-conversion error. A value the
 checker knows (a negated or parenthesized literal, or a constant such as
 `0 - 1` or `k * 3`) is converted statically, so `n : UInt = -1` is a static
-error, and so is a call such as `g -1` or `g (k * 3)` for `g (n : UInt)`. Later
-assignments keep the type (`x = "a"` is a type error). Built-in type names
-cannot be redefined, so `x : Int = ...` is always this binding; `Int = 5` and
-`Int x y = 5` remain errors.
+error, and so is a call such as `g -1` or `g (k * 3)` for `g (n : UInt)`. The
+type is that definition's: a later `x = "a"` is a new version of the name, with
+its own.
 
 In file mode, bare expressions run for their effects but are not printed; use
 `print`. The REPL echoes expression results but not assignments, so `x = x`
@@ -738,7 +733,7 @@ If both could convert into each other's type, the operator is ambiguous and an
 error; if neither can, it fails as before:
 
 ```apn
-to Money (n : Int) = Money n
+to (Money Int) (n : Int) = Money n      # Money's field holds an Int
 Money 3 + 4                             # Money 7: 4 is to Money 4 first
 4 + Money 3                             # Money 7
 ```
@@ -779,10 +774,10 @@ These definitions are productive because each produces a cons cell before its
 recursive tail is needed:
 
 ```text
-x = 1:x
+x = 1 :: x
 print (take 5 x)       # [1,1,1,1,1]
 
-fibs = 0 : 1 : zipWith (+) fibs (tail fibs)
+fibs = 0 :: 1 :: zipWith (+) fibs (tail fibs)
 print (take 12 fibs)   # [0,1,1,2,3,5,8,13,21,34,55,89]
 ```
 
@@ -1059,10 +1054,9 @@ f 3                    # >>> n + 1 shows 4; >>> n ++ "a" is a type error
 
 `IO` is a type constructor, like `Option`: `IO []` is the type of an action
 yielding `[]` (what `print` builds), `IO Int` of one yielding an `Int`.
-Applying such a type to a value checks it as `(5 : Int)` converts: the value must
-be an action, and its result is converted to the type when it runs, so
-`sayHello = { print "hello" } : IO []` is an action and `(print 1 : IO Int)`
-is an error. `IO` applied to anything but a type (`IO { ... }`, `IO 5`) is an
+A value ascribed to such a type must be an action, whose result is converted
+to the type when it runs, so `sayHello = { print "hello" } : IO []` is an
+action and `(print 1 : IO Int)` is an error. `IO` applied to anything but a type (`IO { ... }`, `IO 5`) is an
 error. `return x` yields `x` in whatever monad the context needs (see below), as in
 `check n = n > 0 ? return n : fail "negative"`.
 
@@ -1162,7 +1156,7 @@ return = Some                      # return in Option
 
 `to` and `from` are methods the same way: `to T x` writes `x` as a `T`
 (`to String`, `to JSON`, `to Record`; another type, a
-record type too, converts as applying it: `to Quote x` is `Quote x`),
+record type too, converts as ascription does: `to Quote x` is `(x : Quote)`),
 `from T x` reads one back. A type name in a pattern, bare or applied to types
 alone, matches each type within the one it names, as `<=` compares types
 (`describe Int = "integer"` takes `Int` and `typeOf 5`; `describe Number` takes
@@ -1317,7 +1311,7 @@ of an action evaluates the expressions written in it again, reading cells as
 they are then, as a do-block's statements are: `xs = [set c (c + 1)]` run twice
 (`head xs; head xs`) adds 2. A value passed in (a name, a parameter) is the one
 it is. List elements and arguments likewise share
-demanded results. Values are return, so sharing is never observable except
+demanded results. Values are pure, so sharing is never observable except
 through FFI calls, the deliberate escape hatch.
 
 ## Lists and consumers
@@ -1445,9 +1439,8 @@ pred n = n [Z = 0, S = k -> k]      # as pred Z = 0, pred (S k) = k
 A type in a pattern takes its parameters, then a value. Applied to exactly its
 parameters it matches a type value, each name binding the part in its place:
 `(Option t)` given `Option Int` binds `t` to `Int`, `(Vect n a)` given `Vect 3
-Float` binds 3 and `Float`. One more pattern is a value of that type, the typed
-pattern `((Option t) x)`, whose names the value binds: `(x : Option t)` given
-`Some "a"` binds `t` to `String` and `x` to the whole variant, and `(xs : List _)`
+Float` binds 3 and `Float`. In a typed pattern, the names are the value's
+type's: `(x : Option t)` given `Some "a"` binds `t` to `String` and `x` to the whole variant, and `(xs : List _)`
 takes any list. `IO` takes one parameter, as `List` does: `(IO t)` given `IO Int`
 binds `Int`, and `(a : IO [])` or `(a : IO _)` is an action, `a` the action itself,
 which the pattern does not run (`[]` is a type there, the empty list's). `(xs : List Int)` and `(x : Option Int)` decide by the type the
@@ -1525,7 +1518,7 @@ sign; `modulo` follows the divisor's sign. Exact zero division raises an error;
 inexact division can produce IEEE infinities and NaNs. `safeDiv` (in `number`)
 returns `None` for any zero divisor and `Some` quotient otherwise.
 
-Integers use `BigInt` throughout lexing, parsing, arithmetic and formatting.
+Integers have any size throughout lexing, parsing, arithmetic and formatting.
 APN literals include `0xFF`, `0b11010100`, `0o235461`, `.5`, and `1.2e-3`.
 Scheme `#` prefixes are not used: `#` remains a comment. Fractions use ordinary
 APN division (`1 / 3`); complex values accept an adjacent imaginary suffix (`1i`, `3+4i`, `.5i`),
@@ -1562,9 +1555,6 @@ The numeric API uses APN camelCase names and fixed arities. Unary predicates:
 roots of exact rationals remain exact; other roots and transcendental values
 use floating-point approximations (with complex results when required).
 
-This adopts the general numeric model, not implementation-specific Chez
-fixnum/flonum optimization APIs or MIT machine-format controls. APN's existing
-operators retain their arities and collection overloads.
 References: [MIT Scheme numbers](https://groups.csail.mit.edu/mac/ftpdir/scheme-7.4/doc-html/scheme_5.html)
 and [Chez Scheme numeric operations](https://www.scheme.com/csug8/numeric.html).
 
@@ -1595,9 +1585,9 @@ A single index must evaluate to an integer or a value whose `to Int` makes one
 slots. `arr [1,2] = arr [2,1]` swaps the old values. Multi-index assignment requires
 one replacement per index; duplicate indices use the last value. Negative indices
 require a finite source list. See [slot assignment](templates-and-types.md#slot-assignment).
-Positive updates traverse only as far as the selected cell, leaving unused
-unselected heads and the remaining tail deferred. The selected head is inspected for an existing type annotation without invoking
-a stored action. Bounds errors leave the binding unchanged.
+Positive updates traverse only as far as the selected cell, leaving the other
+items and the remaining tail deferred. The selected item is read for its type,
+without running a stored action. Bounds errors leave the binding unchanged.
 The RHS is evaluated against the old binding before it is replaced. Consecutive
 index assignments execute in order. Inside a block the update shadows the outer
 binding. On an unbound name or an existing function, the same syntax remains a
@@ -1605,8 +1595,8 @@ literal-pattern function definition (`f 0 = 10`).
 
 Leading-dot decimals such as `.1`, `.2`, and `-.5` are float literals. Like other
 floats, `.1 + .2` yields `0.30000000000000004` under binary floating-point
-arithmetic. An attached numeric field access (`rec.1`) stays record access;
-whitespace allows a float argument (`print .1`). Range dots (`[1..3]`) are unchanged.
+arithmetic. A space makes one an argument (`print .1`); a field whose name is a
+number is quoted (``rec.`1` ``). Range dots (`[1..3]`) are unchanged.
 
 Float ranges support finite and infinite forms, including `[0,0.5..100]` and
 `[0,.5..]`. Each value is calculated from the origin and an index to avoid
@@ -1742,8 +1732,8 @@ imaginary-part loss remain errors. Typed parameter matching, function contracts,
 and assignment to existing numeric slots remain lossless. Floating arithmetic
 adapts flexible Float operands as described below.
 Numeric equality ignores
-annotations: `.2 == (.2 : Float)` remains true. Int and Float values display without
-a prefix; specialized types such as Int32, Float32 and Float64 retain theirs.
+annotations: `.2 == (.2 : Float)` is true. A number prints as itself whatever its
+type: `(5 : Int32)` prints `5`.
 
 A type takes types and never a value: `Int32 5`, `map Int32 xs` and `xs *
 Int32` are errors, however the type reaches the value, as applying any name to
@@ -1839,7 +1829,7 @@ clause hides another by coming first, and clauses added elsewhere (a module's
 instance, a REPL session's) take their place by what they match. Converting
 either a typed or an untyped input must be lossless; explicit floating-point
 construction is a separate operation and does not relax pattern matching. The same
-ranking chooses among any function's clauses and a `match`'s alternatives:
+ranking chooses among any function's clauses and the alternatives of `~`:
 `0 ~ [n -> "any", 0 -> "zero"]` is `"zero"`. A typed pattern binds what ascription
 makes, a value of its type: `unwrap (x : Int32) = x` returns the `Int32` `5`, given
 `5` or `(5 : Int32)`, while `(x : Number)` and the other aggregates bind the value
@@ -1985,19 +1975,17 @@ The interactive editor (Enter/Shift+Enter, paste, history, completion) is
 described in [the REPL guide](repl.md).
 
 Separate REPL submissions extend existing function clauses of the same arity,
-as later clauses do anywhere (see "Definitions and actions"): code entered
+as later clauses do anywhere ([definitions](#definitions-and-actions)): code entered
 before keeps the clauses it saw, as in GHCi.
-Numeric literal/type dispatch retains its normal specificity rules. Module
-loading retains its existing definition behavior.
 
 ## Mutable references
 
 `x = Mutable 0` allocates a shared cell when first used (an IORef); functions
-taking arguments can create independent cells. A cell holds values of its
-first contents' type (`Mutable [0,0]` holds pairs); one made from a
-conversion holds that type's values, so `Mutable ([] : List [Int,Int])`, or a
-record schema's value (`Mutable ([...] : Body)`), holds lists of any length where
-the type says `List`. Like a cell, a stateful object a definition makes (a
+taking arguments can create independent cells. A cell whose first contents are a
+number, a Char, a Bool, a String or a value of a declared or named type holds
+values of that type, converted as ascription converts them: `Mutable 0` takes
+no `"a"`, and `Mutable ([...] : Body)` takes what `Body` does. One first given
+any other list or record takes any value. Like a cell, a stateful object a definition makes (a
 [p5](p5.md) object such as `loadImage "a.png"`) is made once, where the
 definition is first used, and a cell holding one takes another as itself.
 
@@ -2007,10 +1995,9 @@ evaluates the new outer value, replaces the old contents and yields []. A
 failed update leaves the cell unchanged. Aliases and inner scopes share the
 cell. Arithmetic, printing, application and field access (`cell.x`) read its
 contents as they are when evaluated;
-`typeOf x` reports `Mutable`. Existing lazy calculations still memoize: a
-previously forced calculation is not recomputed after mutation. Compound
-contents retain ordinary lazy semantics; `set` does not deep-copy or deeply
-force them. So a part of the new contents computed later (an element of
+`typeOf x` reports `Mutable`. A lazy value already computed from a cell is not
+computed again after a `set`, which neither copies nor deeply forces the new
+contents. So a part of the new contents computed later (an element of
 `map f cell`) reads the cell as it is then, the new contents: a typed
 parameter reads the old ones when its function is called (`step (List _ xs) =
 map f xs`, then `set cell (step cell)`). A value that depends on itself never
@@ -2043,7 +2030,7 @@ Directories and permission failures receive similarly short messages. The CLI us
 ## Tail calls and recursive loading
 
 Fully applied APN functions reuse an execution loop for calls in tail position,
-including the chosen alternative of a `match` (so a ternary's branch), the final
+including the chosen alternative of `~` (so a ternary's branch), the final
 expression of a block, and pipes.
 A function's written result type is no work remaining: `go : Int -> Int` loops
 as `go` does, its result converted once. Nor is an argument its function gives
@@ -2129,13 +2116,12 @@ accepts either delimiter for operator sections (`{ + 2 }` or `(+ 2)`), parameter
 patterns (`f {x : Int}` or `f (x : Int)`), and grouped function contracts.
 Definitions and ordinary field/index updates inside the expression are local;
 they do not implicitly update the original record. Returned functions and deferred
-values retain this local scope. Explicit side effects, including `Mutable` updates
-or writes through an environment view, keep their normal behavior.
+values retain this local scope. Actions, `Mutable` updates among them, run as
+anywhere else.
 
 Only fields whose keys are names are exposed as local names (`` `my value` ``
-is not). Fields are installed without demanding their values or invoking stored
-actions. Existing
-record-construction evaluation rules still apply.
+is not). Fields are installed without demanding their values or running stored
+actions.
 
 `record.(expression) = value` is not an assignment target; `record key = value`
 updates a computed key.
@@ -2186,21 +2172,20 @@ leaves such a union to the run. A [family](gradual-and-dependent-types.md#indexe
 is the same alternatives, each saying its index. A list's type is a list,
 made as it is read, so any list's is exact: `typeOf (filter (> 0) [1,2,3])` is
 `[Int,Int,Int]`, `head (typeOf [1, "a"])` is `Int`, and `length (typeOf xs)` is
-`length xs`. `(List a) xs` binds `a` to the type
-every item has: `Int | String` for `[1, "a"]`, and `(List (List a)) xs` the
-type every item's items have: `Char | Int` for `["ab", [1]]`, never the first
-item's with the others converted to it. Type errors use the same notation.
+`length xs`. `(xs : List a)` binds `a` to the type every item has:
+`Int | String` for `[1, "a"]`, never the first item's with the others converted
+to it. A variable further in (`(xs : List (List a))`) stands for any type.
+Type errors use the same notation.
 
 Functions display argument/result descriptions: `f (x : Int) = x` gives
-`Int -> Int`; `x -> print x` gives `a -> []`. Clauses contribute to one
+`Int -> Int`; `x -> print x` gives `a -> IO []`. Clauses contribute to one
 combined description, with alternatives where their known types differ.
 Explicit function contracts still return their declared arrow type.
-Uncontracted descriptions are conservative diagnostics, not static inference
-or enforced contracts. `a`, `b`, and so on name unresolved type variables; overloaded arithmetic, recursion,
-and computed lazy elements can leave unknown parts. Describing a callable never probes its body with sample arguments or forces
-list elements. Inspecting an argument expression
-still evaluates it enough to obtain its outer value. Existing nullary action semantics remain: demanding a nullary action runs it,
-so `typeOf` describes its result.
+Other descriptions are read from the code, never enforced: `a`, `b`, and so on
+name unresolved type variables; overloaded arithmetic, recursion, and computed
+lazy elements can leave unknown parts. Describing a function never probes its
+body with sample arguments or forces list elements. An action is described
+without running it: `typeOf (print 1)` is `IO []`.
 
 A described type compares equal to the type it describes: `[Int,Int] == typeOf
 [1,2]` and `(a -> a) == typeOf (x -> x)` are true. A type taking
@@ -2382,11 +2367,13 @@ that value was computed: `wallis : Int -> Float` converts its body's exact
 product of fractions once, at the end, and `x = 123` stays an exact `Int`,
 received as `123.0` by `half (y : Float)` and halved to `123/2` elsewhere.
 
-A refinement with no name of its own (written in place, or the one a type
-function gives, `Bounded 1 10`) has no name for its values to carry: it is the
-set of its base's values for which the condition holds, `typeOf (5 : Bounded 1
-10)` is `Int`, and it is within its base, while nothing is within it but itself
-and its own refinements (conditions are not compared). Ascription,
+A refinement written in place has no name for its values to carry: it is the
+set of its base's values for which the condition holds, `typeOf (5 : (n : Int) |
+n > 0)` is `Int`, and it is within its base, while nothing is within it but
+itself and its own refinements (conditions are not compared). One a type
+function gives remembers how it was written, as any type a function gives does
+(`typeOf (5 : Bounded 1 10)` is `Bounded 1 10`), but arithmetic on its values
+gives the base's (`typeOf ((5 : Bounded 1 10) + 1)` is `Int`). Ascription,
 typed patterns, constructor fields and unions test the condition on every
 refinement; the static check decides it on values it knows (`f -3` above is a
 static error) and leaves the rest to the run.
@@ -2395,7 +2382,7 @@ static error) and leaves the rest to the run.
 
 Where a type is expected, a lambda is read as the function type it spells out,
 as `[Int]` is both a list and a positional type: in a typed pattern
-(`((a -> a) f)`), a constructor field (`MkCounter (s -> [a,s])`), an
+(`(f : a -> a)`), a constructor field (`MkCounter (s -> [a,s])`), an
 ascription (`((+ 1) : a -> a)`), `isType`'s first argument, and beside a type in
 `==` or `!=`. Elsewhere it stays a lambda. In the type, a lowercase name bound
 to a type (or to a function, which builds one) is that type; any other is a
@@ -2444,16 +2431,15 @@ empty strings, empty lists, empty records, empty HashMaps, and null pointers.
 Everything else is truthy, including type constructors, non-nullary functions,
 and every variant constructor (`None` and zero-ordinal enum cases included).
 Mutable cells use their current contents, and a named subtype's value its base's
-(`Flag = Bool` makes `(False : Flag)` falsy). Nullary actions run under the usual
-demand rules. A list check inspects only its first cell, not its elements or
+(`Flag = Bool` makes `(False : Flag)` falsy). A list check inspects only its first cell, not its elements or
 remaining tail; infinite nonempty lists are truthy.
 
 `truthy x` (the prelude's `truthy = intrinsics.truthy`), `!x`, ternary
 conditions, pattern guards, `assert`, `filter`, and standard-library predicate
 consumers share these rules. `&&` and `||` return
 Bool and short-circuit: `0 && missing` is false, `1 || missing` is true.
-Truthiness does not change equality or Bool pattern matching: `0 != False`,
-and `(x : Bool)` and `x : Bool` take only booleans.
+Truthiness does not change equality or Bool pattern matching: `0 == False` is a
+type error, and `(x : Bool)` takes only booleans.
 
 Type variables preserve relationships: `typeOf (x, y -> x)` displays
 `a -> b -> a`, `typeOf (f, x -> f x)` displays `(a -> b) -> a -> b`, and
@@ -2465,19 +2451,12 @@ clauses contribute to one signature. For example, `f (Some x) = x` with
 signature the checker gives it: `typeOf S` is `UInt -> UInt`, `typeOf print`
 is `a -> IO []`. A `[]` written in a type is the empty list's type.
 
-This remains bounded diagnostic inference, not Haskell's static type checker.
-Unresolved native behavior, overloaded operators and recursive self-application
-can leave unconstrained variables; these are not guarantees of parametric
-polymorphism. No new runtime restrictions or type-based dispatch are introduced.
-
-Default pre-execution checking and value-dependent types are documented in
-[Gradual and dependent types](gradual-and-dependent-types.md). `Vect n t`
-checks list length and element conversions; type aliases can accept ordinary
-values. Files and REPL submissions check before execution; `Dynamic` marks runtime
-boundaries. `--check` performs the same analysis without executing effects.
+A description is for reading: a variable in one is not a guarantee of
+parametric polymorphism. What the checker reports, and value-dependent types,
+are in [Gradual and dependent types](gradual-and-dependent-types.md).
 
 Exact exponentiation, integer square-root and GCD loops check the REPL interrupt
-flag. Large integer/rational decimal formatting is split into checked steps.
-Ctrl+C can cancel large powers such as `[1,2] ^ 100000000` and return to the
-prompt. Cancellation is cooperative: a single host BigInt operation must finish
-before its next check; it is not a hard real-time latency guarantee.
+flag, and formatting a large integer or rational is split into checked steps, so
+Ctrl+C cancels large powers such as `[1,2] ^ 100000000` and returns to the
+prompt. Cancellation is cooperative: one operation on exact integers finishes
+before the next check.

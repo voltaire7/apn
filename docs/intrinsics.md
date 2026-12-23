@@ -174,7 +174,8 @@ among them ([named subtypes](semantics.md#bindings-and-output)); `map`, and a
 join whose items are not all Chars, give a list.
 A list of Chars is a `String` where one is asked (`(['h','i'] : String)` and a
 typed `(s : String)` take it), as `(x : Int8)` takes `5`. Its arithmetic is a
-list's, item by item (`"ab" + 1` is `['b','c']`); `++` joins text. The run
+list's, item by item, which the checker takes only of a `List Char`
+([arrays](arrays.md)); `++` joins text. The run
 stores a `String` as its text, or, for one made from a list not read yet (an
 endless one), as that list carrying the name, and a `Char` as its character.
 
@@ -363,7 +364,7 @@ reasons:
 
 - **Effects** act on the `World`, whose operations are the interpreter's:
   `print`, `debug`, `emit`, `exit`, `repl`, `set`, `while`, `for`, `compile`,
-  `intrinsics.import`, `intrinsics.readFileFrom`, and the standard library's
+  `intrinsics.import`, `intrinsics.runFile`, `intrinsics.readFileFrom`, and the standard library's
   `readFile`, `readStdin`, `readLine`, `getArgs`, `sendRequest` (behind `http`'s
   `fetch`, which reads its options in APN), `bracket`, `withFile`,
   `entropy`, `currentTime`, `zoneOffset` and the C interface's `withLibrary`,
@@ -373,7 +374,7 @@ reasons:
 - **Evaluation order**: `intrinsics.seq a b` (`std/function`'s `seq`) is `b`
   once `a` is evaluated, and `fail
   message` stops with an error; a definition can use them, not make them.
-- **Reading values as data**: `typeOf`, `isType`, `==`, `<` and the other
+- **Reading values as data**: `typeOf`, `isType`, `intrinsics.isFunction`, `==`, `<` and the other
   comparisons, `|` and `&` (`intrinsics.union`, `intrinsics.intersection`),
   `intrinsics.refine`, `intrinsics.tag` (a constructor's own value, its `_`), `pairs` of a record, `to` and `from`
   with their built-in instances (`String`, `JSON`, `List Char`), `format`, and

@@ -12,8 +12,8 @@
     join f x = f x x
     # A fixed point that shares its value: a definition that uses itself.
     fix f = {
-        result = [f (head result)]
-        head result
+        result = f result
+        result
     }
     on f project x y = f (project x) (project y)
     apply f x = f x

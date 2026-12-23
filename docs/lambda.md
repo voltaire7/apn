@@ -97,8 +97,8 @@ bigint, not as `S (S Z)`, but it is that data: `Z` is
 
 The encoding is what taking a value apart does, not what the value equals: a
 constructed value is made only by its constructor, so a function written
-`h -> h.Box 1` is a function, not a `Box`, and `==` between the two is a type
-error ([equality](semantics.md#patterns-variants-and-scope)).
+`h -> h.Box 1` is a function, not a `Box`, and does not equal one
+([equality](semantics.md#patterns-variants-and-scope)).
 
 ## Types, actions and code
 
@@ -113,7 +113,7 @@ These are lambdas too, each but for one piece the program does not define:
   `w -> { [a, w2] = m w; f a w2 }` and `return x` is `w -> [x, w]`. The world
   is a name the host supplies and no program defines.
 - **Code as data** is constructors: `[x + 1]` is a tree like
-  `App (App (Var "+") (Var "x")) (Lit 1)` with the scope it was written in,
+  `App (App (Sym "+") (Sym "x")) 1` with the scope it was written in,
   and running it is an evaluator written in APN
   ([metacircular evaluator](metacircular-evaluator.md)). What is primitive is
   the **quote**: being handed code as written.
