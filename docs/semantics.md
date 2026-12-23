@@ -922,7 +922,10 @@ A record is code, so `++` joins it to more code (`[x = 1] ++ [x + 1]`), and
 to a record it gives one record: the first's fields, then the other's, whose
 items written there see the first's names, as code joined after it does
 (`r ++ [x = a + 1]` is `[[..] = r, x = a + 1]`; `r ++ s` takes `s`'s fields as
-they are). Nothing of the first runs again: its values and types are its own.
+they are). A name neither binds is a static error where the first's fields are
+known; in a function whose parameter it is (`f r = r ++ [x = a + 1]`), at the
+call that gives it a record. Nothing of the first runs again: its values and
+types are its own.
 
 An empty list `[]` becomes a record on its first field assignment.
 `obj.[x] = [10]` requires a one-element RHS list; `obj.[x] = 10` errors.

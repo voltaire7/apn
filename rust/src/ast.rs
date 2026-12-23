@@ -230,7 +230,7 @@ pub fn children(e: &Expr) -> Vec<E> {
         _ => vec![],
     }
 }
-fn clause_bodies(e: &Expr) -> Vec<E> {
+pub fn clause_bodies(e: &Expr) -> Vec<E> {
     match e {
         Expr::StmDef { clauses, .. } => clauses.iter().flat_map(|c| [Some(c.body.clone()), c.guard.clone()]).flatten().collect(),
         _ => vec![],

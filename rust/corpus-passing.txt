@@ -75,7 +75,7 @@ record-assignment.jsonl 1-22
 record-flattening.jsonl 1-41
 record-keys.jsonl 1-66
 record-pattern-checking.jsonl 1-14
-record-scope.jsonl 1-37
+record-scope.jsonl 1-50
 recursive-inference.jsonl 1-2
 repeated-pattern.jsonl 1-45
 repl-colors.jsonl 1-10

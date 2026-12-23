@@ -3303,6 +3303,12 @@ impl Engine {
     fn given(&self, v: &V) -> Option<(E, Env)> {
         self.how_written(v).filter(|(e, _)| !matches!(&**e, Expr::Var(_)))
     }
+    // A record given as written, with its scope.
+    fn written_record(&self, v: &V) -> Option<(E, Env)> {
+        let (e, env) = self.how_written(v)?;
+        let e = bare_block(&e);
+        matches!(&*e, Expr::Record { items: Some(_), .. }).then_some((e, env))
+    }
     // How a value itself was written, where it was.
     fn how_written(&self, v: &V) -> Option<(E, Env)> {
         match &**v {
@@ -4590,6 +4596,15 @@ impl Engine {
         self.depth -= 1;
         self.read_in(r, e, env)
     }
+    // An expression whose value is applied, or a field of it read: a value
+    // only the run knows is one, so what it gives is not taken for it
+    // ((head rs).a, for rs a List Record, is no Record).
+    fn applied(&mut self, e: &E, env: &Env) -> Result<V> {
+        match self.eval(e, env) {
+            Err(error) if error.kind == Kind::Unknown && error.typed.is_some() => Ok(deferred(move |_| Err(error))),
+            r => r,
+        }
+    }
     // (The innermost expression the program wrote places a failure. An
     // undecided value from code inferred to be in a monad is in that
     // monad: c ? return x : Err e is a Result.)
@@ -4749,7 +4764,7 @@ impl Engine {
                 // (| and & written where a type goes join types: [Int] |
                 // [Int,Int] there is a union, elsewhere the greater list.)
                 Expr::App { f, a, types: true, .. } => {
-                    let head = self.eval(f, &env)?;
+                    let head = self.applied(f, &env)?;
                     let arg = self.argument(a, &env)?;
                     let was = std::mem::replace(&mut self.type_operands, true);
                     let r = self.apply(&head, arg);
@@ -4757,7 +4772,7 @@ impl Engine {
                     r?
                 }
                 Expr::App { f, a, ascribed, .. } => {
-                    let head = self.eval(f, &env)?;
+                    let head = self.applied(f, &env)?;
                     // (A result's type waits for the call it ends in, once
                     // for calls that each give it: a loop f : Int -> Int
                     // calling itself last nests none.)
@@ -4865,19 +4880,19 @@ impl Engine {
                         e = block;
                         continue;
                     }
-                    let r = self.eval(rec, &env)?;
+                    let r = self.applied(rec, &env)?;
                     self.apply(&r, string(field))?
                 }
                 Expr::Pluck { rec, entries, quoted, .. } => {
                     if !quoted {
-                        let r = self.eval(rec, &env)?;
+                        let r = self.applied(rec, &env)?;
                         let r = self.force(&r)?;
                         if self.is_list(&r)? {
                             return Err(runtime("a list has no fields").hint(LIST_FIELDS));
                         }
                         return err("record selection expects literal field names");
                     }
-                    let r = self.eval(rec, &env)?;
+                    let r = self.applied(rec, &env)?;
                     let all_keys = entries.iter().all(|x| matches!(x, Entry::Key(_)));
                     if all_keys {
                         let mut items = vec![];
@@ -4962,7 +4977,7 @@ impl Engine {
                     let merge = entries.len() == 1 && entries[0] == "_";
                     let path = path.clone().unwrap_or_default();
                     if merge && path.is_empty() {
-                        let r = self.eval(rec, &env)?;
+                        let r = self.applied(rec, &env)?;
                         let r = self.force(&r)?;
                         let spread = match &**value {
                             Expr::List { v, .. } if v.len() == 1 => self.eval(&v[0], &env)?,
@@ -10622,6 +10637,10 @@ impl Engine {
             return Ok(true);
         }
         let (Value::Type(x), Value::Type(y)) = (&*a, &*b) else {
+            // (What a record's type holds are records.)
+            if let (Value::Record(_), Value::Type(y)) = (&*a, &*b) {
+                return Ok(matches!(&*y.name, "Record" | "_" | "$any" | "Dynamic") && y.family.is_none());
+            }
             // (A list or record of types beside a type: each item's.)
             if let (Value::Nil | Value::Cons(..), Value::Type(y)) = (&*a, &*b) {
                 if &*y.name == "List" {
@@ -11327,16 +11346,23 @@ impl Engine {
                 }
                 // (A record ++ a record written there: its items see the
                 // record's fields, as code joins code: r ++ [x = a + 1].)
-                if let (Value::Record(fields), Some((e, env))) = (&*x, self.how_written(&args[1])) {
-                    if matches!(&*e, Expr::Record { items: Some(_), .. }) {
-                        let here = scope(Some(&env), false);
-                        for (k, v) in fields {
-                            here.set(k, v.clone());
-                        }
-                        let right = self.eval(&e, &here)?;
-                        let right = self.force(&right)?;
-                        return Ok(Step::Val(merge_records(&x, &right)));
+                if let (Value::Record(fields), Some((e, env))) = (&*x, self.written_record(&args[1])) {
+                    let here = scope(Some(&env), false);
+                    for (k, v) in fields {
+                        here.set(k, v.clone());
                     }
+                    // (Names neither binds are the check's to report,
+                    // whether or not the field is read.)
+                    if let Some(message) = if self.checking.is_some() { unbound_expr(&e, &mut vec![], &here, self) } else { None } {
+                        // (Read alone, the name fails where it is written.)
+                        let mut names = vec![];
+                        names_unbound(&e, &here, &mut names);
+                        let read = names.iter().find(|(n, _)| message.ends_with(&format!(" '{n}'")));
+                        return Err(read.and_then(|(_, x)| self.eval(x, &here).err()).unwrap_or_else(|| runtime(message)));
+                    }
+                    let right = self.eval(&e, &here)?;
+                    let right = self.force(&right)?;
+                    return Ok(Step::Val(merge_records(&x, &right)));
                 }
                 // (The right side waits: xs ++ rest may be an endless list.)
                 let y = if matches!(&*x, Value::Str(..) | Value::Record(_)) { self.force(&args[1])? } else { args[1].clone() };
@@ -13008,6 +13034,16 @@ fn same_typed(a: &V, b: &V) -> bool {
         _ => false,
     }
 }
+// The names an expression holds that a scope does not bind (one the
+// expression binds itself among them), each with its first place.
+fn names_unbound(e: &E, env: &Env, out: &mut Vec<(Rc<str>, E)>) {
+    if let Expr::Var(n) = &**e {
+        if env.get(n).is_none() && !out.iter().any(|(m, _)| m == n) {
+            out.push((n.clone(), e.clone()));
+        }
+    }
+    children(e).iter().chain(&crate::ast::clause_bodies(e)).for_each(|c| names_unbound(c, env, out));
+}
 // The names an expression reads.
 fn free_names(e: &E, out: &mut Vec<Rc<str>>) {
     match &**e {
@@ -13953,9 +13989,17 @@ fn sets_item(name: &str, clauses: &[Clause], env: &Env, e: &mut Engine) -> bool 
 // Whether an argument is a cell's head written as code (n + 1 :: [] is
 // [n + 1]).
 fn cell_item(f: &E, a: &E, bound: &[Rc<str>], env: &Env, e: &mut Engine) -> bool {
+    !matches!(&**a, Expr::Var(_)) && names_native(f, "intrinsics.cons", bound, env, e)
+}
+// Whether an argument is a record written after what it is joined to, whose
+// names it may read (r ++ [x = a + 1]): open code, as a list's items are.
+fn joined_record(f: &E, a: &E, bound: &[Rc<str>], env: &Env, e: &mut Engine) -> bool {
+    matches!(&*bare_block(a), Expr::Record { .. }) && names_native(f, "intrinsics.append", bound, env, e)
+}
+// Whether an expression is a name for a native, whatever the name.
+fn names_native(f: &E, native: &str, bound: &[Rc<str>], env: &Env, e: &mut Engine) -> bool {
     let Expr::Var(n) = &**f else { return false };
-    !matches!(&**a, Expr::Var(_)) && !bound.contains(n)
-        && env.get(n).and_then(|v| e.force(&v).ok()).is_some_and(|v| matches!(&*v, Value::Native(Native { kind: NativeKind::Named(n), .. }, a) if a.is_empty() && &**n == "intrinsics.cons"))
+    !bound.contains(n) && env.get(n).and_then(|v| e.force(&v).ok()).is_some_and(|v| matches!(&*v, Value::Native(Native { kind: NativeKind::Named(n), .. }, a) if a.is_empty() && &**n == native))
 }
 fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> Option<String> {
     match &**x {
@@ -13975,6 +14019,8 @@ fn unbound_expr(x: &E, bound: &mut Vec<Rc<str>>, env: &Env, e: &mut Engine) -> O
         Expr::App { f, field: true, .. } => unbound_expr(f, bound, env, e),
         Expr::Binop { op, l, r, .. } if cell_item(&var(op), l, bound, env, e) => unbound_expr(r, bound, env, e),
         Expr::App { f, a, .. } if cell_item(f, a, bound, env, e) => None,
+        Expr::Binop { op, l, r, .. } if joined_record(&var(op), r, bound, env, e) => unbound_expr(l, bound, env, e),
+        Expr::App { f, a, .. } if matches!(&**f, Expr::App { f: g, .. } if joined_record(g, a, bound, env, e)) => unbound_expr(f, bound, env, e),
         // (Code written as an argument binds names for the arguments after
         // it, as for code joined after it: for [i = 0, i < 3, i = i + 1]
         // (emit i).)

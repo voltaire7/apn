@@ -79,7 +79,7 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
     ("intrinsics.gt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
     ("intrinsics.le", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
     ("intrinsics.ge", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
-    ("intrinsics.append", &["String -> String -> String", "List a -> List a -> List a"], "cannot append {0} and {1}"),
+    ("intrinsics.append", &["String -> String -> String", "List a -> List a -> List a", "Record -> Record -> Record"], "cannot append {0} and {1}"),
     ("isNumber", &["a -> Bool"], USE),
     ("isComplex", &["a -> Bool"], USE),
     ("isReal", &["a -> Bool"], USE),
@@ -689,6 +689,19 @@ impl Engine {
     }
     fn typed_case(&mut self, name: &str, args: &[V], met: Error) -> Result<Step> {
         let Some(cases) = Engine::signature(name) else { return Err(untyped(met)) };
+        // (A record written after one only the run knows: a name nothing
+        // binds is that one's field, of a type its use decides.)
+        let mut args = args.to_vec();
+        if let Some((e, env)) = (name == "intrinsics.append").then(|| self.written_record(&args[1])).flatten() {
+            let mut names = vec![];
+            names_unbound(&e, &env, &mut names);
+            let here = scope(Some(&env), false);
+            for (n, _) in names {
+                here.set(&n, of_term(self.fresh_var(), fresh_term()));
+            }
+            args[1] = thunk(&e, &here);
+        }
+        let args = &args[..];
         let cases: Vec<(Vec<Sig>, Sig)> = cases.iter().map(split).filter(|(p, _)| p.len() == args.len()).collect();
         // (The arguments some case reads: a function's parameter, or a
         // variable nothing else reads, takes any argument, unread.)
