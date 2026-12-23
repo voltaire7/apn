@@ -901,7 +901,7 @@ pub fn session(engine: &mut Engine) {
                 println!("{}", colored.join("\n"));
             }
             Ok(None) => {}
-            Err(e) if e.message == "interrupted" => println!("\x1b[2mInterrupted.\x1b[0m"),
+            Err(e) if e.fault == crate::error::Fault::Interrupted => println!("\x1b[2mInterrupted.\x1b[0m"),
             Err(e) => println!("{}", crate::cli::format_error(&e, Some(&src), true)),
         }
         let _ = std::io::stdout().flush();

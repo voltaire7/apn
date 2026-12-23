@@ -4,7 +4,7 @@
 // the evaluation loop instead of nesting, so loops run in constant stack.
 use crate::ast::*;
 use crate::bigint::BigInt;
-use crate::error::{runtime, Error, Kind, Result};
+use crate::error::{mistyped, misvalued, runtime, unfit, unshown, Error, Fault, Kind, Result};
 use crate::numbers::{self, Numeric};
 use crate::parser::{self, Fixities, Fixity};
 use crate::show;
@@ -525,7 +525,7 @@ impl Engine {
     fn reported(&mut self, r: Result<()>) -> Result<()> {
         let unknown = self.checking.as_mut().is_some_and(|c| std::mem::take(&mut c.unknown));
         match r {
-            Err(e) if e.kind == Kind::Unknown || e.kind == Kind::Runtime && (unknown || e.run || e.message == "not known before the run") => Ok(()),
+            Err(e) if e.kind == Kind::Unknown || e.kind == Kind::Runtime && (unknown || e.run || e.fault == Fault::Unknown) => Ok(()),
             r => r,
         }
     }
@@ -754,7 +754,7 @@ impl Engine {
         if typed {
             return Ok(());
         }
-        err(format!("cannot use {} where {} is required", if matches!(&*x, Value::Type(_)) { show::render(self, &x, false)? } else { self.type_name(&x) }, family.name))
+        Err(unfit(&if matches!(&*x, Value::Type(_)) { show::render(self, &x, false)? } else { self.type_name(&x) }, &family.name))
     }
     // A function given the type from -> to, run on a value of from only the
     // run knows: what it gives must be of to (m : Int -> Int -> Int and m n =
@@ -828,7 +828,7 @@ impl Engine {
             unknown = std::mem::take(&mut c.unknown);
         }
         match r {
-            Err(e) if e.kind == Kind::Runtime && !unknown && shown_failure(&e) && !failing_call(&e.message) => {
+            Err(e) if e.kind == Kind::Runtime && !unknown && e.shown() && e.fault != Fault::Call => {
                 if std::env::var("APN_CHECK_TRACE").is_ok() { eprintln!("probe: {}", e); }
                 Err(e)
             }
@@ -839,40 +839,26 @@ impl Engine {
     // whenever the program runs, so it is an error before it does, unless it
     // is the run's own (Error::of_run).
     fn type_error(&mut self, mut e: crate::error::Error) -> Option<crate::error::Error> {
-        let m = e.message.clone();
-        if m == "head of empty list" || m == "tail of empty list" {
-            e.message = format!("this call fails whenever it runs: {m}");
-        }
-        // (A field a record does not have, as the checker words it.)
-        if let Some(rest) = m.strip_prefix("record has no field ") {
-            e.message = format!("missing field {rest}");
-        }
-        // (A list read by a key that holds no pairs.)
-        if m.starts_with("a list has no field ") && m.ends_with(": association lookup expects [string,value] pairs") {
-            e.message = "association lookup requires a list of pairs".into();
-            e.hint = None;
-        }
-        let m = e.message.clone();
         if e.run {
             return None;
-        }
-        if let Some((_, rest)) = m.split_once(" length mismatch: ") {
-            e.message = format!("length mismatch: {rest}");
-        }
-        // (A type refused where one of the same name is required is another
-        // type of that name: a program's Int is not the built-in one.)
-        if let Some((given, wanted)) = m.strip_prefix("cannot use ").and_then(|r| r.strip_suffix(" is required")).and_then(|r| r.split_once(" where ")) {
-            if given == wanted {
-                e.message = format!("{m} (two different types are named {given})");
-            }
         }
         e.kind = Kind::Type;
         Some(e)
     }
+    // The failure of a call that always fails so, worded by a static run as
+    // what it is there.
+    fn failing(&self, why: &str) -> Error {
+        let always = if self.checking.is_some() { "this call fails whenever it runs: " } else { "" };
+        runtime(format!("{always}{why}")).of(Fault::Call)
+    }
+    // A record read by a name that is none of its fields.
+    fn no_field(&self, key: &str) -> Error {
+        mistyped(format!("{} '{key}'", if self.checking.is_some() { "missing field" } else { "record has no field" }))
+    }
     // Why a pattern cannot take a value, where a typed part of it cannot
     // take the number given there: its type's own failure (300 is out of
     // range for UInt8, -1 is not in Positive).
-    fn mismatch_reason(&mut self, p: &Pattern, v: &V, env: &Env) -> Result<Option<String>> {
+    fn mismatch_reason(&mut self, p: &Pattern, v: &V, env: &Env) -> Result<Option<Error>> {
         Ok(match p {
             Pattern::Constr { tag, args, typed: true, .. } if args.len() == 1 => {
                 let Some(t) = env.get(tag) else { return Ok(None) };
@@ -886,7 +872,7 @@ impl Engine {
                 let x = self.force(v)?;
                 if matches!(&*x, Value::Num(..) | Value::Str(..) | Value::Bool(_) | Value::Char(_)) {
                     let given = self.checker_type(&x)?;
-                    Some(format!("cannot use {given} where {} is required", crate::printer::source(type_)))
+                    Some(unfit(&given, &crate::printer::source(type_)))
                 } else {
                     None
                 }
@@ -941,7 +927,7 @@ impl Engine {
                 }
                 let items = self.elements(&x)?;
                 if items.len() != ps.len() {
-                    return Ok(Some(format!("length mismatch: expected {}, got {}", ps.len(), items.len())));
+                    return Ok(Some(misvalued(format!("length mismatch: expected {}, got {}", ps.len(), items.len()))));
                 }
                 for (q, y) in ps.iter().zip(&items) {
                     if let Some(r) = self.mismatch_reason(q, y, env)? {
@@ -963,7 +949,7 @@ impl Engine {
                 }
                 let rest = self.force(&t)?;
                 if matches!(&**tail, Pattern::Cons { op: None, .. }) && matches!(&*rest, Value::Nil) {
-                    return Ok(Some("length mismatch: expected at least 1, got 0".into()));
+                    return Ok(Some(misvalued("length mismatch: expected at least 1, got 0")));
                 }
                 self.mismatch_reason(tail, &rest, env)?
             }
@@ -1049,7 +1035,7 @@ impl Engine {
     // Why a type cannot take a value, where a number in it is out of a
     // numeric type's range or a refinement: that failure, through a record
     // template's fields.
-    fn type_reason(&mut self, t: &V, v: &V) -> Result<Option<String>> {
+    fn type_reason(&mut self, t: &V, v: &V) -> Result<Option<Error>> {
         let mut t = self.force(t)?;
         if let Some((_, _, made)) = self.written_type(&t) {
             t = self.force(&made)?;
@@ -1061,7 +1047,7 @@ impl Engine {
         Ok(match (&*t, &*x) {
             (Value::Type(_), Value::Io(_)) => {
                 let given = self.checker_type(&x)?;
-                Some(format!("cannot use {given} where {} is required", show::render(self, &t, false)?))
+                Some(unfit(&given, &show::render(self, &t, false)?))
             }
             // (A plain value where a list or a function is wanted.)
             (Value::Type(u), Value::Num(..) | Value::Str(..) | Value::Bool(_) | Value::Char(_)) if u.family.is_none() && (&*u.name == "->" || &*u.name == "List" && u.arguments.len() == 1) => {
@@ -1073,29 +1059,29 @@ impl Engine {
                 } else {
                     show::render(self, &t, false)?
                 };
-                Some(format!("cannot use {given} where {wanted} is required"))
+                Some(unfit(&given, &wanted))
             }
             (Value::Type(u), Value::Str(..) | Value::Bool(_) | Value::Char(_)) if u.family.is_none() && u.arguments.is_empty() && numbers::numeric_type_name(&u.name) => match self.ascribe(&t, x.clone()) {
-                Err(e) if e.kind == Kind::Runtime => Some(e.message),
+                Err(e) if e.kind == Kind::Runtime => Some(runtime(e.message).of(e.fault)),
                 Err(e) => return Err(e),
                 Ok(_) => None,
             },
             // (A list of a counted length, Vect 2 a given [3], says so.)
             (Value::Type(u), Value::Nil | Value::Cons(..)) if u.counts.is_some() => match self.ascribe(&t, x.clone()).and_then(|y| self.elements(&y)) {
-                Err(e) if e.kind == Kind::Runtime && e.message.contains("length mismatch") => e.message.find("length mismatch").map(|at| e.message[at..].to_string()),
+                Err(e) if e.fault == Fault::Length => Some(misvalued(e.message)),
                 Err(e) if e.kind == Kind::Runtime => None,
                 Err(e) => return Err(e),
                 Ok(_) => None,
             },
             (Value::Type(_), Value::Num(..)) => match self.ascribe(&t, x.clone()) {
-                Err(e) if e.kind == Kind::Runtime => Some(e.message),
+                Err(e) if e.kind == Kind::Runtime => Some(runtime(e.message).of(e.fault)),
                 Err(e) => return Err(e),
                 Ok(_) => None,
             },
             // (A list for a record type gives its fields in order.)
             (Value::Record(slots), Value::Nil | Value::Cons(..)) => {
                 let n = self.elements(&x)?.len();
-                (n != slots.len()).then(|| format!("record pattern needs {} positional values, got {n}", slots.len()))
+                (n != slots.len()).then(|| mistyped(format!("record pattern needs {} positional values, got {n}", slots.len())))
             }
             (Value::Record(slots), Value::Record(fields)) => {
                 let fields = fields.clone();
@@ -1114,7 +1100,7 @@ impl Engine {
     // Why no clause of a function takes these arguments, where a list's
     // length decides it: each clause takes a list of N items in a place
     // given one of M.
-    fn length_mismatch(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<String>> {
+    fn length_mismatch(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Option<Error>> {
         for (i, a) in args.iter().enumerate() {
             let mut wanted = None;
             let mut all = true;
@@ -1142,7 +1128,7 @@ impl Engine {
                 cur = t;
             }
             if count != n {
-                return Ok(Some(format!("length mismatch: expected {n}, got {count}")));
+                return Ok(Some(misvalued(format!("length mismatch: expected {n}, got {count}"))));
             }
         }
         Ok(None)
@@ -1226,7 +1212,7 @@ impl Engine {
         if let Some(c) = &mut self.checking {
             c.unknown = true;
         }
-        runtime("not known before the run")
+        runtime("not known before the run").of(Fault::Unknown)
     }
     // What readStdin gives, the input not read yet, or readLine, its next
     // line with its newline ("" at the end), as a stream is read in other
@@ -1302,7 +1288,7 @@ impl Engine {
                 // (Whatever the path's flag says: a look met it and put the
                 // flag back.)
                 // (Nor does the run's own failure say what its names are.)
-                let unknown = e.message == "not known before the run" || e.kind == Kind::Unknown || e.run;
+                let unknown = e.fault == Fault::Unknown || e.kind == Kind::Unknown || e.run;
                 if !(top && self.checking.is_some() && unknown) {
                     return Err(e);
                 }
@@ -1372,7 +1358,7 @@ impl Engine {
             uncomputed(self.checking.as_mut().map(|c| std::mem::take(&mut c.chosen)).unwrap_or_default());
             let unknown = self.checking.as_ref().is_some_and(|c| c.unknown);
             let decided = matches!(&r, Err(e) if e.kind == Kind::Runtime && !unknown && self.type_error(e.clone()).is_some());
-            let typed = decided && matches!(&r, Err(e) if shown_failure(e) && !value_failure(&e.message));
+            let typed = decided && matches!(&r, Err(e) if e.of_types());
             paths.push((r, unknown, decided));
             if typed {
                 complete = false;
@@ -1386,10 +1372,10 @@ impl Engine {
             plan = path[..j].iter().map(|(k, _)| *k).collect();
             plan.push(path[j].0 + 1);
         }
-        let failing = paths.iter().any(|(r, _, d)| *d && matches!(r, Err(e) if shown_failure(e) && !value_failure(&e.message)));
+        let failing = paths.iter().any(|(r, _, d)| *d && matches!(r, Err(e) if e.of_types()));
         let everywhere = complete && paths.iter().all(|(_, _, d)| *d);
         let at = if failing {
-            paths.iter().position(|(r, _, d)| *d && matches!(r, Err(e) if shown_failure(e) && !value_failure(&e.message))).unwrap()
+            paths.iter().position(|(r, _, d)| *d && matches!(r, Err(e) if e.of_types())).unwrap()
         } else if everywhere {
             0
         } else {
@@ -1481,7 +1467,7 @@ impl Engine {
         }
         let t = self.type_of(&x)?;
         let shown = show::render(self, &t, false)?;
-        Err(runtime(format!("a statement in a do-block must be an action, not {shown}: its value would be dropped")).hint("bind it (`x = ...`), or remove it"))
+        Err(mistyped(format!("a statement in a do-block must be an action, not {shown}: its value would be dropped")).hint("bind it (`x = ...`), or remove it"))
     }
 
     // ---- modules
@@ -1533,7 +1519,7 @@ impl Engine {
 
     fn import_module(&mut self, spec: &str) -> Result<V> {
         let Some((key, file, entries)) = self.resolve(spec) else {
-            return Err(runtime(format!("unknown module '{}'", spec)).hint(match spec.strip_prefix("std/") {
+            return Err(mistyped(format!("unknown module '{}'", spec)).hint(match spec.strip_prefix("std/") {
                 Some(rest) => format!("the standard library has no module '{}'", rest),
                 None => format!("no {}.apn or {}/ here or in a parent folder of the program", spec, spec),
             }));
@@ -1970,7 +1956,7 @@ impl Engine {
             _ => None,
         };
         match (name(l), name(r)) {
-            (Some(a), Some(b)) if !Rc::ptr_eq(&a, &b) => Err(runtime(format!("cannot combine {} and {}", a.name, b.name)).hint("convert one explicitly, as in `Money (amount distance)`")),
+            (Some(a), Some(b)) if !Rc::ptr_eq(&a, &b) => Err(mistyped(format!("cannot combine {} and {}", a.name, b.name)).hint("convert one explicitly, as in `Money (amount distance)`")),
             (Some(a), _) | (_, Some(a)) => Ok(Some(a)),
             _ => Ok(None),
         }
@@ -2962,8 +2948,8 @@ impl Engine {
                     _ => Ok(String::new()),
                 };
                 return match message {
-                    Ok(text) => err(format!("this call fails whenever it runs: {text}")),
-                    Err(_) => err("this call reaches fail whenever it runs"),
+                    Ok(text) => Err(self.failing(&text)),
+                    Err(_) => Err(misvalued("this call reaches fail whenever it runs")),
                 };
             }
             if let Some(i) = entered {
@@ -4131,14 +4117,14 @@ impl Engine {
         let refused = match self.matches(pattern, &v, &here, &mut binds) {
             Ok(true) => None,
             Ok(false) if self.checking.is_some() => match self.mismatch_reason(pattern, &v, &here) {
-                Ok(reason) => Some(reason.unwrap_or_else(|| "this pattern can never match its value".into())),
+                Ok(reason) => Some(reason.unwrap_or_else(|| mistyped("this pattern can never match its value"))),
                 Err(e) => return Err(placed(e, value)),
             },
-            Ok(false) => Some("binding pattern did not match its value".into()),
+            Ok(false) => Some(runtime("binding pattern did not match its value")),
             Err(e) => return Err(placed(e, value)),
         };
-        if let Some(message) = refused {
-            return Err(placed(runtime(message), value));
+        if let Some(refused) = refused {
+            return Err(placed(refused, value));
         }
         self.bind_names(env, binds);
         Ok(v)
@@ -4169,7 +4155,7 @@ impl Engine {
             let Value::Record(fields) = &*r else {
                 // (A static run words it as the checker does.)
                 if self.checking.is_some() {
-                    return Err(runtime("[..] needs a statically known record or list of records; use Dynamic for runtime exports"));
+                    return Err(mistyped("[..] needs a statically known record or list of records; use Dynamic for runtime exports"));
                 }
                 return err("[..] opens a record, code, or a list of records");
             };
@@ -4288,7 +4274,7 @@ impl Engine {
                     _ => None,
                 });
                 if let Some(owner) = owner.filter(|o| *o != def.name) {
-                    return err(format!("cannot redeclare value constructor {name}; it belongs to {owner}"));
+                    return Err(mistyped(format!("cannot redeclare value constructor {name}; it belongs to {owner}")));
                 }
             }
             // (Declarations naming one type make one type: in one source the
@@ -4409,7 +4395,7 @@ impl Engine {
             }
             let Value::Thunk(cell, _) = &*v else { return Ok(v) };
             if self.depth > STACK_LIMIT {
-                return Err(runtime(OVERFLOW).of_run());
+                return Err(runtime("call stack overflow").of(Fault::TooDeep).of_run());
             }
             if !self.failed.is_empty() {
                 if let Some((_, error)) = self.failed.get(&(Rc::as_ptr(&v) as *const u8 as usize)) {
@@ -4484,7 +4470,7 @@ impl Engine {
                         // of the places that ask, a failure n calls deep
                         // would take 2^n of them. An interrupt is no failure
                         // of its own, and a check's budget is not either.)
-                        if self.checking.is_none() && error.message != "interrupted" {
+                        if self.checking.is_none() && error.fault != Fault::Interrupted {
                             self.failed.insert(Rc::as_ptr(&v) as *const u8 as usize, (v.clone(), error.clone()));
                         }
                         return Err(error);
@@ -4622,7 +4608,7 @@ impl Engine {
         self.depth += 1;
         if self.depth > STACK_LIMIT {
             self.depth -= 1;
-            return Err(runtime(OVERFLOW).of_run());
+            return Err(runtime("call stack overflow").of(Fault::TooDeep).of_run());
         }
         let mut tail = Tail::default();
         let mut at = e.clone();
@@ -4772,12 +4758,12 @@ impl Engine {
                     // establish the types that follow from it.)
                     let t = match t {
                         // (A failure the checker decides is that failure.)
-                        Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && !e.message.starts_with("not known before the run") => {
+                        Err(e) if e.kind == Kind::Runtime && self.checking.is_some() && e.fault != Fault::Unknown => {
                             // (Nor is a call too deep for the stack.)
-                            if e.run || !value_failure(&e.message) && shown_failure(&e) {
+                            if e.run || e.of_types() {
                                 return Err(e);
                             }
-                            return err(UNRESOLVED);
+                            return Err(mistyped(UNRESOLVED));
                         }
                         // (One it cannot know is taken both ways; past the
                         // ways it takes, the conditional is not known, of no
@@ -5046,7 +5032,7 @@ impl Engine {
                         let Value::Record(fields) = &*x else { break };
                         match fields.iter().rev().find(|(n, _)| **n == **k) {
                             Some((_, f)) => cur = f.clone(),
-                            None => return err(format!("record has no field '{k}'")),
+                            None => return Err(self.no_field(k)),
                         }
                     }
                     e = self.update_expansion(&e, rec, entries, value, &path, aliases.as_deref(), merge);
@@ -5621,8 +5607,8 @@ impl Engine {
                     return Ok(Step::Val(g));
                 }
                 if self.checking.is_some() {
-                    if let Some(message) = self.length_mismatch(cf, &args)? {
-                        return err(message);
+                    if let Some(refused) = self.length_mismatch(cf, &args)? {
+                        return Err(refused);
                     }
                     // (Every clause refused for one reason: that reason.)
                     let mut reasons = vec![];
@@ -5648,7 +5634,7 @@ impl Engine {
                         reasons.push(found);
                     }
                     if let Some(Some(first)) = reasons.first() {
-                        if reasons.iter().all(|r| r.as_ref() == Some(first)) {
+                        if reasons.iter().all(|r| r.as_ref().is_some_and(|r| r.message == first.message)) {
                             return Err(self.refused(first.clone(), &args));
                         }
                     }
@@ -5659,7 +5645,7 @@ impl Engine {
                         if let Some(at) = (0..args.len()).find(|i| cf.clauses.iter().all(|c| c.params.get(*i).is_some_and(typed))) {
                             let given = self.force(&args[at])?;
                             let t = self.checker_type(&given)?;
-                            return err(format!("no overload accepts {t}"));
+                            return Err(mistyped(format!("no overload accepts {t}")));
                         }
                     }
                     // (One type written, and not the argument's: [a] given 5.)
@@ -5667,12 +5653,11 @@ impl Engine {
                         if let [Pattern::Schema { type_, value, .. }] = params.as_slice() {
                             if matches!(&**value, Pattern::Var(_)) {
                                 let given = self.checker_type(x)?;
-                                let message = format!("cannot use {given} where {} is required", crate::printer::source(type_));
-                                return Err(self.refused(message, &args));
+                                return Err(self.refused(unfit(&given, &crate::printer::source(type_)), &args));
                             }
                         }
                     }
-                    return err(format!("no clause of '{}' matches these arguments", cf.name));
+                    return Err(misvalued(format!("no clause of '{}' matches these arguments", cf.name)));
                 }
                 Err(runtime(format!("no clause of '{}' matches the given arguments", cf.name)).hint("the definition's patterns don't cover this input"))
                         }
@@ -5689,7 +5674,7 @@ impl Engine {
                             let name = name.clone();
                             let met = self.typed_argument(&name, &args)?.unwrap_or_else(|| e.clone());
                             return match self.typed_call(&name, &args, met) {
-                                Err(r) if r.kind == Kind::Runtime && !r.message.starts_with("cannot show ") => Err(untyped(e)),
+                                Err(r) if r.kind == Kind::Runtime && r.fault != Fault::Unshown => Err(untyped(e)),
                                 other => other,
                             };
                         }
@@ -5709,8 +5694,8 @@ impl Engine {
                             // (A native refusing values the check knows, of
                             // types its signature does not take, is the type
                             // error: length (n -> n) fails before any run.)
-                            Err(e) if e.kind == Kind::Runtime && !shown_failure(&e) => match self.typed_call(name, &args, e.clone()) {
-                                Err(m) if m.kind == Kind::Runtime && m.message != e.message && !m.message.starts_with("cannot show ") => Err(m),
+                            Err(e) if e.kind == Kind::Runtime && !e.shown() => match self.typed_call(name, &args, e.clone()) {
+                                Err(m) if m.kind == Kind::Runtime && m.message != e.message && m.fault != Fault::Unshown => Err(m),
                                 _ => Err(e),
                             },
                             r => r,
@@ -5762,7 +5747,7 @@ impl Engine {
                             Err(e) if e.kind == Kind::Runtime => {
                                 let t = Rc::new(Value::Type(Rc::new(TypeV { name: "->".into(), arguments: vec![from, written], family: None, choices: vec![], refine: None, counts: None, description: None, read: false })));
                                 let (whole, result) = (show::render(self, &t, false)?, show::render(self, &to, false)?);
-                                Err(runtime(format!("function contract {whole}: the result is not {result} ({})", e.message)))
+                                Err(runtime(format!("function contract {whole}: the result is not {result} ({})", e.message)).of(if e.of_value() { e.fault } else { Fault::Type }))
                             }
                             Err(e) => Err(e),
                         }
@@ -6122,7 +6107,7 @@ impl Engine {
             // (A static run words it as the checker does: a number is no function.)
             (Value::Num(_, _), _) if self.checking.is_some() => {
                 let t = self.checker_type(v)?;
-                let e = runtime(format!("cannot use {t} where a -> b is required"));
+                let e = unfit(&t, "a -> b");
                 // (x -1 gives x the argument -1.)
                 let negative = matches!(&*k, Value::Num(n, _) if numbers::compare(n, &Numeric::Int(BigInt::from_i64(0)))? == Some(std::cmp::Ordering::Less));
                 return Err(if negative { e.hint("to subtract, space the '-' on both sides (x - 1)") } else { e });
@@ -6138,7 +6123,7 @@ impl Engine {
                     Some((_, x)) => Ok(x.clone()),
                     None => {
                         let keys: Vec<String> = fields.iter().map(|(k, _)| k.to_string()).collect();
-                        let e = runtime(format!("record has no field '{}'", key));
+                        let e = self.no_field(&key);
                         Err(match crate::error::did_you_mean(&key, &keys) {
                             Some(near) => e.hint(format!("did you mean '{near}'?")),
                             None => e,
@@ -6151,7 +6136,7 @@ impl Engine {
                     Numeric::Int(i) => i.to_i64(),
                     _ => None,
                 }) else {
-                    return err("indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates");
+                    return Err(mistyped("indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates"));
                 };
                 let i = if i < 0 { self.elements(v)?.len() as i64 + i } else { i };
                 let mut cur = v.clone();
@@ -6172,7 +6157,7 @@ impl Engine {
                 if matches!(&*n, Value::Num(..)) {
                     return self.builtin_get(v, n);
                 }
-                err("indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates")
+                Err(mistyped("indexing a list needs an integer, enumeration value, list of indices, or association string key; use .[...] for list templates"))
             }
             // (Data, a value with no other meaning applied, takes only handlers.)
             (Value::Variant { tag, .. }, _) => {
@@ -6209,7 +6194,11 @@ impl Engine {
             let pair = self.force(&entry)?;
             let items = if self.is_list(&pair)? { self.elements(&pair)? } else { vec![] };
             if items.len() != 2 {
-                return Err(runtime(format!("a list has no field {}: association lookup expects [string,value] pairs", crate::json::quote(key))).hint(LIST_FIELDS));
+                return Err(if self.checking.is_some() {
+                    mistyped("association lookup requires a list of pairs")
+                } else {
+                    mistyped(format!("a list has no field {}: association lookup expects [string,value] pairs", crate::json::quote(key))).hint(LIST_FIELDS)
+                });
             }
             let candidate = self.text_of(&items[0]).map_err(|_| runtime("association lookup expects string keys"))?;
             if candidate == key {
@@ -6244,7 +6233,7 @@ impl Engine {
         let mismatch = |e: &mut Engine, v: &V| -> Result<V> {
             let (a, b) = (e.type_of(v)?, e.type_of(&slot)?);
             let (a, b) = (show::render(e, &a, false)?, show::render(e, &b, false)?);
-            err(format!("cannot use {} where {} is required", a, b))
+            Err(unfit(&a, &b))
         };
         let data = self.force(&value)?;
         match &*slot {
@@ -6367,7 +6356,7 @@ impl Engine {
             Some(near) => format!("did you mean '{near}'?"),
             None => format!("a record its type made keeps its fields; copy it to add one: [_: record, {name}: value]"),
         };
-        Err(runtime(format!("{shown} has no field '{name}'")).hint(hint))
+        Err(mistyped(format!("{shown} has no field '{name}'")).hint(hint))
     }
     pub fn with(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
         let c = self.force(collection)?;
@@ -6389,7 +6378,7 @@ impl Engine {
                 let i = i.to_i64().unwrap_or(i64::MAX);
                 let n = if i < 0 { i + len } else { i };
                 if n < 0 || n >= len {
-                    return Err(runtime(format!("the record has no entry {i}")).hint(format!("it has {len}")));
+                    return Err(mistyped(format!("the record has no entry {i}")).hint(format!("it has {len}")));
                 }
                 let n = n as usize;
                 // (A static run words it as the checker does: the key is
@@ -6404,10 +6393,10 @@ impl Engine {
                         let x = self.force(&value)?;
                         let other_list = self.is_list(&x)? && self.elements(&x)?.len() != 2;
                         if !matches!(&*x, Value::Record(_)) && !other_list {
-                            return Err(runtime("a record's entry is replaced by a pair whose key is written here, as in [\"x1\", 22]").hint("write the key, or use a HashMap for keys known only when it runs"));
+                            return Err(mistyped("a record's entry is replaced by a pair whose key is written here, as in [\"x1\", 22]").hint("write the key, or use a HashMap for keys known only when it runs"));
                         }
                         let given = self.checker_type(&x)?;
-                        return err(format!("an entry is a [key,value] pair, as reading it gives: [\"x1\", 22], not {given}"));
+                        return Err(mistyped(format!("an entry is a [key,value] pair, as reading it gives: [\"x1\", 22], not {given}")));
                     }
                 }
                 let pair = if self.is_list(&value)? { self.elements(&value)? } else { vec![] };
@@ -6615,7 +6604,7 @@ impl Engine {
         // (Ctrl+C in a REPL's evaluation stops it there, the static check
         // before it as well as the run: the flag stays until the REPL takes it.)
         if INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(runtime("interrupted").of_run());
+            return Err(interrupted());
         }
         if let Some(b) = &mut self.budget {
             if *b == 0 || self.stdout.len() > 1 << 22 {
@@ -6626,11 +6615,11 @@ impl Engine {
                     if c.bounded == 0 && !c.spent && *b == 0 {
                         c.spent = true;
                         *b = check_steps().unwrap_or(0) / 10;
-                        return Err(Error::new(Kind::Unknown, SPENT, None));
+                        return Err(Error::new(Kind::Unknown, "the check's budget is spent here", None).of(Fault::Spent));
                     }
                     return Err(self.unknown());
                 }
-                return err("the run's step budget is spent");
+                return Err(runtime("the run's step budget is spent").of(Fault::Spent));
             }
             *b -= 1;
         }
@@ -6662,11 +6651,18 @@ impl Engine {
     // A cons's tail: a list (a String, a record, a HashMap, a named one), or
     // a type of lists.
     fn listy_tail(&mut self, tail: &V) -> Result<V> {
+        self.tail_list(tail)?.map_err(|v| self.no_tail(&v))
+    }
+    fn no_tail(&mut self, v: &V) -> Error {
+        runtime(format!("cons tail expected a list, got {}", self.type_name(v)))
+    }
+    // (Err: the value, no list.)
+    fn tail_list(&mut self, tail: &V) -> Result<std::result::Result<V, V>> {
         let v = self.force(tail)?;
         if matches!(&*v, Value::Nil | Value::Cons(..) | Value::Str(..) | Value::Range(..) | Value::Record(_) | Value::Map(_) | Value::Type(_)) || self.is_list(&v)? {
-            return Ok(v);
+            return Ok(Ok(v));
         }
-        err(format!("cons tail expected a list, got {}", self.type_name(&v)))
+        Ok(Err(v))
     }
     // Whether :: here is the list's own constructor (or not bound yet), so a
     // written list is the list it writes rather than its expansion.
@@ -6830,7 +6826,7 @@ impl Engine {
                 if matches!(&*t, Value::Type(_)) && self.refines(&t)? && matches!(self.force(v), Err(ref e) if e.kind == Kind::Unknown && e.term.is_some()) {
                     return match self.ascribe(&t, v.clone()) {
                         Ok(x) => self.matches(inner, &x, env, binds),
-                        Err(e) if e.message.contains(" is not in ") => Ok(false),
+                        Err(e) if e.fault == Fault::Outside => Ok(false),
                         Err(e) => Err(e),
                     };
                 }
@@ -7529,7 +7525,7 @@ impl Engine {
         }
         let Some(target) = self.monad_head(&m) else {
             let t = self.type_of(&m)?;
-            return err(format!("a statement in a do-block, or the left of '>>=' or '>>', must be an action or a monadic value, not {}", show::render(self, &t, false)?));
+            return Err(mistyped(format!("a statement in a do-block, or the left of '>>=' or '>>', must be an action or a monadic value, not {}", show::render(self, &t, false)?)));
         };
         if let Value::Io(_) = &*m {
             // (What it yields is its last step's: found, when asked, from a
@@ -7560,7 +7556,7 @@ impl Engine {
                 let g = e.force(&f)?;
                 if !Engine::callable(&g) {
                     let t = e.type_of(&g)?;
-                    return Err(runtime(format!("'>>=' needs a function on its right, not {}", show::render(e, &t, false)?)).hint("to run it after the left side, discarding that value, use `>>`"));
+                    return Err(mistyped(format!("'>>=' needs a function on its right, not {}", show::render(e, &t, false)?)).hint("to run it after the left side, discarding that value, use `>>`"));
                 }
                 let next = e.apply_value(&f, r)?;
                 Ok(IoStep::Then(e.in_monad(&next, "IO")?))
@@ -7598,7 +7594,7 @@ impl Engine {
             t => t?,
         };
         let what = if target == "IO" { "an action".to_string() } else { format!("{} {target} value", if "AEIOU".contains(&target[..1]) { "an" } else { "a" }) };
-        Err(runtime(format!("the last statement of a do-block, or what '>>=' is given, must be {what}, not {}", show::render(self, &t, false)?)).hint(if target == "IO" { "end the chain or block with an action, such as `return x`".to_string() } else { format!("give {what}, such as `return x`") }))
+        Err(mistyped(format!("the last statement of a do-block, or what '>>=' is given, must be {what}, not {}", show::render(self, &t, false)?)).hint(if target == "IO" { "end the chain or block with an action, such as `return x`".to_string() } else { format!("give {what}, such as `return x`") }))
     }
     // An undecided value made in a monad (return by that monad's instance);
     // a decided one is itself.
@@ -9144,7 +9140,7 @@ impl Engine {
         match r {
             // (Nor of what a call that makes a part must be shown: that is
             // the call's, where it is read.)
-            Err(e) if e.kind == Kind::Runtime && !unknown && shown_failure(&e) && !failing_call(&e.message) && !e.message.starts_with("cannot show ") => Err(e),
+            Err(e) if e.kind == Kind::Runtime && !unknown && e.shown() && !matches!(e.fault, Fault::Call | Fault::Unshown) => Err(e),
             _ => Ok(()),
         }
     }
@@ -9814,7 +9810,7 @@ impl Engine {
             _ if self.checking.is_some() => {
                 let t = self.type_of(&x)?;
                 let shown = show::render(self, &t, false)?;
-                return err(format!("cannot use {shown} where {name} is required"));
+                return Err(unfit(&shown, &name));
             }
             _ => return err(format!("{} expects a number", name)),
         };
@@ -9854,17 +9850,21 @@ impl Engine {
         let (cf, args, choices) = (cf.clone(), args.clone(), choices.clone());
         self.chosen_overload(&cf, &args, &choices, &head).map(Some)
     }
+    fn other_length(&self, ty: &TypeV, size: i64, got: &str) -> Error {
+        let name = if self.checking.is_some() { String::new() } else { format!("{} ", ty.name) };
+        runtime(format!("{name}length mismatch: expected {size}, got {got}")).of(Fault::Length)
+    }
     // A type, or a value one needs, evaluated by a check: past its steps, or
     // nesting calls deeper than it follows, nothing tells what the type is.
     fn of_a_type(&mut self, t: &V) -> Result<()> {
         let Some(before) = self.checking.as_ref().map(|c| c.spent) else { return Ok(()) };
-        let deep = matches!(self.force(t), Err(e) if e.run && e.message == OVERFLOW);
+        let deep = matches!(self.force(t), Err(e) if e.fault == Fault::TooDeep);
         let Some(c) = &mut self.checking else { return Ok(()) };
         if !deep && (before || !c.spent) {
             return Ok(());
         }
         c.unknown = false;
-        Err(runtime(TYPE_PAST).hint("--check-budget=N gives it more steps; a type found by the run is Dynamic"))
+        Err(mistyped("evaluating this type takes more steps or deeper calls than the check follows").hint("--check-budget=N gives it more steps; a type found by the run is Dynamic"))
     }
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
         self.of_a_type(t)?;
@@ -9916,8 +9916,8 @@ impl Engine {
                 if matches!(&*base, Value::Type(b) if b.refine.is_some()) && !constructed {
                     if let Err(e) = self.ascribe(&base, v.clone()) {
                         return Err(match e.message.split_once(" is not in ") {
-                            Some((shown, _)) => runtime(format!("{shown} is not in {}", f.name)),
-                            None => e,
+                            Some((shown, _)) if e.fault == Fault::Outside => runtime(format!("{shown} is not in {}", f.name)).of(Fault::Outside),
+                            _ => e,
                         });
                     }
                 }
@@ -9939,7 +9939,7 @@ impl Engine {
                     return Ok(made);
                 }
                 let shown = show::render(self, &made, false)?;
-                return err(format!("{shown} is not in {}", if name.is_empty() { "the refinement" } else { &name }));
+                return Err(runtime(format!("{shown} is not in {}", if name.is_empty() { "the refinement" } else { &name })).of(Fault::Outside));
             }
         }
         if matches!(&*tf, Value::Type(t) if &*t.name == "Type" && t.family.is_none()) {
@@ -9972,17 +9972,17 @@ impl Engine {
                     for n in 0..size {
                         match self.cell(&rest)? {
                             Some((_, t)) => rest = t,
-                            None => return err(format!("{} length mismatch: expected {size}, got {n}", ty.name)),
+                            None => return Err(self.other_length(ty, size, &n.to_string())),
                         }
                     }
                     if self.cell(&rest)?.is_some() {
                         // (A static run counts it: the checker knows its length.)
                         if self.checking.is_some() {
                             if let Some(n) = self.finite_length(&v)? {
-                                return err(format!("{} length mismatch: expected {size}, got {n}", ty.name));
+                                return Err(self.other_length(ty, size, &n.to_string()));
                             }
                         }
-                        return err(format!("{} length mismatch: expected {size}, got at least {}", ty.name, size + 1));
+                        return Err(self.other_length(ty, size, &format!("at least {}", size + 1)));
                     }
                 }
             }
@@ -10029,8 +10029,8 @@ impl Engine {
                         }
                     }
                     if self.checking.is_some() && !union {
-                        let message = format!("cannot use {given} where {} is required", show::render(self, &tf, false)?);
-                        return Err(self.refused(message, &[v]));
+                        let wanted = show::render(self, &tf, false)?;
+                        return Err(self.refused(unfit(&given, &wanted), &[v]));
                     }
                     // (An indexed family's value of other indices: expected
                     // Vec 3 Int, got Vec 4 Int.)
@@ -10407,7 +10407,7 @@ impl Engine {
                     }
                 }
             }
-            _ => err(format!("cannot compare {} and {}", self.type_name(&a), self.type_name(&b))),
+            _ => Err(incomparable(&self.type_name(&a), &self.type_name(&b))),
         }
     }
 
@@ -10485,7 +10485,7 @@ impl Engine {
             // (Two fixed precisions do not mix: Float32 % Float64.)
             if let (Some(a), Some(b)) = (&xn, &yn) {
                 if a != b && matches!(&**a, "Float32" | "Float64") && matches!(&**b, "Float32" | "Float64") {
-                    return err(format!("cannot combine {a} and {b}"));
+                    return Err(mistyped(format!("cannot combine {a} and {b}")));
                 }
             }
             if op == "%" {
@@ -10508,12 +10508,12 @@ impl Engine {
             let text = |v: &Value| matches!(v, Value::Str(..));
             if text(&l) && !listy(&r) || text(&r) && !listy(&l) {
                 let (a, b) = (self.checker_type(&l)?, self.checker_type(&r)?);
-                return Err(self.refused(format!("operator '{op}' cannot combine {a} and {b}"), &[l, r]));
+                return Err(self.refused(mistyped(format!("operator '{op}' cannot combine {a} and {b}")), &[l, r]));
             }
             if matches!(&*l, Value::Nil | Value::Cons(..)) && matches!(&*r, Value::Nil | Value::Cons(..)) {
                 if let (Some(a), Some(b)) = (self.finite_length(&l)?, self.finite_length(&r)?) {
                     if a != b {
-                        return err(format!("elementwise '{op}' needs equal lengths; got {a} and {b}"));
+                        return Err(mistyped(format!("elementwise '{op}' needs equal lengths; got {a} and {b}")));
                     }
                 }
             }
@@ -10564,19 +10564,18 @@ impl Engine {
         }
         if self.checking.is_some() {
             let (a, b) = (self.checker_type(&l)?, self.checker_type(&r)?);
-            return Err(self.refused(format!("operator '{op}' cannot combine {a} and {b}"), &[l, r]));
+            return Err(self.refused(mistyped(format!("operator '{op}' cannot combine {a} and {b}")), &[l, r]));
         }
         err(format!("cannot apply '{}' to {} and {}", op, self.type_name(&l), self.type_name(&r)))
     }
 
     // A refusal of values where others are wanted: an action among them is not
     // the value it yields.
-    fn refused(&mut self, message: String, given: &[V]) -> Error {
+    fn refused(&mut self, e: Error, given: &[V]) -> Error {
         let action = given.iter().any(|v| match self.force(v) {
             Ok(x) => matches!(&*x, Value::Io(_)) || matches!(&*x, Value::Pending(p) if matches!(&**p, Pending::Return(_) | Pending::Bind(..))),
             Err(e) => e.typed.is_some_and(|t| matches!(&*t, Value::Type(u) if &*u.name == "IO" && u.family.is_none())),
         });
-        let e = runtime(message);
         if action { e.hint("bind its result first: `x <- action`") } else { e }
     }
 
@@ -10709,7 +10708,7 @@ impl Engine {
                     return Err(self.unknown());
                 }
                 let (x, y) = (self.checker_type(a)?, self.checker_type(b)?);
-                let refused = self.refused(format!("cannot compare {x} and {y}"), &[a.clone(), b.clone()]);
+                let refused = self.refused(incomparable(&x, &y), &[a.clone(), b.clone()]);
                 // (A list beside a value: each of its items may be meant.)
                 return Err(if refused.hint.is_none() && (ka == Some("sequence")) != (kb == Some("sequence")) {
                     refused.hint("compare each item: `(< 2) * xs`, or `all (< 2) xs`")
@@ -10718,7 +10717,7 @@ impl Engine {
                 });
             }
             let (x, y) = (show::render(self, a, false)?, show::render(self, b, false)?);
-            return Err(runtime(format!("cannot compare {} and {}", x, y)).hint("both are numbers, lists, strings, records, functions or types"));
+            return Err(incomparable(&x, &y).hint("both are numbers, lists, strings, records, functions or types"));
         }
         match ka {
             Some("ordered") => {
@@ -11356,13 +11355,13 @@ impl Engine {
                     let within = match self.subset(&small, &large) {
                         // (The operands are named as written: a > b compares
                         // a and b.)
-                        Err(mut e) if !written_order && e.message.starts_with("cannot compare ") => {
+                        Err(mut e) if !written_order && e.fault == Fault::Incomparable => {
                             let (x, y) = if self.checking.is_some() {
                                 (self.checker_type(&large)?, self.checker_type(&small)?)
                             } else {
                                 (show::render(self, &large, false)?, show::render(self, &small, false)?)
                             };
-                            e.message = format!("cannot compare {x} and {y}");
+                            e.message = incomparable(&x, &y).message;
                             return Err(e);
                         }
                         other => other?,
@@ -11381,15 +11380,16 @@ impl Engine {
                 // (1 :: missing) is productive.)
                 let tail = args[1].clone();
                 let checked = if ready(&tail, 0) {
-                    match self.listy_tail(&tail) {
+                    match self.tail_list(&tail)? {
                         // (A static run words it as the checker does: a list of the head's type.)
-                        Err(e) if self.checking.is_some() && e.message.starts_with("cons tail expected a list") => {
+                        Err(_) if self.checking.is_some() => {
                             let (t, h) = (self.checker_type(&tail)?, self.checker_type(&args[0])?);
-                            return err(format!("cannot use {t} where List {h} is required"));
+                            return Err(unfit(&t, &format!("List {h}")));
                         }
                         // (A tail written as a term stays it, for debug.)
                         Ok(_) if matches!(&*tail, Value::Thunk(_, Some(_))) => tail.clone(),
-                        other => other?,
+                        Ok(list) => list,
+                        Err(v) => return Err(self.no_tail(&v)),
                     }
                 } else {
                     Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tail(tail)), None))
@@ -11417,7 +11417,7 @@ impl Engine {
                 if self.checking.is_some() && (scalar(&x) || known_now(&args[1]) && matches!(&*x, Value::Nil | Value::Cons(..) | Value::Str(..)) && scalar(&*self.force(&args[1])?)) {
                     let y = self.force(&args[1])?;
                     let (a, b) = (self.checker_type(&x)?, self.checker_type(&y)?);
-                    return err(format!("cannot append {a} and {b}"));
+                    return Err(mistyped(format!("cannot append {a} and {b}")));
                 }
                 // (A type is no list to join: String ++ "hi".)
                 if let Value::Type(_) = &*x {
@@ -11457,7 +11457,7 @@ impl Engine {
                     let y = right.unwrap();
                     if let (Some(a), Some(b)) = (named(&x), named(&y)) {
                         if !Rc::ptr_eq(&a, &b) {
-                            return Err(runtime(format!("cannot combine {} and {}", a.name, b.name)).hint(format!("convert one explicitly, as in `(x : {})`", b.name)));
+                            return Err(mistyped(format!("cannot combine {} and {}", a.name, b.name)).hint(format!("convert one explicitly, as in `(x : {})`", b.name)));
                         }
                     }
                     let text_base = matches!(&*self.force(f.base.as_ref().unwrap())?, Value::Type(t) if &*t.name == "String" && t.family.is_none());
@@ -11693,7 +11693,7 @@ impl Engine {
                             _ => t.clone(),
                         };
                         let shown = show::render(self, &made, false)?;
-                        return Err(runtime(format!("no from instance for {}", shown)).hint(format!("define one, such as `from {} x = ...`", shown)));
+                        return Err(mistyped(format!("no from instance for {}", shown)).hint(format!("define one, such as `from {} x = ...`", shown)));
                     }
                 }
             }
@@ -12058,7 +12058,7 @@ impl Engine {
                     if e.checking.is_some() {
                         return Err(e.unknown());
                     }
-                    let r = crate::http::send(&request).map_err(|m| if m == "interrupted" { runtime(m) } else { runtime(format!("fetch: {}: {}", request.url, m)) })?;
+                    let r = crate::http::send(&request).map_err(|m| if INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) { interrupted() } else { runtime(format!("fetch: {}: {}", request.url, m)) })?;
                     let headers = list_of(r.headers.iter().map(|(k, v)| list_of(vec![string(k), string(v)])).collect());
                     Ok(IoStep::Done(Rc::new(Value::Record(vec![
                         ("status".into(), int(r.status as i64)),
@@ -12305,7 +12305,7 @@ impl Engine {
                     }
                     return Ok(Step::Tail(c.body.clone(), child));
                 }
-                return err("non-exhaustive match: no alternative fits this value");
+                return Err(misvalued("non-exhaustive match: no alternative fits this value"));
             }
             "intrinsics.return" => Rc::new(Value::Pending(Rc::new(Pending::Return(a.clone())))),
             "intrinsics.throw" => Rc::new(Value::Pending(Rc::new(Pending::Throw(a.clone())))),
@@ -12365,7 +12365,7 @@ impl Engine {
                         let g = e.force(&mx)?;
                         if !Engine::callable(&g) {
                             let t = e.type_of(&g)?;
-                            return err(format!("cannot use {} where a -> b is required", show::render(e, &t, false)?));
+                            return Err(unfit(&show::render(e, &t, false)?, "a -> b"));
                         }
                         Ok(g)
                     });
@@ -12391,7 +12391,7 @@ impl Engine {
                 let f = self.force(&args[0])?;
                 if !Engine::callable(&f) {
                     let t = self.type_of(&f)?;
-                    return Err(runtime(format!("'>>=' needs a function on its right, not {}", show::render(self, &t, false)?)).hint("to run it after the left side, discarding that value, use `>>`"));
+                    return Err(mistyped(format!("'>>=' needs a function on its right, not {}", show::render(self, &t, false)?)).hint("to run it after the left side, discarding that value, use `>>`"));
                 }
                 let r = self.apply_value(&args[0], args[2].clone())?;
                 self.in_monad(&r, &target)?
@@ -12437,7 +12437,7 @@ impl Engine {
             "isType" => boolean(self.is_type(&args[0], &args[1])?),
             "head" => match self.cell(&a)? {
                 Some((h, _)) => return Ok(Step::Val(self.force(&h)?)),
-                None => return err("head of empty list"),
+                None => return Err(self.failing("head of empty list")),
             },
             // (Text's tail is text.)
             "tail" => match self.cell(&a)? {
@@ -12451,7 +12451,7 @@ impl Engine {
                     };
                     return Ok(Step::Val(self.text_like(a.clone(), rest)));
                 }
-                None => return err("tail of empty list"),
+                None => return Err(self.failing("tail of empty list")),
             },
             "null" if matches!(&*self.force(&a)?, Value::Map(_)) => boolean(matches!(&*self.force(&a)?, Value::Map(p) if p.is_empty())),
             "length" if matches!(&*self.force(&a)?, Value::Map(_)) => match &*self.force(&a)? {
@@ -12542,7 +12542,7 @@ impl Engine {
                 if self.checking.is_some() {
                     if let Some(at) = numbers.iter().position(|n| n.is_none()) {
                         let t = self.checker_type(&args[at])?;
-                        return Err(self.refused(format!("cannot use {t} where Number is required"), &args[at..=at]));
+                        return Err(self.refused(unfit(&t, "Number"), &args[at..=at]));
                     }
                 }
                 match numbers::numeric_native(name, &numbers)? {
@@ -13850,7 +13850,6 @@ struct Checking {
     // terms, each with its computation, for the names [..] reads of it.
     skipped: HashMap<usize, V>,
 }
-const OVERFLOW: &str = "call stack overflow";
 // What a loop of calls in tail position leaves to do with its value: the last
 // expression it came to run, in its scope, and the types it is to be given
 // (each with the ascription writing it), the last first.
@@ -13859,15 +13858,12 @@ struct Tail {
     last: Option<(E, Env)>,
     results: Vec<(V, E)>,
 }
-// (See of_a_type.)
-const TYPE_PAST: &str = "evaluating this type takes more steps or deeper calls than the check follows";
-// What a static run spending its budget fails with, until the value being
+// Whether a static run spent its budget, which fails until the value being
 // computed takes it (see force).
-const SPENT: &str = "the check's budget is spent here";
 // (Where the budget ran out is no condition to take both ways: the value
 // whose computation spent it is the one the run alone knows.)
 fn spent(e: &Error) -> bool {
-    e.message == SPENT
+    e.fault == Fault::Spent
 }
 // The steps of the check's budget an action takes.
 const ACTION_STEPS: u64 = 100;
@@ -13883,66 +13879,11 @@ fn takes_any(t: &Value) -> bool {
     matches!(t, Value::Type(u) if u.arguments.is_empty() && (lower(&u.name) || &*u.name == "_"))
 }
 const PROBE_STEPS: u64 = 100_000;
-// Whether a failure is one of the program's types, or of a value every value
-// like it has (its length, its range): code that is not run, or is run on what
-// is not known, is reported for these alone.
-fn shown_failure(e: &Error) -> bool {
-    let m = e.message.as_str();
-    m.starts_with("length mismatch:")
-        || m.starts_with("function contract ")
-        || m.starts_with("this call fails whenever it runs: ")
-        || m == "this call reaches fail whenever it runs"
-        || m.starts_with("a statement in a do-block must be an action")
-        || m.starts_with("a statement in a do-block, or the left of '>>=' or '>>', must be ")
-        || m == "this pattern can never match its value"
-        || m.starts_with("no clause of '") && m.ends_with("' matches these arguments")
-        || m.starts_with("non-exhaustive match: ")
-        || m.starts_with("indexing a list needs ")
-        || m.starts_with("no overload accepts ")
-        || m.starts_with("missing field '")
-        || m.starts_with("record pattern needs ")
-        || m.starts_with("the last statement of a do-block, or what '>>=' is given, must be ")
-        || m.starts_with("the record has no entry ")
-        || m.starts_with("'>>=' needs a function on its right")
-        || m.contains(" is not in ")
-        || m.starts_with("value out of range for ")
-        || m.ends_with(" cannot represent a negative integer") || m.starts_with("cannot redeclare ")
-        || m.starts_with("lossy conversion to Int; round explicitly")
-        || m.starts_with("unbound variable '")
-        || m.starts_with("unknown module '")
-        || m.starts_with("unbound operator '")
-        || m.starts_with("unknown constructor '")
-        || m.starts_with("operator '") && m.contains("' cannot combine ")
-        || m.starts_with("cannot combine ")
-        || m.contains("] has no field '")
-        || m.starts_with("cannot append ")
-        || m == "association lookup requires a list of pairs"
-        || m.starts_with("no from instance for ")
-        || m.starts_with("[..] needs a statically known record or list of records")
-        || m.starts_with("an entry is a [key,value] pair, as reading it gives: [\"x1\", 22], not ")
-        || m.starts_with("a record's entry is replaced by a pair whose key is written here")
-        || m.starts_with("cannot compare ")
-        || m.starts_with("elementwise '")
-        || m == UNRESOLVED || m == TYPE_PAST
-        || m.starts_with("cannot show ")
-        || m.starts_with("the claim ")
-        || m.starts_with("cannot use ") && (m.ends_with(" is required") || m.ends_with(")"))
-        || m.contains(" length mismatch: ") || m.starts_with("record has no field ")
-        || m.starts_with("a list has no field ") && m.ends_with(": association lookup expects [string,value] pairs")
-        || m == "head of empty list" || m == "tail of empty list"
+fn interrupted() -> Error {
+    runtime("interrupted").of(Fault::Interrupted).of_run()
 }
-// A failure of a value (its length, its range, a call that fails on it),
-// which one path's choices may cause, as opposed to a type's.
-fn value_failure(m: &str) -> bool {
-    m.starts_with("length mismatch:") || m.contains(" is not in ") || m.starts_with("value out of range for ")
-        || m.ends_with(" cannot represent a negative integer") || m.starts_with("lossy conversion to Int")
-        || failing_call(m) || m == "this call reaches fail whenever it runs"
-        || m.starts_with("no clause of '") || m.starts_with("non-exhaustive match: ")
-}
-// A failure of a call given what it cannot take, which code that never makes
-// it never meets.
-fn failing_call(m: &str) -> bool {
-    m.starts_with("this call fails whenever it runs") || m.ends_with(" of empty list")
+fn incomparable(a: &str, b: &str) -> Error {
+    runtime(format!("cannot compare {a} and {b}")).of(Fault::Incomparable)
 }
 // How far a typed parameter's argument is read.
 const SETTLE_STEPS: u64 = 1000;
@@ -14068,7 +14009,7 @@ fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine
     match p {
         Pattern::Constr { tag, args, typed, head: false } => {
             if !known_name(tag, bound, env) {
-                let e = Error { name: Some(tag.clone()), ..runtime(format!("unknown constructor '{tag}' in a pattern")) };
+                let e = Error { name: Some(tag.clone()), ..mistyped(format!("unknown constructor '{tag}' in a pattern")) };
                 return Some(e.hint(near(tag, env, upper).unwrap_or_else(|| format!("declare a type with `{tag}` first"))));
             }
             // (A name is written with the arguments it takes everywhere.)

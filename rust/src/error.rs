@@ -12,8 +12,41 @@ pub enum Kind {
     Unknown,
 }
 
+// What a failure says is wrong, for what treats failures apart: a static run
+// reports the types' and the values' of code no run may reach, and leaves
+// another there (Other) to the run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fault {
+    Other,
+    // The program's types, whatever the values.
+    Type,
+    // Two values of no common order or equality, a type's fault too.
+    Incomparable,
+    // A list of another length than its type counts, a type's fault too.
+    Length,
+    // A value every value like it shares (its length, its range), which one
+    // path's choices may cause.
+    Value,
+    // A value outside a refinement, a value's fault too.
+    Outside,
+    // A call given what it cannot take, a value's fault that code which never
+    // makes the call never meets.
+    Call,
+    // What the check could not show.
+    Unshown,
+    // What only a run knows, met where a failure is.
+    Unknown,
+    // Text that ends too soon.
+    Unfinished,
+    // A limit, or Ctrl+C.
+    Interrupted,
+    TooDeep,
+    Spent,
+}
+
 #[derive(Clone)]
 pub struct Error {
+    pub fault: Fault,
     pub kind: Kind,
     pub message: String,
     pub pos: Option<usize>,
@@ -44,7 +77,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub fn new(kind: Kind, message: impl Into<String>, pos: Option<usize>) -> Error {
-        Error { kind, message: message.into(), pos, hint: None, len: None, src: None, typed: None, term: None, run: false, name: None }
+        Error { fault: Fault::Other, kind, message: message.into(), pos, hint: None, len: None, src: None, typed: None, term: None, run: false, name: None }
     }
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(hint.into());
@@ -56,6 +89,22 @@ impl Error {
     pub fn of_run(mut self) -> Error {
         self.run = true;
         self
+    }
+    pub fn of(mut self, fault: Fault) -> Error {
+        self.fault = fault;
+        self
+    }
+    // Whether it is of the program's types, or of a value every value like it
+    // has: code that is not run, or is run on what is not known, is reported
+    // for these alone.
+    pub fn shown(&self) -> bool {
+        self.of_types() || self.of_value()
+    }
+    pub fn of_types(&self) -> bool {
+        matches!(self.fault, Fault::Type | Fault::Incomparable | Fault::Length | Fault::Unshown)
+    }
+    pub fn of_value(&self) -> bool {
+        matches!(self.fault, Fault::Value | Fault::Outside | Fault::Call)
     }
     // Whether a name with no rule stopped it: the value is a finished term
     // (see Engine::finished).
@@ -89,10 +138,26 @@ pub fn runtime(message: impl Into<String>) -> Error {
     Error::new(Kind::Runtime, message, None)
 }
 
+pub fn mistyped(message: impl Into<String>) -> Error {
+    runtime(message).of(Fault::Type)
+}
+pub fn misvalued(message: impl Into<String>) -> Error {
+    runtime(message).of(Fault::Value)
+}
+pub fn unshown(message: impl Into<String>) -> Error {
+    runtime(message).of(Fault::Unshown)
+}
+// A type refused where another is required. (Of one name, they are two types:
+// a program's Int is not the built-in one.)
+pub fn unfit(given: &str, wanted: &str) -> Error {
+    let both = if given == wanted { format!(" (two different types are named {given})") } else { String::new() };
+    mistyped(format!("cannot use {given} where {wanted} is required{both}"))
+}
+
 // A name nothing binds.
 pub fn unbound(name: &str) -> Error {
     let what = if name.chars().any(|c| c.is_alphanumeric() || c == '_') { "variable" } else { "operator" };
-    Error { name: Some(name.into()), ..runtime(format!("unbound {what} '{name}'")) }
+    Error { name: Some(name.into()), ..mistyped(format!("unbound {what} '{name}'")) }
 }
 
 pub fn edit_distance(a: &str, b: &str) -> usize {

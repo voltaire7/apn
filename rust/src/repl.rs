@@ -11,11 +11,6 @@ use std::io::{IsTerminal, Write};
 
 pub const HELP: &str = include_str!("repl-help.txt");
 
-// Whether a parse error means the input is still incomplete.
-fn incomplete(message: &str) -> bool {
-    ["'EOF'", "end of file", "unterminated", "expected '->'", "expected an expression after", "unexpected 'newline'", "unexpected 'indent'", "unexpected 'dedent'"].iter().any(|m| message.contains(m))
-}
-
 // Whether a chunk's last statement echoes nothing: a binding, or a call of
 // print, debug or emit, which shows its own output.
 fn silent(source: &str) -> bool {
@@ -121,7 +116,7 @@ pub fn session(engine: &mut Engine) {
         match run_chunk(engine, &pending) {
             Ok(Some(text)) => println!("{text}"),
             Ok(None) => {}
-            Err(e) if matches!(e.kind, crate::error::Kind::Parse | crate::error::Kind::Lex) && incomplete(&e.message) => {
+            Err(e) if e.fault == crate::error::Fault::Unfinished => {
                 let _ = write!(out, "... ");
                 let _ = out.flush();
                 continue;

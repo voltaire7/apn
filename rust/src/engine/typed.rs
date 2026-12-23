@@ -7,9 +7,8 @@ use super::*;
 
 // The natives' signatures, in APN's type syntax: a native with several lists
 // each case, tried in order, the first that fits giving the result. Then how
-// the run words arguments no case fits, {0} and {1} their types, {x} that of
-// the first the first case does not take, {p} its parameter there.
-const USE: &str = "cannot use {x} where {p} is required";
+// the run words arguments no case fits, {0} and {1} their types; None is that
+// the first the first case does not take cannot be used where its parameter is.
 const ONE_TYPE: &str = "cannot compare {0} and {1}: they are never equal, as no value is of both types";
 // The kind of value each built-in type holds that is no number nor list:
 // types of different kinds share no value (a String is a list of Chars).
@@ -24,137 +23,137 @@ const APPLY_STEPS: u64 = 2000;
 pub(super) const LOOK_STEPS: u64 = 50;
 // How far a value nothing reads is computed to type it.
 const UNFORCED_STEPS: u64 = 20_000;
-pub(crate) const SIGNATURES: &[(&str, &[&str], &str)] = &[
-    ("readStdin", &["IO String"], USE),
-    ("readLine", &["IO String"], USE),
-    ("getArgs", &["IO (List String)"], USE),
-    ("currentTime", &["IO Int"], USE),
-    ("zoneOffset", &["IO Int"], USE),
-    ("entropy", &["IO Int"], USE),
-    ("readFile", &["String -> IO String"], USE),
-    ("print", &["a -> IO []"], USE),
-    ("debug", &["a -> IO []"], USE),
-    ("emit", &["a -> IO []"], USE),
-    ("upper", &["String -> String"], USE),
-    ("lower", &["String -> String"], USE),
-    ("chars", &["String -> List Char"], USE),
-    ("fromChars", &["List Char -> String"], USE),
-    ("length", &["List a -> Int", "HashMap k v -> Int"], USE),
-    ("null", &["List a -> Bool", "HashMap k v -> Bool"], USE),
-    ("to", &["Type a -> b -> a"], USE),
-    ("lookup", &["a -> HashMap a b -> b"], USE),
-    ("has", &["a -> HashMap a b -> Bool"], USE),
-    ("remove", &["a -> HashMap a b -> HashMap a b"], USE),
-    ("insert", &["List [a,b] -> HashMap a b -> HashMap a b"], USE),
-    ("pairs", &["HashMap a b -> List [a,b]", "Record -> List [String,a]"], USE),
-    ("keys", &["HashMap a b -> List a"], USE),
-    ("values", &["HashMap a b -> List b"], USE),
-    ("head", &["List a -> a"], USE),
-    ("tail", &["List a -> List a"], USE),
-    ("take", &["Int -> List a -> List a"], USE),
-    ("drop", &["Int -> List a -> List a"], USE),
-    ("enumerate", &["List a -> List [Int,a]"], USE),
-    ("map", &["(a -> b) -> f a -> f b"], USE),
-    ("intrinsics.bind", &["f a -> (a -> f b) -> f b"], USE),
-    ("filter", &["(a -> Bool) -> List a -> List a"], USE),
-    ("foldl", &["(b -> a -> b) -> b -> List a -> b"], USE),
-    ("foldr", &["(a -> b -> b) -> b -> List a -> b"], USE),
-    ("zipWith", &["(a -> b -> c) -> List a -> List b -> List c"], USE),
-    ("iterate", &["(a -> a) -> a -> List a"], USE),
-    ("format", &["String -> List a -> String"], USE),
-    ("toJson", &["a -> String"], USE),
-    ("prettyJson", &["a -> String"], USE),
-    ("fromJson", &["String -> Dynamic"], USE),
-    ("intrinsics.truthy", &["a -> Bool"], USE),
-    ("intrinsics.eq", &["a -> a -> Bool"], ONE_TYPE),
-    ("intrinsics.ne", &["a -> a -> Bool"], ONE_TYPE),
-    ("intrinsics.negate", &["Int -> Int", "Number -> Number", "List Int -> List Int", "List Number -> List Number"], USE),
-    ("intrinsics.add", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '+' cannot combine {0} and {1}"),
-    ("intrinsics.sub", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '-' cannot combine {0} and {1}"),
-    ("intrinsics.mul", &["List a -> (a -> b) -> List b", "(a -> b) -> List a -> List b", "Int -> (Int -> b) -> List b", "(Int -> b) -> Int -> List b", "Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '*' cannot combine {0} and {1}"),
-    ("intrinsics.div", &["Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '/' cannot combine {0} and {1}"),
-    ("intrinsics.mod", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '%' cannot combine {0} and {1}"),
-    ("intrinsics.pow", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], "operator '^' cannot combine {0} and {1}"),
-    ("intrinsics.lt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
-    ("intrinsics.gt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
-    ("intrinsics.le", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
-    ("intrinsics.ge", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], "cannot compare {0} and {1}"),
-    ("intrinsics.append", &["String -> String -> String", "List a -> List a -> List a", "Record -> Record -> Record"], "cannot append {0} and {1}"),
-    ("isNumber", &["a -> Bool"], USE),
-    ("isComplex", &["a -> Bool"], USE),
-    ("isReal", &["a -> Bool"], USE),
-    ("isRational", &["a -> Bool"], USE),
-    ("isInteger", &["a -> Bool"], USE),
-    ("isExact", &["Number -> Bool"], USE),
-    ("isInexact", &["Number -> Bool"], USE),
-    ("isZero", &["Number -> Bool"], USE),
-    ("isPositive", &["Number -> Bool"], USE),
-    ("isNegative", &["Number -> Bool"], USE),
-    ("isOdd", &["Number -> Bool"], USE),
-    ("isEven", &["Number -> Bool"], USE),
-    ("isFinite", &["Number -> Bool"], USE),
-    ("isInfinite", &["Number -> Bool"], USE),
-    ("isNaN", &["Number -> Bool"], USE),
-    ("exact", &["Number -> Number"], USE),
-    ("inexact", &["Number -> Number"], USE),
-    ("numerator", &["Number -> Number"], USE),
-    ("denominator", &["Number -> Number"], USE),
-    ("floor", &["Number -> Number"], USE),
-    ("ceiling", &["Number -> Number"], USE),
-    ("truncate", &["Number -> Number"], USE),
-    ("round", &["Number -> Number"], USE),
-    ("sqrt", &["Number -> Number"], USE),
-    ("abs", &["Number -> Number"], USE),
-    ("realPart", &["Number -> Number"], USE),
-    ("imagPart", &["Number -> Number"], USE),
-    ("magnitude", &["Number -> Number"], USE),
-    ("angle", &["Number -> Number"], USE),
-    ("conjugate", &["Number -> Number"], USE),
-    ("exp", &["Number -> Number"], USE),
-    ("log", &["Number -> Number"], USE),
-    ("sin", &["Number -> Number"], USE),
-    ("cos", &["Number -> Number"], USE),
-    ("tan", &["Number -> Number"], USE),
-    ("asin", &["Number -> Number"], USE),
-    ("acos", &["Number -> Number"], USE),
-    ("atan", &["Number -> Number"], USE),
-    ("quotient", &["Int -> Int -> Int"], USE),
-    ("remainder", &["Int -> Int -> Int"], USE),
-    ("modulo", &["Int -> Int -> Int"], USE),
-    ("gcd", &["Int -> Int -> Int"], USE),
-    ("lcm", &["Int -> Int -> Int"], USE),
-    ("min", &["Number -> Number -> Number"], USE),
-    ("max", &["Number -> Number -> Number"], USE),
-    ("expt", &["Number -> Number -> Number"], USE),
-    ("makeRectangular", &["Number -> Number -> Number"], USE),
-    ("makePolar", &["Number -> Number -> Number"], USE),
-    ("atan2", &["Number -> Number -> Number"], USE),
-    ("rationalize", &["Number -> Number -> Number"], USE),
-    ("while", &["List a -> b -> IO []"], USE),
-    ("for", &["List a -> b -> IO []"], USE),
-    ("typeOf", &["a -> Type"], USE),
-    ("isType", &["a -> b -> Bool"], USE),
-    ("compile", &["a -> b -> IO []"], USE),
-    ("parse", &["String -> Dynamic"], USE),
-    ("exit", &["Int -> IO []"], USE),
-    ("step", &["Int -> a -> List b"], USE),
-    ("intrinsics.syntax", &["a -> List Dynamic"], USE),
-    ("intrinsics.written", &["a -> String"], USE),
-    ("intrinsics.binding", &["a -> Bool"], USE),
-    ("intrinsics.yields", &["a -> List b"], USE),
-    ("intrinsics.runs", &["a -> Bool"], USE),
-    ("intrinsics.bound", &["a -> b -> List c"], USE),
-    ("intrinsics.seq", &["a -> b -> b"], USE),
-    ("intrinsics.range", &["a -> b -> c -> List a"], USE),
-    ("intrinsics.return", &["a -> m a"], USE),
-    ("intrinsics.throw", &["a -> m b"], USE),
-    ("intrinsics.isFunction", &["a -> Bool"], USE),
-    ("intrinsics.lambda", &["a -> b -> Dynamic"], USE),
-    ("intrinsics.successor", &["UInt -> UInt"], USE),
-    ("intrinsics.runFile", &["String -> IO a"], USE),
-    ("intrinsics.readFileFrom", &["String -> IO String"], USE),
-    ("intrinsics.parse", &["String -> Dynamic"], USE),
-    ("fail", &["String -> a"], USE),
+pub(crate) const SIGNATURES: &[(&str, &[&str], Option<&str>)] = &[
+    ("readStdin", &["IO String"], None),
+    ("readLine", &["IO String"], None),
+    ("getArgs", &["IO (List String)"], None),
+    ("currentTime", &["IO Int"], None),
+    ("zoneOffset", &["IO Int"], None),
+    ("entropy", &["IO Int"], None),
+    ("readFile", &["String -> IO String"], None),
+    ("print", &["a -> IO []"], None),
+    ("debug", &["a -> IO []"], None),
+    ("emit", &["a -> IO []"], None),
+    ("upper", &["String -> String"], None),
+    ("lower", &["String -> String"], None),
+    ("chars", &["String -> List Char"], None),
+    ("fromChars", &["List Char -> String"], None),
+    ("length", &["List a -> Int", "HashMap k v -> Int"], None),
+    ("null", &["List a -> Bool", "HashMap k v -> Bool"], None),
+    ("to", &["Type a -> b -> a"], None),
+    ("lookup", &["a -> HashMap a b -> b"], None),
+    ("has", &["a -> HashMap a b -> Bool"], None),
+    ("remove", &["a -> HashMap a b -> HashMap a b"], None),
+    ("insert", &["List [a,b] -> HashMap a b -> HashMap a b"], None),
+    ("pairs", &["HashMap a b -> List [a,b]", "Record -> List [String,a]"], None),
+    ("keys", &["HashMap a b -> List a"], None),
+    ("values", &["HashMap a b -> List b"], None),
+    ("head", &["List a -> a"], None),
+    ("tail", &["List a -> List a"], None),
+    ("take", &["Int -> List a -> List a"], None),
+    ("drop", &["Int -> List a -> List a"], None),
+    ("enumerate", &["List a -> List [Int,a]"], None),
+    ("map", &["(a -> b) -> f a -> f b"], None),
+    ("intrinsics.bind", &["f a -> (a -> f b) -> f b"], None),
+    ("filter", &["(a -> Bool) -> List a -> List a"], None),
+    ("foldl", &["(b -> a -> b) -> b -> List a -> b"], None),
+    ("foldr", &["(a -> b -> b) -> b -> List a -> b"], None),
+    ("zipWith", &["(a -> b -> c) -> List a -> List b -> List c"], None),
+    ("iterate", &["(a -> a) -> a -> List a"], None),
+    ("format", &["String -> List a -> String"], None),
+    ("toJson", &["a -> String"], None),
+    ("prettyJson", &["a -> String"], None),
+    ("fromJson", &["String -> Dynamic"], None),
+    ("intrinsics.truthy", &["a -> Bool"], None),
+    ("intrinsics.eq", &["a -> a -> Bool"], Some(ONE_TYPE)),
+    ("intrinsics.ne", &["a -> a -> Bool"], Some(ONE_TYPE)),
+    ("intrinsics.negate", &["Int -> Int", "Number -> Number", "List Int -> List Int", "List Number -> List Number"], None),
+    ("intrinsics.add", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '+' cannot combine {0} and {1}")),
+    ("intrinsics.sub", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '-' cannot combine {0} and {1}")),
+    ("intrinsics.mul", &["List a -> (a -> b) -> List b", "(a -> b) -> List a -> List b", "Int -> (Int -> b) -> List b", "(Int -> b) -> Int -> List b", "Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '*' cannot combine {0} and {1}")),
+    ("intrinsics.div", &["Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '/' cannot combine {0} and {1}")),
+    ("intrinsics.mod", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '%' cannot combine {0} and {1}")),
+    ("intrinsics.pow", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '^' cannot combine {0} and {1}")),
+    ("intrinsics.lt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], Some("cannot compare {0} and {1}")),
+    ("intrinsics.gt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], Some("cannot compare {0} and {1}")),
+    ("intrinsics.le", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], Some("cannot compare {0} and {1}")),
+    ("intrinsics.ge", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], Some("cannot compare {0} and {1}")),
+    ("intrinsics.append", &["String -> String -> String", "List a -> List a -> List a", "Record -> Record -> Record"], Some("cannot append {0} and {1}")),
+    ("isNumber", &["a -> Bool"], None),
+    ("isComplex", &["a -> Bool"], None),
+    ("isReal", &["a -> Bool"], None),
+    ("isRational", &["a -> Bool"], None),
+    ("isInteger", &["a -> Bool"], None),
+    ("isExact", &["Number -> Bool"], None),
+    ("isInexact", &["Number -> Bool"], None),
+    ("isZero", &["Number -> Bool"], None),
+    ("isPositive", &["Number -> Bool"], None),
+    ("isNegative", &["Number -> Bool"], None),
+    ("isOdd", &["Number -> Bool"], None),
+    ("isEven", &["Number -> Bool"], None),
+    ("isFinite", &["Number -> Bool"], None),
+    ("isInfinite", &["Number -> Bool"], None),
+    ("isNaN", &["Number -> Bool"], None),
+    ("exact", &["Number -> Number"], None),
+    ("inexact", &["Number -> Number"], None),
+    ("numerator", &["Number -> Number"], None),
+    ("denominator", &["Number -> Number"], None),
+    ("floor", &["Number -> Number"], None),
+    ("ceiling", &["Number -> Number"], None),
+    ("truncate", &["Number -> Number"], None),
+    ("round", &["Number -> Number"], None),
+    ("sqrt", &["Number -> Number"], None),
+    ("abs", &["Number -> Number"], None),
+    ("realPart", &["Number -> Number"], None),
+    ("imagPart", &["Number -> Number"], None),
+    ("magnitude", &["Number -> Number"], None),
+    ("angle", &["Number -> Number"], None),
+    ("conjugate", &["Number -> Number"], None),
+    ("exp", &["Number -> Number"], None),
+    ("log", &["Number -> Number"], None),
+    ("sin", &["Number -> Number"], None),
+    ("cos", &["Number -> Number"], None),
+    ("tan", &["Number -> Number"], None),
+    ("asin", &["Number -> Number"], None),
+    ("acos", &["Number -> Number"], None),
+    ("atan", &["Number -> Number"], None),
+    ("quotient", &["Int -> Int -> Int"], None),
+    ("remainder", &["Int -> Int -> Int"], None),
+    ("modulo", &["Int -> Int -> Int"], None),
+    ("gcd", &["Int -> Int -> Int"], None),
+    ("lcm", &["Int -> Int -> Int"], None),
+    ("min", &["Number -> Number -> Number"], None),
+    ("max", &["Number -> Number -> Number"], None),
+    ("expt", &["Number -> Number -> Number"], None),
+    ("makeRectangular", &["Number -> Number -> Number"], None),
+    ("makePolar", &["Number -> Number -> Number"], None),
+    ("atan2", &["Number -> Number -> Number"], None),
+    ("rationalize", &["Number -> Number -> Number"], None),
+    ("while", &["List a -> b -> IO []"], None),
+    ("for", &["List a -> b -> IO []"], None),
+    ("typeOf", &["a -> Type"], None),
+    ("isType", &["a -> b -> Bool"], None),
+    ("compile", &["a -> b -> IO []"], None),
+    ("parse", &["String -> Dynamic"], None),
+    ("exit", &["Int -> IO []"], None),
+    ("step", &["Int -> a -> List b"], None),
+    ("intrinsics.syntax", &["a -> List Dynamic"], None),
+    ("intrinsics.written", &["a -> String"], None),
+    ("intrinsics.binding", &["a -> Bool"], None),
+    ("intrinsics.yields", &["a -> List b"], None),
+    ("intrinsics.runs", &["a -> Bool"], None),
+    ("intrinsics.bound", &["a -> b -> List c"], None),
+    ("intrinsics.seq", &["a -> b -> b"], None),
+    ("intrinsics.range", &["a -> b -> c -> List a"], None),
+    ("intrinsics.return", &["a -> m a"], None),
+    ("intrinsics.throw", &["a -> m b"], None),
+    ("intrinsics.isFunction", &["a -> Bool"], None),
+    ("intrinsics.lambda", &["a -> b -> Dynamic"], None),
+    ("intrinsics.successor", &["UInt -> UInt"], None),
+    ("intrinsics.runFile", &["String -> IO a"], None),
+    ("intrinsics.readFileFrom", &["String -> IO String"], None),
+    ("intrinsics.parse", &["String -> Dynamic"], None),
+    ("fail", &["String -> a"], None),
 ];
 
 // A signature's type: a variable, a named type given types, a function, or a
@@ -556,7 +555,7 @@ impl Engine {
                 c.unknown = was;
             }
             if let Err(e) = r {
-                if e.kind == Kind::Runtime && !unknown && !value_failure(&e.message) && shown_failure(&e) {
+                if e.kind == Kind::Runtime && !unknown && e.of_types() {
                     return Err(e);
                 }
             }
@@ -890,8 +889,13 @@ impl Engine {
                     Some(p) => sig_text(&self.decided_sig(p, &known)?),
                     None => String::new(),
                 };
-                let wording = SIGNATURES.iter().find(|(n, ..)| *n == name).map_or(USE, |(_, _, w)| *w);
-                let e = self.refused(wording.replace("{x}", shown.get(refuses).map_or("", |s| s.as_str())).replace("{0}", shown.first().map_or("", |s| s.as_str())).replace("{1}", shown.get(1).map_or("", |s| s.as_str())).replace("{p}", &wanted), &args[..combination.len().min(args.len())]);
+                let type_of = |i: usize| shown.get(i).map_or("", |s| s.as_str());
+                let wording = SIGNATURES.iter().find(|(n, ..)| *n == name).and_then(|(_, _, w)| *w);
+                let e = match wording {
+                    Some(w) => mistyped(w.replace("{0}", type_of(0)).replace("{1}", type_of(1))),
+                    None => unfit(type_of(refuses), &wanted),
+                };
+                let e = self.refused(e, &args[..combination.len().min(args.len())]);
                 // (A one-of member the call cannot take is one it does not
                 // choose; a union's member it cannot take is the error.)
                 if !one_of {
@@ -1057,7 +1061,7 @@ impl Engine {
         let mut result = None;
         if let Some(t) = met.typed.as_ref().map(|t| self.decided_type(t)) {
             if self.allowed_types(&t).is_none() && self.takes_nothing(&t)? {
-                return Err(runtime(format!("cannot use {} where a -> b is required", show::render(self, &t, false)?)));
+                return Err(unfit(&show::render(self, &t, false)?, "a -> b"));
             }
             if self.argument_type(arg)?.is_some_and(|a| is_named(&self.decided_type(&a), "Int")) {
                 result = self.item_type(&t)?;
@@ -1334,7 +1338,7 @@ impl Engine {
     // A failure met working out a type: the type error it is, if the check
     // decides it, else nothing known.
     fn decided_failure<T>(&mut self, e: Error) -> Result<Option<T>> {
-        if e.kind == Kind::Runtime && !value_failure(&e.message) && shown_failure(&e) {
+        if e.kind == Kind::Runtime && e.of_types() {
             return Err(e);
         }
         Ok(None)
@@ -1630,7 +1634,7 @@ impl Engine {
             return Ok(true);
         }
         let name = if name.is_empty() { "the refinement" } else { name };
-        Err(runtime(format!("cannot show the value is in {name}")).hint("test it first (x > 0 ? f x : ...), or mark it Dynamic"))
+        Err(unshown(format!("cannot show the value is in {name}")).hint("test it first (x > 0 ? f x : ...), or mark it Dynamic"))
     }
 
     // What a native needs of an argument only the run knows (head a list
@@ -1653,7 +1657,7 @@ impl Engine {
             match *need {
                 "nonempty" => {
                     if !self.holds(&call_term("null", vec![t.clone()]), false) && !super::solve::proves(&facts, &super::solve::Goal::NotEmpty(t)) {
-                        return Err(runtime(format!("cannot show the list given to {name} is not empty"))
+                        return Err(unshown(format!("cannot show the list given to {name} is not empty"))
                             .hint(format!("take it apart (x :: rest), test it first (null xs ? ... : {name} xs), or mark it Dynamic")));
                     }
                 }
@@ -1666,7 +1670,7 @@ impl Engine {
                         None => false,
                     };
                     if !inexact && !super::solve::proves(&facts, &super::solve::Goal::NotZero(t)) {
-                        return Err(runtime("cannot show the divisor is not zero")
+                        return Err(unshown("cannot show the divisor is not zero")
                             .hint("test it first (d == 0 ? ... : x / d), or mark it Dynamic"));
                     }
                 }
@@ -1905,7 +1909,7 @@ impl Engine {
                     }
                     let (a, b) = (show::render(self, &a, false)?, show::render(self, &b, false)?);
                     let given = [self.argument(l, env)?, self.argument(r, env)?];
-                    return Err(self.refused(ONE_TYPE.replace("{0}", &a).replace("{1}", &b), &given));
+                    return Err(self.refused(mistyped(ONE_TYPE.replace("{0}", &a).replace("{1}", &b)), &given));
                 }
             }
         }
@@ -1995,7 +1999,7 @@ impl Engine {
         match self.typed_member(t, v)? {
             Some(Some(x)) => Ok(Some(x)),
             Some(None) => match self.typed_refusal(t, v)? {
-                Some(reason) => err(reason),
+                Some(refused) => Err(refused),
                 None => Ok(None),
             },
             // (One its type may convert, (round x : Int): a value of the type
@@ -2019,7 +2023,7 @@ impl Engine {
         let Some(items) = self.item_type(&held)? else { return Ok(None) };
         if !self.overlaps(&items, item)? {
             let (shown, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
-            return err(format!("cannot use {shown} where {wanted} is required"));
+            return Err(unfit(&shown, &wanted));
         }
         let count = match &*self.force(n)? {
             Value::Num(Numeric::Int(k), _) => k.to_string(),
@@ -2034,7 +2038,7 @@ impl Engine {
         let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
         let shown = self.holds(&goal, true) || super::solve::proves(&facts, &super::solve::Goal::Is(goal, true));
         if !shown && !self.mentions_parameter(&term) {
-            return Err(runtime(format!("cannot show the list has {wanted} items"))
+            return Err(unshown(format!("cannot show the list has {wanted} items"))
                 .hint(format!("test its length first (length xs == {wanted} ? ... : ...), or mark it Dynamic")));
         }
         Ok(Some(of_term(t.clone(), term)))
@@ -2086,7 +2090,7 @@ impl Engine {
         let Err(e) = self.force(n) else { return Ok(()) };
         // (A budget spent leaves a failure of the check's own: Engine::unknown;
         // calls too deep, the run's.)
-        if e.kind != Kind::Unknown && !e.run && e.message != self.unknown().message {
+        if e.kind != Kind::Unknown && !e.run && e.fault != Fault::Unknown {
             return Ok(());
         }
         let term = e.term.unwrap_or_else(fresh_term);
@@ -2107,7 +2111,7 @@ impl Engine {
         if let Some(c) = &mut self.checking {
             c.unknown = false;
         }
-        Err(runtime(format!("cannot show the length its type gives is {items}, the list's"))
+        Err(unshown(format!("cannot show the length its type gives is {items}, the list's"))
             .hint(format!("test the length first (n == {items} ? ... : ...), or mark it Dynamic")))
     }
 
@@ -2136,18 +2140,18 @@ impl Engine {
             return Ok(());
         }
         let (held, wanted) = (show::render(self, &held, false)?, show::render(self, &wanted, false)?);
-        err(format!("cannot use {held} where {wanted} is required"))
+        Err(unfit(&held, &wanted))
     }
 
     // Why a type refuses a value only the run knows: its type is apart.
-    pub(super) fn typed_refusal(&mut self, t: &V, v: &V) -> Result<Option<String>> {
+    pub(super) fn typed_refusal(&mut self, t: &V, v: &V) -> Result<Option<Error>> {
         if !matches!(&**t, Value::Type(_)) || !matches!(self.typed_member(t, v)?, Some(None)) {
             return Ok(None);
         }
         let Err(e) = self.force(v) else { return Ok(None) };
         let Some(held) = e.typed.map(|t| self.decided_type(&t)) else { return Ok(None) };
         let (held, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
-        Ok(Some(format!("cannot use {held} where {wanted} is required")))
+        Ok(Some(unfit(&held, &wanted)))
     }
 
 
@@ -2171,7 +2175,7 @@ impl Engine {
                     Err(e) if e.kind == Kind::Unknown => Ok(e.typed),
                     // (What a call that makes a part must be shown is the
                     // call's, where the program reads it.)
-                    Err(e) if e.message.starts_with("cannot show ") => Ok(None),
+                    Err(e) if e.fault == Fault::Unshown => Ok(None),
                     Err(e) => self.decided_failure(e),
                 }
             }
@@ -2381,8 +2385,8 @@ impl Engine {
             let Some(t) = self.argument_type(a)? else { continue };
             if matches!(self.fits(&t, p, &mut binds), Ok(false)) {
                 let wanted = sig_text(&self.decided_sig(p, &binds)?);
-                let message = format!("cannot use {} where {wanted} is required", show::render(self, &t, false)?);
-                refused = Some(self.refused(message, &[a.clone()]));
+                let given = show::render(self, &t, false)?;
+                refused = Some(self.refused(unfit(&given, &wanted), &[a.clone()]));
                 break;
             }
         }

@@ -329,7 +329,7 @@ pub fn lex_source(text: &str) -> Result<Vec<Token>> {
                 pos += 1;
             }
             if pos >= n {
-                return Err(lex("unterminated string", start));
+                return Err(lex("unterminated string", start).of(crate::error::Fault::Unfinished));
             }
             pos += 1;
             toks.push(Token { tok: Tok::Str(s), pos: start });

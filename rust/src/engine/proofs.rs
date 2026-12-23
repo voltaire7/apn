@@ -1025,7 +1025,7 @@ impl Engine {
             return Ok(());
         }
         match self.index_claims(name, &f.clauses, &f.env, &mut vec![]).0 {
-            Some(wrong) => Err(placed(runtime(wrong.message), &wrong.at)),
+            Some(wrong) => Err(placed(mistyped(wrong.message), &wrong.at)),
             None => Ok(()),
         }
     }

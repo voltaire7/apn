@@ -586,20 +586,20 @@ pub fn cast_numeric(name: &str, value: &Numeric, explicit: bool) -> Result<Numer
     if let Some((kind, bits)) = int {
         let real = to_real(value)?;
         if !is_integer(&real) && !explicit {
-            return fail(&format!("lossy conversion to {}; round explicitly before applying the type", canon));
+            return Err(crate::error::misvalued(format!("lossy conversion to {}; round explicitly before applying the type", canon)));
         }
         let converted = to_exact(&if explicit { rounding("truncate", &real)? } else { real })?;
         let Int(n) = converted else { return fail(&format!("{} requires a finite integer", canon)) };
         let unsigned = kind == "UInt";
         if unsigned && n.is_negative() {
-            return fail(&format!("{} cannot represent a negative integer", canon));
+            return Err(crate::error::misvalued(format!("{} cannot represent a negative integer", canon)));
         }
         if !bits.is_empty() {
             let b: usize = bits.parse().unwrap();
             let one = BigInt::from_i64(1);
             let (min, max) = if unsigned { (BigInt::zero(), one.shl(b).sub(&one)) } else { (one.shl(b - 1).neg(), one.shl(b - 1).sub(&one)) };
             if n < min || n > max {
-                return fail(&format!("value out of range for {}", canon));
+                return Err(crate::error::misvalued(format!("value out of range for {}", canon)));
             }
         }
         if canon == "Char" && (n > BigInt::from_i64(1114111) || (n >= BigInt::from_i64(55296) && n <= BigInt::from_i64(57343))) {
@@ -614,7 +614,7 @@ pub fn cast_numeric(name: &str, value: &Numeric, explicit: bool) -> Result<Numer
             let result = Float(if canon == "Float32" { (v as f32) as f64 } else { v });
             let lossless = (canon == "Float" && matches!(real, Float(_))) || equal(&real, &result) || (v.is_nan());
             if !explicit && !lossless {
-                return fail(&format!("lossy conversion to {}; round explicitly before applying the type", canon));
+                return Err(crate::error::misvalued(format!("lossy conversion to {}; round explicitly before applying the type", canon)));
             }
             Ok(result)
         }
@@ -669,7 +669,7 @@ fn implicit_operands(a: &Numeric, b: &Numeric) -> Result<(Numeric, Numeric)> {
 pub fn widths_mix(an: Option<&str>, bn: Option<&str>) -> Result<()> {
     if let (Some(l), Some(r)) = (fixed_width(an), fixed_width(bn)) {
         if l != r {
-            return Err(crate::error::runtime(format!("cannot combine {} and {}", l, r)).hint(format!("convert one explicitly, as in `(x : {})`", r)));
+            return Err(crate::error::mistyped(format!("cannot combine {} and {}", l, r)).hint(format!("convert one explicitly, as in `(x : {})`", r)));
         }
     }
     Ok(())

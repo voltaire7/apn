@@ -62,7 +62,7 @@ fn source_of(e: &mut Engine, v: &V, depth: usize) -> std::result::Result<String,
         Value::Type(_) => format!("({})", render(e, &x)?),
         Value::Nil => "[]".into(),
         Value::Cons(..) => {
-            let items = e.elements(&x).map_err(|err| Unfit::Other(if err.message.contains("budget") { "an endless or unfinished list".into() } else { err.message }))?;
+            let items = e.elements(&x).map_err(|err| Unfit::Other(if err.fault == crate::error::Fault::Spent { "an endless or unfinished list".into() } else { err.message }))?;
             let mut out = vec![];
             for item in items {
                 out.push(source_of(e, &item, depth + 1)?);

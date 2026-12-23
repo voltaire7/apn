@@ -638,7 +638,10 @@ impl Parser {
     }
 
     fn err(&self, message: impl Into<String>) -> Error {
-        error::parse(message, self.seen)
+        let e = error::parse(message, self.seen);
+        // (Met where nothing but layout is left, it wants more text.)
+        let ends = self.toks.iter().rev().take_while(|t| t.pos >= self.seen).all(|t| is_layout(t) || matches!(t.tok, Tok::Eof));
+        if ends { e.of(error::Fault::Unfinished) } else { e }
     }
     fn declared_fixity(&self, op: &str) -> Option<Fixity> {
         self.fixities.get(op).or_else(|| prelude_fixities().get(op)).copied()
