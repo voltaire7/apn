@@ -1972,7 +1972,7 @@ impl Engine {
     // types; the values made as it remember it.
     fn remembered(&mut self, name: &Rc<str>, args: Vec<V>, made: V) -> Result<V> {
         let remembers = match &*made {
-            Value::Type(t) => !lower(&t.name) && !t.read && !(t.family.is_none() && t.arguments.is_empty() && t.choices.is_empty() && (numbers::numeric_type_name(&t.name) || matches!(&*t.name, "String" | "Char" | "Bool"))),
+            Value::Type(t) => !typed::is_variable(t) && !t.read && !(t.family.is_none() && t.arguments.is_empty() && t.choices.is_empty() && (numbers::numeric_type_name(&t.name) || matches!(&*t.name, "String" | "Char" | "Bool"))),
             Value::Record(_) | Value::Cons(..) => self.is_type_value(&made)?,
             _ => false,
         };
@@ -8474,7 +8474,8 @@ impl Engine {
         let r = self.apply_value(&to, target).and_then(|g| self.apply_value(&g, v.clone())).and_then(|x| self.force(&x));
         self.converting -= 1;
         match r {
-            Ok(x) => Ok(Some(x)),
+            // (An instance giving a value of another type converts nothing.)
+            Ok(x) => Ok(matches!(&*x, Value::Variant { family: Some(f), .. } if Family::same(f, family)).then_some(x)),
             Err(e) if e.kind == Kind::Runtime => Ok(None),
             Err(e) => Err(e),
         }
@@ -10623,7 +10624,7 @@ impl Engine {
                 if w.call {
                     let wanted = self.force(&ty.arguments[0])?;
                     if let Value::Type(u) = &*wanted {
-                        let concrete = !u.read && !lower(&u.name) && !matches!(&*u.name, "_" | "$any" | "Dynamic") && u.arguments.is_empty();
+                        let concrete = !u.read && !typed::is_variable(u) && !matches!(&*u.name, "_" | "$any" | "Dynamic") && u.arguments.is_empty();
                         if concrete {
                             if let Some(item) = w.env().and_then(|env| crate::describe::expr_item_type(self, &w.expr, &env)) {
                                 let numeric = numbers::numeric_type_name(&item) && numbers::numeric_type_name(&u.name);
@@ -14395,7 +14396,7 @@ fn check_steps() -> Option<u64> {
 }
 // Whether a type is a variable (a) or _, which take any value as it is.
 fn takes_any(t: &Value) -> bool {
-    matches!(t, Value::Type(u) if u.arguments.is_empty() && (lower(&u.name) || &*u.name == "_"))
+    matches!(t, Value::Type(u) if u.family.is_none() && u.arguments.is_empty() && (lower(&u.name) || &*u.name == "_"))
 }
 const PROBE_STEPS: u64 = 100_000;
 fn interrupted() -> Error {
