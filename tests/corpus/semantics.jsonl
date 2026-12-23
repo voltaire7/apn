@@ -57,7 +57,7 @@
 {"test":"a recursive function can construct an infinite list","checked":false,"steps":[{"source":"\nnumbers n = n :: numbers (n + 1)\nprint (take 5 (numbers 10))\n","stdout":"[10,11,12,13,14]\n"}]}
 {"test":"a recursive head cannot hide a literal non-list tail","checked":false,"steps":[{"source":"x = x::1\nx","stdout":"","error":"runtime: cons tail expected a list, got Int"}]}
 {"test":"computed non-list tails are rejected when consumed","checked":false,"steps":[{"source":"x = 1::1 + 1\ntail x","stdout":"","error":"runtime: cons tail expected a list, got Int"}]}
-{"test":"nested recursive heads report a rendering error","checked":false,"steps":[{"source":"x = x::1 + 1\nprint x","stdout":"","error":"runtime: cannot display a cyclic nested value"}]}
+{"test":"nested recursive heads report a rendering error","checked":false,"steps":[{"source":"x = x::[1]\nprint x","stdout":"","error":"runtime: cannot display a cyclic nested value"}]}
 {"test":"self-containing list literals report a rendering error","checked":false,"steps":[{"source":"x = [x]\nprint x","stdout":"","error":"runtime: cannot display a cyclic nested value"}]}
 {"test":"sharing a finite list between siblings is not a rendering cycle","checked":false,"steps":[{"source":"x = [1,2]\nprint [x,x]","stdout":"[[1,2],[1,2]]\n"}]}
 {"test":"type declarations construct and match variants","checked":false,"steps":[{"source":"\nSwitch = Enabled | Disabled\nWrapped a = | Wrapped a\nunwrap (Wrapped x) = x\nchoose Enabled = 1\nchoose Disabled = 0\nprint (unwrap (Wrapped 42))\nprint (choose Disabled)\nprint (choose Enabled)\n","stdout":"42\n0\n1\n"}]}
@@ -182,3 +182,4 @@
 {"test":"clauses of several arguments and lambdas in them","checked":true,"steps":[{"source":"(0, y -> z -> y) <= (x, b -> c -> b)","stdout":"","value":"True"}]}
 {"test":"a list pattern within a cons pattern","checked":true,"steps":[{"source":"([a, b] -> a) <= ((x :: xs) -> x)","stdout":"","value":"True"}]}
 {"test":"functions of different scopes joined keep their own names","checked":true,"steps":[{"source":"f = { k = 1; x -> x + k }\ng = { k = 2; 0 -> k }\n[(f | g) 0, (f | g) 1, (g | f) 1]","stdout":"","value":"[2,2,2]"}]}
+{"test":"a loop's sum is a number whether or not its operator was read before","checked":false,"steps":[{"source":"go n a = n == 0 ? a : go (n - 1) (a + n)\nprint (go 30000 0)","stdout":"450015000\n"}]}

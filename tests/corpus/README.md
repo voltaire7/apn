@@ -14,7 +14,8 @@ hand, with the behavior they record:
 ```
 
 A session is one interpreter, fresh (with the prelude), statically checked
-before each run where `checked` is true. Each step runs its `source` as one
+before each run where `checked` is true, its functions run as trees (`apn --sk`)
+where `sk` is. Each step runs its `source` as one
 program after the steps before it, in the same scope (a REPL submission's
 reading: the program's value is its last statement's). `stdout` is all it
 printed. `value` is that value as `renderString` shows it (`raw`: strings

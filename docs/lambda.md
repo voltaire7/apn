@@ -253,11 +253,13 @@ What follows from the translation:
   runs as a closure. A function given only some of its arguments is the run's,
   so it shows as written (`add 1` is `y -> 1 + y`), and runs as its tree once
   given all of them. A call in tail position takes no more stack, as in a
-  closure; an argument nothing reads stays the tree computing it, so an
-  accumulator (`go (n - 1) (a + 1)`) nests one sum in another until it is read,
-  which past some ten thousand is too deep. What the checker decided of a part's value (an undecided
-  `return`'s monad, a `String`'s name) is a host function applied to it in the
-  tree, as Haskell passes type classes.
+  closure, and an argument that `S`, `K` and arithmetic on whole numbers
+  already computed reduce to a number is one
+  ([tail calls](semantics.md#tail-calls-and-recursive-loading)). What the
+  checker decided of a part's value (an undecided `return`'s monad, a
+  `String`'s name) is a host function applied to it in the tree, as Haskell
+  passes type classes. A list a tree makes holds its items' values, not the
+  code they were written as: `f y = toAST [y + 1]` gives a number's code there.
 
 ## What the host supplies
 

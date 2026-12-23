@@ -868,7 +868,7 @@ impl<'a> D<'a> {
                     }
                     NativeKind::Named(name) => self.native(name, n.arity),
                     NativeKind::Constructor { .. } => self.fresh(),
-                    NativeKind::Host { .. } | NativeKind::Run(_) => self.fresh(),
+                    NativeKind::Host { .. } | NativeKind::Tree(..) | NativeKind::Run(_) => self.fresh(),
                     // (A C function: its parameter and result types.)
                     NativeKind::Foreign { parameters, result, action, .. } => {
                         let r = self.named(result, vec![]);

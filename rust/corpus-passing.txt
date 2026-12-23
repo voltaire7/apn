@@ -18,7 +18,7 @@ continuation-lines.jsonl 1-8
 conversion.jsonl 1-29
 core.jsonl 1-208
 declaration-forms.jsonl 1-14
-default-checking.jsonl 1-106 108-140 142-570 572-933 935-952 954-1170
+default-checking.jsonl 1-106 108-140 142-570 572-933 935-952 954-1171
 direct.jsonl 1-945
 do.jsonl 1-40
 dollar-format.jsonl 1-21
@@ -85,7 +85,7 @@ repl-regressions.jsonl 1-10
 repl-session.jsonl 1
 scalar-application.jsonl 1-22
 selection-symmetry.jsonl 1-62
-semantics.jsonl 1-184
+semantics.jsonl 1-185
 single-field-assignment.jsonl 1-9
 sk.jsonl 1-15
 slot-replacement.jsonl 1-14

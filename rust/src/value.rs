@@ -219,7 +219,10 @@ pub enum NativeKind {
     // A method of a p5 object the page holds (see p5.rs): its target as the
     // page reads it, its name, and whether it yields p5's answer (call).
     Host { target: Rc<str>, method: Rc<str>, call: bool },
-    // What a function's tree takes from the run (apn --sk, see sk.rs): a
+    // A leaf of a function's tree (apn --sk, see sk.rs): S, K, or what the
+    // run decides of an expression's value.
+    Tree(crate::sk::Tree, Env),
+    // What a function's tree takes from the run: a
     // pattern's test, the order clauses are tried in, a fixed point.
     Run(RunFn),
 }
@@ -246,7 +249,11 @@ pub enum Thunk {
     Deferred(Box<dyn FnOnce(&mut crate::engine::Engine) -> Result<V>>),
     // A field, as a member of the type its value's type gives it.
     As(V, V),
-    // A tree's value (--sk), read as that of the expression it is made from.
+    // A function applied to a value, as a tree's parts are (--sk).
+    Apply(V, V),
+    // A tree applied to another in a scope.
+    Tree(Rc<crate::sk::Tree>, Rc<crate::sk::Tree>, Env),
+    // A tree's value, read as that of the expression it is made from.
     Read(V, E, Env),
     // A cons's tail, checked to be a list when it is read.
     Tail(V),

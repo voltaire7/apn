@@ -19,6 +19,8 @@ mod solve;
 
 const DO_SOURCE: &str = include_str!("../../lib/std/do.apn");
 const STACK_LIMIT: usize = 20_000;
+// How many steps of S and K reduce a tree's argument before it is asked for.
+const REDUCTIONS: usize = 1_000;
 
 // The natives: name and arity. Those the prelude also defines (MODELED)
 // run as themselves; their definitions are what they mean.
@@ -90,7 +92,7 @@ pub struct Engine {
     // replays (compile.rs).
     pub sources: Vec<String>,
     // Each function's tree, by its code (held, so its address stays its own).
-    translations: HashMap<(usize, String), (E, Option<Rc<(crate::sk::Tree, Vec<HostSpec>)>>)>,
+    translations: HashMap<(usize, String), (E, Option<Rc<(crate::sk::Tree, Vec<(Rc<str>, HostSpec)>)>>)>,
     pub stdout: String,
     // What native actions yield, as types (see yields).
     io_types: HashMap<usize, (std::rc::Weak<Value>, V)>,
@@ -295,6 +297,11 @@ impl Engine {
                 }
             }
             s = sc.parent.clone();
+        }
+        // (An alias of a native, (+) = intrinsics.add, is it from the start:
+        // counted reads what an operator is, and computes nothing to.)
+        for (_, v) in &names {
+            engine.function_root(v);
         }
         let prelude_names = scope(Some(&globals), false);
         for (k, v) in globals.vars.borrow().iter() {
@@ -2843,9 +2850,8 @@ impl Engine {
             Some((held, t)) if Rc::ptr_eq(held, code) => t.clone(),
             _ => {
                 let mut host = EngineHost { engine: self, env: env.clone(), specs: vec![] };
-                let tree = crate::sk::clauses_tree(clauses, arity, &format!("no clause of '{name}' matches the given arguments"), &mut host);
+                let tree = crate::sk::clauses_tree(name, clauses, arity, &mut host);
                 let specs = host.specs;
-                if std::env::var("APN_SK_TRACE").is_ok() { eprintln!("tree {name}: {}", tree.as_ref().map(|t| crate::sk::tree_text(t, false)).unwrap_or_default()); }
                 let t = tree.map(|t| Rc::new((t, specs)));
                 self.translations.insert(key, (code.clone(), t.clone()));
                 t
@@ -2854,8 +2860,8 @@ impl Engine {
         let Some(translation) = translation else { return Ok(None) };
         let (tree, specs) = &*translation;
         let here = scope(Some(env), false);
-        for (n, spec) in specs.iter().enumerate() {
-            here.set(&format!("$host{n}"), host_value(spec, env));
+        for (name, spec) in specs {
+            here.set(name, host_value(spec, env));
         }
         Ok(Some(tree_value(tree, &here)))
     }
@@ -4498,7 +4504,7 @@ impl Engine {
                         return Err(error);
                     }
                 },
-                state @ (Thunk::Deferred(_) | Thunk::Read(..) | Thunk::As(..)) => match {
+                state @ (Thunk::Deferred(_) | Thunk::Apply(..) | Thunk::Tree(..) | Thunk::Read(..) | Thunk::As(..)) => match {
                     // (A value computed once is no part of the look that asks
                     // for it: it is computed on the statement's budget, as
                     // reading it would, so a small budget running out cannot
@@ -4552,6 +4558,20 @@ impl Engine {
                     Ok(x) => x,
                     Err(error) => break Err(error),
                 },
+                Thunk::Tree(f, x, here) => {
+                    state = Thunk::Apply(tree_value(&f, &here), tree_value(&x, &here));
+                    continue;
+                }
+                // (Its code is no part of a look at its value, isType's.)
+                Thunk::Apply(f, x) => {
+                    let exact = std::mem::replace(&mut self.exact, false);
+                    let r = self.apply_value(&f, x);
+                    self.exact = exact;
+                    match r {
+                        Ok(x) => x,
+                        Err(error) => break Err(error),
+                    }
+                }
                 Thunk::As(t, x) => match self.ascribe(&t, x) {
                     Ok(x) => x,
                     Err(error) => break Err(error),
@@ -4559,7 +4579,7 @@ impl Engine {
                 _ => unreachable!("only these are followed"),
             };
             match &*next {
-                Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Deferred(_) | Thunk::Read(..) | Thunk::As(..)) => {
+                Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Deferred(_) | Thunk::Apply(..) | Thunk::Tree(..) | Thunk::Read(..) | Thunk::As(..)) => {
                     state = std::mem::replace(&mut *cell.borrow_mut(), Thunk::Busy);
                 }
                 _ => break self.reference(&next),
@@ -4649,27 +4669,100 @@ impl Engine {
                 _ => None,
             },
             Expr::Binop { op, l, r, reassociate: false } => {
-                let compute = match &**op {
-                    "+" => i64::checked_add,
-                    "-" => i64::checked_sub,
-                    "*" => i64::checked_mul,
-                    _ => return None,
-                };
-                // (With what the operator means here: the prelude's, given no
-                // clauses of a program's.)
+                if !matches!(&**op, "+" | "-" | "*") {
+                    return None;
+                }
+                // (With what the operator means here.)
                 let mut f = env.get(op)?;
                 while let Value::Thunk(cell, _) = &*f.clone() {
                     let Thunk::Done(g) = &*cell.borrow() else { return None };
                     f = g.clone();
                 }
-                let Value::Native(Native { kind: NativeKind::Named(name), .. }, applied) = &*f else { return None };
-                let own = matches!((&**op, &**name), ("+", "intrinsics.add") | ("-", "intrinsics.sub") | ("*", "intrinsics.mul"));
-                if !own || !applied.is_empty() || !self.attachments.is_empty() && self.attachments.contains_key(&FnKey::Native(name.clone())) {
-                    return None;
-                }
+                let compute = self.counts(&f)?;
                 compute(self.counted(l, env)?, self.counted(r, env)?)
             }
             _ => None,
+        }
+    }
+    // The arithmetic a function is: the prelude's +, - or *, given no clauses
+    // of a program's.
+    fn counts(&self, f: &V) -> Option<fn(i64, i64) -> Option<i64>> {
+        let Value::Native(Native { kind: NativeKind::Named(name), .. }, applied) = &**f else { return None };
+        let compute = match &**name {
+            "intrinsics.add" => i64::checked_add,
+            "intrinsics.sub" => i64::checked_sub,
+            "intrinsics.mul" => i64::checked_mul,
+            _ => return None,
+        };
+        let own = applied.is_empty() && (self.attachments.is_empty() || !self.attachments.contains_key(&FnKey::Native(name.clone())));
+        own.then_some(compute)
+    }
+    // f x, reduced now where it can be. (Tried once: what does not reduce so
+    // waits, as any value does.)
+    fn reduced_or_later(&self, f: &V, x: &V, left: &mut usize) -> V {
+        self.reduced(f, x, left).unwrap_or_else(|| later(f, x))
+    }
+    // f x, where that takes only S, K, arithmetic on whole numbers already
+    // computed, and giving a function fewer arguments than it takes, in at
+    // most as many steps as are left (x x may take any number).
+    fn reduced(&self, f: &V, x: &V, left: &mut usize) -> Option<V> {
+        *left = left.checked_sub(1)?;
+        let f = self.settled(f, left)?;
+        let Value::Native(native, applied) = &*f else { return None };
+        if applied.len() + 1 < native.arity {
+            let mut given = applied.clone();
+            given.push(x.clone());
+            return Some(Rc::new(Value::Native(native.clone(), given)));
+        }
+        match (&native.kind, applied.as_slice()) {
+            (NativeKind::Tree(crate::sk::Tree::S, _), [f, g]) => {
+                let fx = self.reduced(f, x, left)?;
+                let gx = self.reduced_or_later(g, x, left);
+                self.reduced(&fx, &gx, left)
+            }
+            (NativeKind::Tree(crate::sk::Tree::K, _), [k]) => Some(k.clone()),
+            (NativeKind::Tree(crate::sk::Tree::Elaborate(_), _), []) => self.settled(x, left).filter(|v| !matches!(&**v, Value::Pending(_))),
+            (NativeKind::Named(_), [l]) => {
+                let compute = self.counts(&Rc::new(Value::Native(native.clone(), vec![])))?;
+                let mut whole = |v: &V| match &*self.settled(v, left)? {
+                    Value::Num(Numeric::Int(n), None) => n.to_i64(),
+                    _ => None,
+                };
+                compute(whole(l)?, whole(x)?).map(int)
+            }
+            _ => None,
+        }
+    }
+    // What a value is already, or a tree reduces to so. (A name's is what it
+    // is already: a program's own definition is computed where it is read.)
+    fn settled(&self, v: &V, left: &mut usize) -> Option<V> {
+        let (mut v, mut named) = (v.clone(), false);
+        loop {
+            let Value::Thunk(cell, _) = &*v else { return Some(v) };
+            let (f, x, tree) = match &*cell.borrow() {
+                Thunk::Done(x) => (None, x.clone(), false),
+                _ if named => return None,
+                Thunk::Tree(f, x, here) => (Some(tree_value(f, here)), tree_value(x, here), true),
+                Thunk::Pending(e, env) => match &**e {
+                    Expr::Var(n) => {
+                        named = true;
+                        (None, env.get(n)?, false)
+                    }
+                    Expr::App { f, a, ascribed: false, types: false, .. } => (Some(thunk(f, env)), thunk(a, env), false),
+                    _ => return self.counted(e, env).map(int),
+                },
+                _ => return None,
+            };
+            let next = match f {
+                None => x,
+                Some(f) if tree => {
+                    let x = self.reduced_or_later(&f, &x, left);
+                    *cell.borrow_mut() = Thunk::Done(x.clone());
+                    x
+                }
+                Some(f) => return self.reduced(&f, &x, left),
+            };
+            v = next;
         }
     }
 
@@ -4732,7 +4825,7 @@ impl Engine {
         let reads: Vec<_> = names.into_iter().map(|n| { let v = env.get(&n); (n, v) }).collect();
         // (No head yet, for a value whose code tells nothing until it is
         // computed, may be one later.)
-        let later = |v: &V| matches!(&**v, Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Deferred(_) | Thunk::Busy));
+        let later = |v: &V| matches!(&**v, Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Deferred(_) | Thunk::Apply(..) | Thunk::Tree(..) | Thunk::Busy));
         if head.is_none() && reads.iter().any(|(_, v)| v.as_ref().is_some_and(later)) {
             return None;
         }
@@ -5689,7 +5782,12 @@ impl Engine {
                         let mut binds = vec![];
                         for (p, a) in c.params.iter().zip(&args) {
                             let mut taken = binds.clone();
-                            if self.matches(p, a, &cf.env, &mut taken).unwrap_or(false) {
+                            // (A type past the budget is no reason: of_a_type.)
+                            let fits = match self.matches(p, a, &cf.env, &mut taken) {
+                                Err(e) if e.fault == Fault::TooDeep => return Err(e),
+                                fits => fits.unwrap_or(false),
+                            };
+                            if fits {
                                 binds = taken;
                                 continue;
                             }
@@ -5776,6 +5874,17 @@ impl Engine {
                         let (target, method, call) = (target.clone(), method.clone(), *call);
                         Ok(self.action(move |e| Ok(IoStep::Done(crate::p5::ask(e, &target, &method, &args, call)?))))
                     }
+                    // (S f g x is f x (g x), and K x y is x.)
+                    NativeKind::Tree(t, here) => Ok(Step::Val(match t {
+                        crate::sk::Tree::S => {
+                            let (g, x) = (args[1].clone(), args[2].clone());
+                            let fx = self.apply_value(&args[0], x.clone())?;
+                            self.apply_value(&fx, self.reduced_or_later(&g, &x, &mut REDUCTIONS.clone()))?
+                        }
+                        crate::sk::Tree::K => args[0].clone(),
+                        crate::sk::Tree::Elaborate(e) => Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Read(args[0].clone(), e.clone(), here.clone())), None)),
+                        _ => unreachable!("only a leaf is a native"),
+                    })),
                     NativeKind::Run(f) => {
                         let f = f.clone();
                         Ok(Step::Val(f(self, args)?))
@@ -6010,7 +6119,7 @@ impl Engine {
                             g = self.apply_value(&g, x)?;
                         }
                         // (Its value's outer layer, as a closure's body gives.)
-                        return Ok(Step::Val(self.force(&g)?));
+                        return Ok(Step::Val(self.reference(&g)?));
                     }
                 }
                 let child = parameters(env);
@@ -7562,6 +7671,10 @@ impl Engine {
         let Value::Cons(head, tail) = &**v else { return Ok(None) };
         let mut tail = tail.clone();
         for _ in 0..64 {
+            // (A tree reads a name by applying what gives it.)
+            if matches!(&*tail, Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Apply(..) | Thunk::Tree(..))) && self.is_type_value(head)? {
+                tail = self.reference(&tail)?;
+            }
             if Rc::ptr_eq(&tail, v) {
                 return Ok(if self.is_type_value(head)? { Some(head.clone()) } else { None });
             }
@@ -10067,7 +10180,7 @@ impl Engine {
             return Ok(());
         }
         c.unknown = false;
-        Err(mistyped("evaluating this type takes more steps or deeper calls than the check follows").hint("--check-budget=N gives it more steps; a type found by the run is Dynamic"))
+        Err(mistyped("evaluating this type takes more steps or deeper calls than the check follows").hint("--check-budget=N gives it more steps; a type found by the run is Dynamic").of(Fault::TooDeep))
     }
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
         self.of_a_type(t)?;
@@ -11629,7 +11742,10 @@ impl Engine {
                 // cycle "ab" is xs ++ cycle xs.)
                 let written_list = matches!(&*args[1], Value::Thunk(_, Some(w)) if matches!(&*w.expr, Expr::List { .. } | Expr::Str(_)));
                 // (Only a call may never end: what else follows is read now.)
-                let call = matches!(&*args[1], Value::Thunk(c, _) if matches!(&*c.borrow(), Thunk::Pending(e, _) if matches!(&**e, Expr::App { ascribed: false, .. } | Expr::Binop { .. })));
+                let call = matches!(&*args[1], Value::Thunk(c, _) if match &*c.borrow() {
+                    Thunk::Pending(e, _) | Thunk::Read(_, e, _) => matches!(&**e, Expr::App { ascribed: false, .. } | Expr::Binop { .. }),
+                    t => matches!(t, Thunk::Apply(..) | Thunk::Tree(..)),
+                });
                 if let Value::Str(..) = &*x {
                     if !ready(&args[1], 0) && call {
                         let text = self.text_of(&x)?;
@@ -14454,16 +14570,20 @@ enum HostSpec {
     // The clauses in the run's order for these arguments.
     Tries(Vec<Clause>, String),
     Fix,
+    // A form's own meaning, whatever a program calls so.
+    Own(crate::sk::Own),
 }
 struct EngineHost<'a> {
     engine: &'a mut Engine,
     env: Env,
-    specs: Vec<HostSpec>,
+    specs: Vec<(Rc<str>, HostSpec)>,
 }
 impl EngineHost<'_> {
     fn add(&mut self, spec: HostSpec) -> Rc<str> {
-        self.specs.push(spec);
-        format!("$host{}", self.specs.len() - 1).into()
+        // (Its own name: a leaf may be a function with a tree of its own.)
+        let name = crate::sk::fresh("$host");
+        self.specs.push((name.clone(), spec));
+        name
     }
 }
 impl crate::sk::Host for EngineHost<'_> {
@@ -14491,7 +14611,13 @@ impl crate::sk::Host for EngineHost<'_> {
                     types(head, out);
                     types(tail, out);
                 }
-                Pattern::Constr { args, .. } => args.iter().for_each(|q| types(q, out)),
+                // (The head of f x is what is taken apart: t1 1 t2.)
+                Pattern::Constr { tag, args, head, .. } => {
+                    if *head {
+                        out.push(tag.clone());
+                    }
+                    args.iter().for_each(|q| types(q, out));
+                }
                 Pattern::Guarded { value, .. } | Pattern::TypeBind { value, .. } => types(value, out),
                 _ => {}
             }
@@ -14545,18 +14671,21 @@ impl crate::sk::Host for EngineHost<'_> {
     fn fix(&mut self) -> Rc<str> {
         self.add(HostSpec::Fix)
     }
+    fn own(&mut self, form: crate::sk::Own) -> Rc<str> {
+        self.add(HostSpec::Own(form))
+    }
+}
+// f x, applied when it is read.
+fn later(f: &V, x: &V) -> V {
+    Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Apply(f.clone(), x.clone())), None))
 }
 fn run_native(arity: usize, f: impl Fn(&mut Engine, Vec<V>) -> Result<V> + 'static) -> V {
     Rc::new(Value::Native(Native { kind: NativeKind::Run(Rc::new(f)), arity }, vec![]))
 }
 // A pattern matched against the last of args, the names before it the others.
 fn host_match(e: &mut Engine, p: &Pattern, before: &[Rc<str>], env: &Env, args: &[V]) -> Result<Option<Vec<(Rc<str>, V)>>> {
-    let here = scope(Some(env), false);
-    for (n, x) in before.iter().zip(args) {
-        here.set(n, x.clone());
-    }
-    let mut binds = vec![];
-    Ok(e.matches(p, args.last().unwrap(), &here, &mut binds)?.then_some(binds))
+    let mut binds: Vec<_> = before.iter().cloned().zip(args.iter().cloned()).collect();
+    Ok(e.matches(p, args.last().unwrap(), env, &mut binds)?.then(|| binds.split_off(before.len())))
 }
 fn host_value(spec: &HostSpec, env: &Env) -> V {
     let env = env.clone();
@@ -14575,12 +14704,20 @@ fn host_value(spec: &HostSpec, env: &Env) -> V {
                 let order = e.clause_sequence(&cf, values)?;
                 let message = failure.clone();
                 let failed: V = deferred(move |_| Err(runtime(message)));
-                Ok(order.into_iter().rev().fold(failed, |rest, n| {
-                    let attempt = tried[n].clone();
-                    deferred(move |e| e.apply_value(&attempt, rest))
-                }))
+                Ok(order.into_iter().rev().fold(failed, |rest, n| later(&tried[n], &rest)))
             })
         }
+        HostSpec::Own(crate::sk::Own::Cons) => run_native(2, |_, args| Ok(Rc::new(Value::Cons(args[0].clone(), args[1].clone())))),
+        HostSpec::Own(crate::sk::Own::Record) => Rc::new(Value::Native(Native { kind: NativeKind::Named("intrinsics.record".into()), arity: 1 }, vec![])),
+        HostSpec::Own(crate::sk::Own::Truthy) => run_native(2, |e, args| {
+            let holds = e.truthy(&args[0])?;
+            e.builtin_get(&boolean(holds), args[1].clone())
+        }),
+        HostSpec::Own(crate::sk::Own::Field(name)) => run_native(1, move |e, args| {
+            let here = scope(Some(&env), false);
+            here.set("it", args[0].clone());
+            e.eval(&rc(Expr::RecordAccess { rec: var("it"), field: name.clone(), argument: None, scoped: false }), &here)
+        }),
         // (fix f is f (fix f), the one value: a cycle, shared.)
         HostSpec::Fix => run_native(1, |_, args| {
             let f = args[0].clone();
@@ -14597,28 +14734,14 @@ fn host_value(spec: &HostSpec, env: &Env) -> V {
 }
 fn tree_value(t: &crate::sk::Tree, here: &Env) -> V {
     use crate::sk::Tree;
+    let leaf = |arity| Rc::new(Value::Native(Native { kind: NativeKind::Tree(t.clone(), here.clone()), arity }, vec![]));
     match t {
         Tree::Leaf(e) => thunk(e, here),
         Tree::Name(n) => thunk(&var(n), here),
-        // (S f g x is f x (g x), and K x y is x.)
-        Tree::S => run_native(3, |e, args| {
-            let (f, g, x) = (args[0].clone(), args[1].clone(), args[2].clone());
-            let fx = e.apply_value(&f, x.clone())?;
-            e.apply_value(&fx, deferred(move |e| e.apply_value(&g, x)))
-        }),
-        Tree::K => run_native(2, |_, args| Ok(args[0].clone())),
-        Tree::Elaborate(e) => {
-            let (e, here) = (e.clone(), here.clone());
-            run_native(1, move |_, args| Ok(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Read(args[0].clone(), e.clone(), here.clone())), None))))
-        }
-        Tree::App(f, a) => {
-            let (f, a, here) = (f.clone(), a.clone(), here.clone());
-            deferred(move |e| {
-                let g = tree_value(&f, &here);
-                let x = tree_value(&a, &here);
-                e.apply_value(&g, x)
-            })
-        }
+        Tree::S => leaf(3),
+        Tree::K => leaf(2),
+        Tree::Elaborate(_) => leaf(1),
+        Tree::App(f, a) => Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tree(f.clone(), a.clone(), here.clone())), None)),
     }
 }
 
