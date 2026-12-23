@@ -2562,8 +2562,8 @@ impl Engine {
 
     // Clauses are tried most specific first: one whose patterns match only
     // values another's match goes before it, wherever either was written;
-    // patterns neither of which contains the other keep their order
-    //. Each clause's place.
+    // patterns neither of which contains the other keep their order. Each
+    // clause's place.
     pub fn clause_places(&mut self, clauses: &[Clause], env: &Env) -> Result<Vec<usize>> {
         let mut places = vec![0; clauses.len()];
         let mut left: Vec<usize> = (0..clauses.len()).collect();
@@ -13736,10 +13736,10 @@ const SPENT: &str = "the check's budget is spent here";
 fn spent(e: &Error) -> bool {
     e.message == SPENT
 }
-// How far a static run goes in each statement before what it computes is
-// left to the run (--check-budget=N; u64::MAX, from none, for no limit).
 // The steps of the check's budget an action takes.
 const ACTION_STEPS: u64 = 100;
+// How far a static run goes in each statement before what it computes is
+// left to the run (--check-budget=N; u64::MAX, from none, for no limit).
 pub static CHECK_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2_000_000);
 fn check_steps() -> Option<u64> {
     let n = CHECK_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
@@ -13750,8 +13750,6 @@ fn takes_any(t: &Value) -> bool {
     matches!(t, Value::Type(u) if u.arguments.is_empty() && (lower(&u.name) || &*u.name == "_"))
 }
 const PROBE_STEPS: u64 = 100_000;
-// A failure of a value (its length, its range, a call that fails on it),
-// which one path's choices may cause, as opposed to a type's.
 // Whether a failure is one of the program's types, or of a value every value
 // like it has (its length, its range): code that is not run, or is run on what
 // is not known, is reported for these alone.
@@ -13800,6 +13798,8 @@ fn shown_failure(e: &Error) -> bool {
         || m.starts_with("a list has no field ") && m.ends_with(": association lookup expects [string,value] pairs")
         || m == "head of empty list" || m == "tail of empty list"
 }
+// A failure of a value (its length, its range, a call that fails on it),
+// which one path's choices may cause, as opposed to a type's.
 fn value_failure(m: &str) -> bool {
     m.starts_with("length mismatch:") || m.contains(" is not in ") || m.starts_with("value out of range for ")
         || m.ends_with(" cannot represent a negative integer") || m.starts_with("lossy conversion to Int")

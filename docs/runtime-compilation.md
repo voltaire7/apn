@@ -120,11 +120,9 @@ How the snapshot answers the questions above, for now:
 
 ## Plan
 
-1. Done as a prototype on the TypeScript interpreter, now removed: the
-   program a captured snapshot, with Deno's runtime as the executable's.
-2. Done as a prototype: native executables with the Rust interpreter, its
+1. Done as a prototype: native executables with the Rust interpreter, its
    runtime with the program's snapshot; a target platform is the runtime
    built for it. Still to decide: refusing what cannot travel when `compile`
    runs, checking what it captures, and `apn --html` (WebAssembly) as a
    `compile` target.
-3. Generating native code, if ever, after that.
+2. Generating native code, if ever, after that.

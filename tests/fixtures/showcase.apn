@@ -1,6 +1,5 @@
 # A regression program: the feature showcase before examples/features.apn
-# became a tour. tests/semantics-test.ts checks and runs it; each "# =>"
-# comment is the output its line prints.
+# became a tour. Each "# =>" comment is the output its line prints.
 
 # ---------------------------------------------------------
 # 1. DATA TYPES (variants / ADTs)
@@ -811,7 +810,7 @@ editable 1 = editable 0 + 1
 print editable               # => [10,11,30]
 
 # ---------------------------------------------------------
-# 16b. EVALUATION CONTRACT (see docs/semantics.md and tests/semantics-test.ts)
+# 16b. EVALUATION CONTRACT (see docs/semantics.md)
 #    Pure values are lazy and computed once; effects are IO actions, which
 #    only statements and <- bindings run (section 17b).
 # ---------------------------------------------------------
@@ -838,7 +837,6 @@ print (take 4 (filter (n -> n % 2 == 0) [0..])) # => [0,2,4,6]
 # In the REPL, entering ones or fibs streams until Ctrl+C.
 # Invalid cons: x = x:1; x reports "cons tail expected a list, got int".
 # A self-containing list (x = [x]; print x) reports a cyclic nested value.
-# These expected failures are asserted in tests/semantics-test.ts.
 # Files use explicit print/emit for output; don't run unbounded output here.
 # Unproductive x = x waits until Ctrl+C; invalid numeric conversions still error.
 
@@ -849,7 +847,6 @@ print (12345678901234567890 * 12345678901234567890)
 print (take 3 [9007199254740993..])
 # => [9007199254740993,9007199254740994,9007199254740995]
 print (foldl (_, b -> b) 0 (take 101 fibs)) # => 354224848179261915075 (F100)
-# tests/bigint-test.ts checks F1500 beyond the old floating-point overflow.
 
 # ---------------------------------------------------------
 # 17. EXIT, LOAD & HALT

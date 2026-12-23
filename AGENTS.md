@@ -247,7 +247,6 @@ Read the relevant doc and its tests before changing an area:
 | Lambda calculus, `--sk` | `docs/lambda.md`, `docs/lambda-plan.md` | `lambda`, `sk`; `sk.rs`'s test |
 | Runtime compilation (`compile`, prototype) | `docs/runtime-compilation.md` | `compile`; also run `python3 tests/compile-test.py` |
 
-Per-feature invariants (record keys, eager `<-` binding, tail calls, `[..]`/
-`import`, resources, dotted patterns, selection assignment, and more)
-are in `docs/implementation-notes.md`, each with the tests that guarded it
-(their sessions are the corpus file of the same name).
+Constraints that several parts of the interpreter keep together are in
+`docs/implementation-notes.md`, by area, each with the corpus files that guard
+them.

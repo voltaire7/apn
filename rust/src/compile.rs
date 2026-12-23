@@ -238,9 +238,6 @@ fn options(e: &mut Engine, v: &V) -> Result<(String, String)> {
         }
         _ => return Err(runtime("compile's options are a record, as in [name = \"demo\"]")),
     }
-    if target == "js" {
-        return Err(runtime("compile's target \"js\" went with the TypeScript interpreter").hint("use \"native\" or a platform triple, as in aarch64-apple-darwin"));
-    }
     Ok((name, target))
 }
 

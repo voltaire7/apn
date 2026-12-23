@@ -1,4 +1,4 @@
-// p5.js sketches (docs/p5.md, src/p5.ts): the fields of a sketch's p and of
+// p5.js sketches (docs/p5.md): the fields of a sketch's p and of
 // the objects p5 makes, and how APN values cross to the page's p5 and back.
 // The page (web/runtime.js) holds the p5 objects; APN holds each as a record
 // whose methods ask the page (a handle), or, for one p5Object describes, how

@@ -9,7 +9,7 @@ metaEval "x = 1 :: x; take 6 x"                          # [1,1,1,1,1,1]
 
 The reader, lexical environments, recursive bindings, closure representation,
 and evaluation rules are written in APN. The object program is never passed to
-the TypeScript parser or evaluator. This implements a self-interpreting **core
+the host's parser or evaluator. This implements a self-interpreting **core
 subset** of APN; it is not a replacement for the entire host implementation.
 
 ## Reproduce the self-evaluation proof
@@ -23,9 +23,8 @@ apn --corpus metacircular.jsonl
 
 The self-evaluation demo prints `42` three times. It reads the actual
 `lib/std/meta/evaluator.apn` file as plain text with `readFile` (the path is its
-first argument, defaulting to the repository-relative one); the small
-TypeScript driver only supplies the absolute path. All parsing and evaluation
-happens in APN:
+first argument, defaulting to the repository-relative one). All parsing and
+evaluation happens in APN:
 
 1. The APN reader (`metaParse`) turns the evaluator's source into ordinary APN lists.
 2. `meEval` evaluates those definitions, constructing an interpreted `meEval`.
