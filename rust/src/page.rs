@@ -272,15 +272,19 @@ fn interpreter() -> std::result::Result<String, String> {
 }
 
 fn program_json(program: &Program) -> String {
-    script_json(&format!("{{\"source\":{},\"modules\":{}}}", quote(&program.source), object(&program.modules)))
+    format!("{{\"source\":{},\"modules\":{}}}", quote(&program.source), object(&program.modules))
 }
-fn program_page(program: &Program, wasm: &str) -> String {
-    format!("<!doctype html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>APN application</title><style>{PAGE_STYLE}</style><body><div id=\"app\"></div><pre id=\"apn-error\" role=\"alert\" hidden></pre><script id=\"apn-program\" type=\"application/json\">{}</script><script id=\"apn-wasm\" type=\"text/plain\">{wasm}</script><script type=\"module\">{}</script></body></html>\n", program_json(program), script_text(RUNTIME))
+fn program_page(program: &str, wasm: &str) -> String {
+    format!("<!doctype html>\n<html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>APN application</title><style>{PAGE_STYLE}</style><body><div id=\"app\"></div><pre id=\"apn-error\" role=\"alert\" hidden></pre><script id=\"apn-program\" type=\"application/json\">{}</script><script id=\"apn-wasm\" type=\"text/plain\">{wasm}</script><script type=\"module\">{}</script></body></html>\n", script_json(program), script_text(RUNTIME))
 }
 
 pub fn build_html(source: &Path, output: &Path) -> std::result::Result<(), String> {
-    let program = checked_program(source)?;
-    let page = program_page(&program, &interpreter()?);
+    build_snapshot(&program_json(&checked_program(source)?), output)
+}
+// The page of a program bundled as JSON: a source the page runs, or a
+// snapshot whose entry it shows (compile.rs).
+pub fn build_snapshot(program: &str, output: &Path) -> std::result::Result<(), String> {
+    let page = program_page(program, &interpreter()?);
     std::fs::write(output, page).map_err(|e| format!("error: cannot write {}: {e}", output.display()))
 }
 
@@ -330,6 +334,6 @@ pub fn build_site(folder: &Path, output: &Path) -> std::result::Result<(), Strin
     let editor = EDITOR_PAGE.replacen("/*SITE*/", &site, 1).replacen("/*RUNTIME*/", &script_text(RUNTIME), 1)
         .replacen("/*EDITOR*/", &script_text(EDITOR), 1).replacen("/*WASM*/", &wasm, 1);
     let write = |name: &str, text: String| std::fs::write(output.join(name), text).map_err(|e| format!("error: cannot write {}: {e}", output.join(name).display()));
-    write("index.html", program_page(&index, &wasm))?;
+    write("index.html", program_page(&program_json(&index), &wasm))?;
     write("editor.html", editor)
 }

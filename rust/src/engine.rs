@@ -329,11 +329,27 @@ impl Engine {
 
     // A program checked without running it (apn --check).
     pub fn check_only(&mut self, source: &str) -> Result<()> {
-        let program = parser::parse(source)?;
+        self.check_alone(&parser::parse(source)?)
+    }
+    // An expression checked so in the program's scope.
+    pub fn check_expression(&mut self, e: &E) -> Result<()> {
+        self.check_alone(&parser::Program { statements: vec![TopLevel::Expr(e.clone())], fixities: Default::default() })
+    }
+    fn check_alone(&mut self, program: &parser::Program) -> Result<()> {
         self.run_follows = false;
-        let r = self.check(&program);
+        let r = self.check(program);
         self.run_follows = true;
         r
+    }
+    // f as a check does it, performing nothing; what it cannot know ends it.
+    pub fn statically(&mut self, f: impl FnOnce(&mut Engine) -> Result<()>) -> Result<()> {
+        self.checking = Some(Checking::default());
+        self.run_follows = false;
+        let r = f(self);
+        let r = self.reported(r);
+        self.run_follows = true;
+        self.checking = None;
+        r.map_err(|e| self.type_error(e.clone()).unwrap_or(e))
     }
     // A program run in this engine's scope: its value, its last statement's.
     pub fn run(&mut self, source: &str) -> Result<V> {
@@ -364,7 +380,6 @@ impl Engine {
     // gave instead of running m (a recorded failure is raised where the name
     // is used); one recorded gives nothing for runs again; any other action
     // is not run.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn replay(&mut self, source: &str, recorded: &dyn Fn(&str) -> Option<std::result::Result<String, String>>) -> Result<()> {
         let program = parser::parse(source)?;
         let mut env = self.program.clone();
@@ -383,10 +398,10 @@ impl Engine {
                     for (n, g) in names.into_iter().zip(given) {
                         let value = match g.unwrap() {
                             Ok(text) => {
-                                let e = crate::compile::data_expression(&text)?;
+                                let e = crate::snapshot::data_expression(&text)?;
                                 thunk(&e, &env)
                             }
-                            Err(reason) => deferred(move |_| Err(runtime(reason))),
+                            Err(reason) => deferred(move |_| Err(mistyped(reason))),
                         };
                         binds.push((n, value));
                     }
@@ -456,7 +471,8 @@ impl Engine {
         let mut result = self.reported(result);
         // (Then each value the program binds that nothing read, and each
         // function the run did not call, run on what it cannot know: its
-        // parameters.)
+        // parameters. No run follows these, so their input is not known.)
+        let follows = std::mem::replace(&mut self.run_follows, false);
         if result.is_ok() {
             let r = self.check_unforced(&env, &outer);
             result = self.reported(r);
@@ -471,6 +487,7 @@ impl Engine {
             let r = self.probe_contract(&f, &from);
             result = self.reported(r);
         }
+        self.run_follows = follows;
         // (Then every name the program reads, run or not, must be bound.)
         let result = result.and_then(|()| {
             if self.checking.as_ref().is_some_and(|c| c.unknown) {

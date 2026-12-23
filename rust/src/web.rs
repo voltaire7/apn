@@ -144,16 +144,12 @@ impl Page {
     }
     fn start_app(&mut self, program: &V) -> Result<()> {
         let e = &mut self.engine;
-        let (tag, fields) = match &*e.force(program)? {
-            Value::Variant { tag, fields, .. } => (tag.clone(), fields.clone()),
-            _ => return fail("main must be a view or a browser program (browser.sandbox or browser.element)"),
-        };
+        let program = e.force(program)?;
+        let tag = crate::snapshot::page_tag(&program)?;
+        let Value::Variant { fields, .. } = &*program else { unreachable!() };
         if matches!(&*tag, "HtmlText" | "HtmlElement" | "HtmlSketch") {
             self.app = Some(App { model: nil(), update: nil(), view: nil(), subscriptions_of: None, fixed: Some(program.clone()), handlers: vec![], subscriptions: vec![] });
             return Ok(());
-        }
-        if !matches!(&*tag, "BrowserSandbox" | "BrowserElement") {
-            return fail("main must be a view or a browser program (browser.sandbox or browser.element)");
         }
         let element = &*tag == "BrowserElement";
         let what = if element { "element" } else { "sandbox" };
@@ -526,7 +522,7 @@ pub extern "C" fn apn_result_ptr() -> *const u8 {
     RESULT.with(|r| r.borrow().as_ptr())
 }
 
-// Start a program: the JSON {source, modules} a build bundled. The answer:
+// Start a program: the JSON a build bundled, {source, modules} or a snapshot. The answer:
 // {"kind": "app"}, {"kind": "sketch", "sketch": n}, or {"error": ...}.
 #[no_mangle]
 pub extern "C" fn apn_start(ptr: *mut u8, len: usize) -> usize {
@@ -545,27 +541,22 @@ pub extern "C" fn apn_start(ptr: *mut u8, len: usize) -> usize {
 }
 fn start(payload: &str) -> Result<String> {
     let p = page();
-    let given = json::parse(payload).map_err(|m| runtime(format!("a program's bundle: {m}")))?;
-    let source = given.get("source").and_then(|s| s.str()).unwrap_or("").to_string();
-    let mut modules = BTreeMap::new();
-    if let Some(Json::Obj(entries)) = given.get("modules") {
-        for (k, v) in entries {
-            modules.insert(k.clone(), v.str().unwrap_or("").to_string());
-        }
-    }
-    p.engine.files.bundle = Some(Rc::new(modules));
-    p.engine.source_dir = "/app".into();
-    p.engine.program_dir = "/app".into();
-    p.engine.echo = true;
+    let given = crate::snapshot::read(payload)?;
     p.engine.file = true;
-    p.engine.run(&source)?;
-    let main = p.engine.bound_value("main").ok_or_else(|| runtime("APN browser app must define main"))?;
+    // (A snapshot compile wrote shows its entry; a source runs, and shows main.)
+    let main = if given.get("entry").is_some() {
+        let entry = crate::snapshot::restore(&mut p.engine, &given)?;
+        let scope = p.engine.program_scope();
+        p.engine.eval(&entry, &scope)?
+    } else {
+        crate::snapshot::open(&mut p.engine, &given);
+        p.engine.run(given.get("source").and_then(|s| s.str()).unwrap_or(""))?;
+        p.engine.bound_value("main").ok_or_else(|| runtime("APN browser app must define main"))?
+    };
     let value = p.engine.force(&main)?;
-    if let Value::Variant { tag, .. } = &*value {
-        if &**tag == "P5Sketch" {
-            p.sketches = vec![value.clone()];
-            return Ok("{\"kind\":\"sketch\",\"sketch\":0}".into());
-        }
+    if &*crate::snapshot::page_tag(&value)? == "P5Sketch" {
+        p.sketches = vec![value.clone()];
+        return Ok("{\"kind\":\"sketch\",\"sketch\":0}".into());
     }
     p.start_app(&value)?;
     Ok("{\"kind\":\"app\"}".into())

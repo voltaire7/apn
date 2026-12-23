@@ -9,6 +9,8 @@ open counter.html
 ```
 
 `apn examples/browser/counter.apn` only evaluates its definitions and exits.
+A program can also write a page itself, with what it computed:
+[`compile`](runtime-compilation.md) with `target = "browser"`.
 The `--html` command embeds the APN interpreter, source, standard modules, and
 the local modules the program imports and the files it loads by a literal path
 (`load "helpers"`), with what those import and load in turn, into one HTML

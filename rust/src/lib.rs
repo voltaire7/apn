@@ -47,6 +47,7 @@ pub mod printer;
 pub mod repl;
 pub mod show;
 pub mod sk;
+pub mod snapshot;
 pub mod style;
 pub mod value;
 #[cfg(not(target_arch = "wasm32"))]

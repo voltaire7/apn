@@ -415,7 +415,7 @@ class Sketch {
 try {
     const bytes = Uint8Array.from(atob(document.getElementById("apn-wasm").textContent), c => c.charCodeAt(0));
     wasm = (await WebAssembly.instantiate(bytes, imports)).instance.exports;
-    const started = ask("apn_start", ...put(JSON.stringify({ source: payload.source, modules: payload.modules })));
+    const started = ask("apn_start", ...put(document.getElementById("apn-program").textContent));
     if (started.kind === "sketch") new Sketch(root, started.sketch);
     else { changed(); draw(); }
 } catch (error) { report(error); }

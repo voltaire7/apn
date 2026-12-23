@@ -1,23 +1,22 @@
-// compile entry opts (docs/runtime-compilation.md): an executable that runs
-// entry, built by cargo: this crate, the interpreter, with a snapshot of the
+// compile entry opts (docs/runtime-compilation.md): an executable, or a
+// browser page, that runs entry: the interpreter with a snapshot of the
 // program. The snapshot holds the program's source (each run that
-// succeeded), the files it reads (the standard library and its folder, as a
-// browser page bundles them), what each x <- m at its top gave, each cell's
-// contents, and the entry as written. The executable runs the definitions
-// again, which give the values they gave (only actions have effects), binds
-// what the actions gave instead of running them, puts the cells' contents
-// back, and runs the entry with its own arguments.
+// succeeded), the files it reads (the standard library and its folder, as
+// apn --html bundles them), what each x <- m at its top gave, each cell's
+// contents, and the entry as written; snapshot.rs reads it back.
 //
 // What an action gave travels as data, written as the expression that makes
 // it. One holding a function or an action (a module, std <- import "std")
-// is no data: its statement runs again in the executable. One that cannot
-// be written (an endless list, a C pointer, a cell inside it) is an error
-// where the executable uses it, not when compile runs.
+// is no data: its statement runs again. One that cannot be written (an
+// endless list, a C pointer, a cell inside it) fails where it is used, which
+// the static check of the entry, run on the snapshot before anything is
+// built, finds.
 
-use crate::ast::{TopLevel, E};
+use crate::ast::TopLevel;
 use crate::engine::Engine;
 use crate::error::{runtime, Result};
-use crate::json::{self, Json};
+use crate::json::Json;
+use crate::snapshot::{self, data_expression};
 use crate::value::*;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -30,17 +29,8 @@ const CAPTURE_STEPS: u64 = 1_000_000;
 enum Unfit {
     // A function or an action is in it: its statement runs again.
     Code,
-    // It cannot be written: using it in the executable fails, saying why.
+    // It cannot be written: using it fails, saying why.
     Other(String),
-}
-
-// A snapshot's expression read back.
-pub fn data_expression(text: &str) -> Result<E> {
-    let program = crate::parser::parse(text)?;
-    match program.statements.into_iter().next() {
-        Some(TopLevel::Expr(e)) => Ok(e),
-        _ => Err(runtime("a snapshot this runtime cannot read")),
-    }
 }
 
 // The expression that makes v, when v is data.
@@ -100,13 +90,13 @@ fn source_of(e: &mut Engine, v: &V, depth: usize) -> std::result::Result<String,
     })
 }
 
-// A value written as data (Ok), its reason as a failure the executable
-// raises (Err), or None when it holds code.
+// A value written as data (Ok), its reason as the failure using it is
+// (Err), or None when it holds code.
 fn recorded(e: &mut Engine, name: &str, v: &V) -> Option<std::result::Result<String, String>> {
     match e.with_steps(CAPTURE_STEPS, |e| source_of(e, v, 0)) {
         Ok(text) => Some(Ok(text)),
         Err(Unfit::Code) => None,
-        Err(Unfit::Other(why)) => Some(Err(format!("{name} cannot travel to the executable: it is {why}"))),
+        Err(Unfit::Other(why)) => Some(Err(format!("{name} cannot be compiled: it is {why}"))),
     }
 }
 
@@ -153,7 +143,7 @@ fn outcome(r: &std::result::Result<String, String>) -> Json {
 }
 
 // The snapshot of the program e ran, entry the value compile was given.
-fn snapshot(e: &mut Engine, entry: &V) -> Result<String> {
+fn snapshot_of(e: &mut Engine, entry: &V) -> Result<String> {
     let scope = e.program_scope();
     let mut eager = vec![];
     let mut names = vec![];
@@ -190,8 +180,8 @@ fn snapshot(e: &mut Engine, entry: &V) -> Result<String> {
     for (path, contents) in held {
         let r = match e.with_steps(CAPTURE_STEPS, |e| source_of(e, &contents, 0)) {
             Ok(text) => Ok(text),
-            Err(Unfit::Code) => Err(format!("the cell {} cannot travel to the executable: it holds a function or an action", path.join("."))),
-            Err(Unfit::Other(why)) => Err(format!("the cell {} cannot travel to the executable: it holds {why}", path.join("."))),
+            Err(Unfit::Code) => Err(format!("the cell {} cannot be compiled: it holds a function or an action", path.join("."))),
+            Err(Unfit::Other(why)) => Err(format!("the cell {} cannot be compiled: it holds {why}", path.join("."))),
         };
         cell_list.push(Json::Arr(vec![Json::Arr(path.into_iter().map(Json::Str).collect()), outcome(&r)]));
     }
@@ -212,9 +202,8 @@ fn snapshot(e: &mut Engine, entry: &V) -> Result<String> {
     let directory = if e.program_dir.as_os_str().is_empty() { Path::new(".").to_path_buf() } else { e.program_dir.clone() };
     let files = crate::page::bundle_program(&e.sources.join("\n"), &directory)?;
     let mut top = BTreeMap::new();
-    top.insert("apn".into(), Json::Num(1.0));
     top.insert("sources".into(), Json::Arr(e.sources.iter().cloned().map(Json::Str).collect()));
-    top.insert("files".into(), Json::Obj(files.into_iter().map(|(k, v)| (k, Json::Str(v))).collect()));
+    top.insert("modules".into(), Json::Obj(files.into_iter().map(|(k, v)| (k, Json::Str(v))).collect()));
     top.insert("recorded".into(), Json::Obj(kept));
     top.insert("cells".into(), Json::Arr(cell_list));
     top.insert("entry".into(), Json::Str(entry_text));
@@ -241,11 +230,46 @@ fn options(e: &mut Engine, v: &V) -> Result<(String, String)> {
     Ok((name, target))
 }
 
-// compile entry opts, run: the executable written where name says.
+// compile entry opts, run: the executable or page written where name says.
 pub fn compile(e: &mut Engine, entry: &V, opts: &V) -> Result<()> {
     let (name, target) = options(e, opts)?;
-    let text = snapshot(e, entry)?;
-    build(&text, &name, &target).map_err(|why| runtime(format!("compile could not build '{name}': {why}")))
+    let text = snapshot_of(e, entry)?;
+    let browser = target == "browser";
+    if e.checked {
+        check(&text, browser)?;
+    }
+    if browser { crate::page::build_snapshot(&text, Path::new(&suffixed(&name, ".html"))) } else { build(&text, &name, &target) }
+        .map_err(|why| runtime(format!("compile could not build '{name}': {why}")))
+}
+fn suffixed(name: &str, suffix: &str) -> String {
+    if name.ends_with(suffix) { name.to_string() } else { format!("{name}{suffix}") }
+}
+
+// The entry checked as what is built will run it: the snapshot restored in
+// an engine of its own, where nothing is performed, and the entry run there
+// statically. So a mistake in it, or a value it uses that cannot travel, is
+// compile's error.
+fn check(text: &str, browser: bool) -> Result<()> {
+    let given = snapshot::read(text)?;
+    let mut engine = Engine::new(false)?;
+    let mut entry = None;
+    engine.statically(|e| {
+        entry = Some(snapshot::restore(e, &given)?);
+        Ok(())
+    })?;
+    let Some(entry) = entry else { return Ok(()) };
+    engine.check_expression(&entry)?;
+    engine.statically(|e| {
+        let v = e.eval(&entry, &e.program_scope())?;
+        let v = e.force(&v)?;
+        if browser {
+            return snapshot::page_tag(&v).map(|_| ());
+        }
+        match &*v {
+            Value::Io(_) | Value::Pending(_) => Ok(()),
+            _ => Err(crate::error::mistyped("compile's entry must be an action, as main is; a page needs [target = \"browser\"]")),
+        }
+    })
 }
 
 fn build(snapshot: &str, name: &str, target: &str) -> std::result::Result<(), String> {
@@ -275,7 +299,7 @@ fn build(snapshot: &str, name: &str, target: &str) -> std::result::Result<(), St
         let windows = if target == "native" { cfg!(windows) } else { target.contains("windows") };
         let file = if windows { "apn-executable.exe" } else { "apn-executable" };
         let built = if target == "native" { target_dir.join("release").join(file) } else { target_dir.join(target).join("release").join(file) };
-        let output = if windows && !name.ends_with(".exe") { format!("{name}.exe") } else { name.to_string() };
+        let output = if windows { suffixed(name, ".exe") } else { name.to_string() };
         std::fs::copy(&built, &output).map_err(|e| format!("cannot write {output}: {e}"))?;
         Ok(())
     })();
@@ -285,78 +309,24 @@ fn build(snapshot: &str, name: &str, target: &str) -> std::result::Result<(), St
 
 // The executable's main: its snapshot run on the interpreter's large stack.
 pub fn executable(snapshot: &'static str) -> i32 {
-    let worker = std::thread::Builder::new().stack_size(4 << 30).spawn(move || run_snapshot(snapshot)).expect("a thread for the interpreter");
+    let worker = std::thread::Builder::new().stack_size(crate::STACK).spawn(move || run_snapshot(snapshot)).expect("a thread for the interpreter");
     worker.join().unwrap_or(101)
 }
 
 fn run_snapshot(text: &str) -> i32 {
-    match restore_and_run(text) {
-        Ok(()) => 0,
+    let run = || {
+        let given = snapshot::read(text)?;
+        let mut engine = Engine::new(false)?;
+        engine.args = std::env::args().skip(1).collect();
+        let entry = snapshot::restore(&mut engine, &given)?;
+        let action = engine.eval(&entry, &engine.program_scope())?;
+        engine.run_io(action)
+    };
+    match run() {
+        Ok(_) => 0,
         Err(e) => {
             eprintln!("{}", crate::cli::format_error(&e, None, std::io::IsTerminal::is_terminal(&std::io::stderr())));
             1
         }
     }
-}
-
-fn restore_and_run(text: &str) -> Result<()> {
-    let snap = json::parse(text).map_err(|m| runtime(format!("a snapshot this runtime cannot read: {m}")))?;
-    let mut engine = Engine::with_prelude(false, true)?;
-    let files: BTreeMap<String, String> = match snap.get("files") {
-        Some(Json::Obj(m)) => m.iter().filter_map(|(k, v)| v.str().map(|s| (k.clone(), s.to_string()))).collect(),
-        _ => BTreeMap::new(),
-    };
-    engine.files.bundle = Some(Rc::new(files));
-    engine.source_dir = "/app".into();
-    engine.program_dir = "/app".into();
-    engine.echo = true;
-    engine.args = std::env::args().skip(1).collect();
-    let outcome = |j: &Json| -> std::result::Result<String, String> {
-        match (j.get("value").and_then(|v| v.str()), j.get("unfit").and_then(|v| v.str())) {
-            (Some(text), _) => Ok(text.to_string()),
-            (_, Some(why)) => Err(why.to_string()),
-            _ => Err("a snapshot this runtime cannot read".into()),
-        }
-    };
-    let kept: BTreeMap<String, std::result::Result<String, String>> = match snap.get("recorded") {
-        Some(Json::Obj(m)) => m.iter().map(|(k, v)| (k.clone(), outcome(v))).collect(),
-        _ => BTreeMap::new(),
-    };
-    if let Some(Json::Arr(sources)) = snap.get("sources") {
-        for s in sources {
-            engine.replay(s.str().unwrap_or(""), &|n| kept.get(n).cloned())?;
-        }
-    }
-    let scope = engine.program_scope();
-    if let Some(Json::Arr(list)) = snap.get("cells") {
-        for c in list {
-            let Json::Arr(parts) = c else { continue };
-            let (Some(Json::Arr(path)), Some(value)) = (parts.first(), parts.get(1)) else { continue };
-            let path: Vec<&str> = path.iter().filter_map(|p| p.str()).collect();
-            let Some(mut v) = path.first().and_then(|n| scope.get(n)) else { continue };
-            for k in &path[1..] {
-                let x = engine.force(&v)?;
-                let Value::Record(fields) = &*x else { break };
-                let Some((_, f)) = fields.iter().find(|(n, _)| &**n == *k) else { break };
-                v = f.clone();
-            }
-            // (The cell itself, not what it holds.)
-            let x = engine.reference(&v)?;
-            if let Value::Mutable(cell) = &*x {
-                let contents = match outcome(value) {
-                    Ok(text) => {
-                        let e = data_expression(&text)?;
-                        let made = engine.eval(&e, &scope)?;
-                        engine.force(&made)?
-                    }
-                    Err(why) => deferred(move |_| Err(runtime(why))),
-                };
-                *cell.borrow_mut() = contents;
-            }
-        }
-    }
-    let entry = data_expression(snap.get("entry").and_then(|e| e.str()).unwrap_or(""))?;
-    let action = engine.eval(&entry, &scope)?;
-    engine.run_io(action)?;
-    Ok(())
 }

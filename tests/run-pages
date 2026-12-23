@@ -33,9 +33,16 @@ failed=0
 recorded="$BUILD/recorded"
 : > "$recorded"
 cd "$ROOT"
+APN="$PWD/apn"
 for source in examples/elm/*.apn examples/browser/*.apn; do
     if grep -qE 'random|std\.\[[^]]*\b(time|http)\b|\b(time|http)\b[^=]*\] = std|std[./](time|http)' "$source"; then continue; fi
-    ./apn --html "$source" "$BUILD/page.html" >/dev/null
+    # (The counter's page as compile writes it, the same.)
+    if [ "$source" = examples/browser/counter.apn ]; then
+        { cat "$source"; echo 'compile main [name = "page", target = "browser"]'; } > "$BUILD/counter.apn"
+        (cd "$BUILD" && "$APN" counter.apn)
+    else
+        ./apn --html "$source" "$BUILD/page.html" >/dev/null
+    fi
     expected="$(grep -F "$source: " "$EXPECTED" 2>/dev/null | head -n 1 | cut -d' ' -f2-)" || true
     # (A page read before its scripts finished is read again, four times at
     # most; recording keeps the fullest reading, a page only adding as it loads.)

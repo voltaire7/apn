@@ -4,5 +4,5 @@
 {"test":"a snapshot carries r of: r = g","checked":false,"steps":[{"source":"g <- return \"made before\"\nr = g","stdout":""}]}
 {"test":"a snapshot carries r of: r = c + 0","checked":false,"steps":[{"source":"c = Mutable 10\nset c 42\nr = c + 0","stdout":""}]}
 {"test":"a snapshot carries r of: r = map id [1]","checked":false,"steps":[{"source":"map f xs = \"mine\"\nr = map id [1]","stdout":""}]}
-{"test":"a value that cannot travel fails only where it is used","checked":false,"steps":[{"source":"xs <- return (map (* 2) [1..])\nr = 5","stdout":""}]}
-{"test":"a value that cannot travel fails only where it is used","checked":false,"steps":[{"source":"xs <- return (map (* 2) [1..])\nr = take 2 xs","stdout":""}]}
+{"test":"a value that cannot travel is bound as any other","checked":false,"steps":[{"source":"xs <- return (map (* 2) [1..])\nr = 5","stdout":""}]}
+{"test":"a value that cannot travel is bound as any other","checked":false,"steps":[{"source":"xs <- return (map (* 2) [1..])\nr = take 2 xs","stdout":""}]}
