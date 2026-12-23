@@ -748,7 +748,7 @@ impl Engine {
             if cases.iter().any(|(params, _)| matches!(params[i], Sig::Arrow(..))) {
                 functional[i] = match self.force(&args[i]) {
                     Ok(x) => matches!(&*x, Value::Closure { .. } | Value::Clauses(..) | Value::Native(..)) || self.through_dynamic(&args[i])?,
-                    Err(e) if e.kind == Kind::Unknown => match e.typed.map(|t| self.decided_type(&t)) {
+                    Err(e) if e.kind == Kind::Unknown => match e.0.typed.map(|t| self.decided_type(&t)) {
                         Some(t) => var_id(&t).is_some() || is_dynamic(&t) || matches!(&*t, Value::Type(u) if &*u.name == "->" || u.description.is_some()),
                         None => true,
                     },
@@ -1052,7 +1052,7 @@ impl Engine {
     // run knows as written, else a new one.
     fn argument_term(&mut self, a: &V) -> Rc<Term> {
         match self.force(a) {
-            Err(e) if e.kind == Kind::Unknown => e.term.unwrap_or_else(fresh_term),
+            Err(e) if e.kind == Kind::Unknown => e.0.term.unwrap_or_else(fresh_term),
             Ok(x) if matches!(&*x, Value::Num(..) | Value::Str(..) | Value::Char(_) | Value::Bool(_)) => match show::render(self, &x, false) {
                 Ok(text) => known_term(text),
                 Err(_) => fresh_term(),
@@ -1165,7 +1165,7 @@ impl Engine {
             match forced {
                 Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => {
                     unknown = true;
-                    let t = self.decided_type(&e.typed.unwrap());
+                    let t = self.decided_type(&e.0.typed.unwrap());
                     // (A variable is one shape, _, whatever it may be: n and
                     // n - 1 of an open n repeat the call.)
                     shapes.push(show::render(self, &t, false)?);
@@ -1322,7 +1322,8 @@ impl Engine {
         while let Value::Cons(h, rest) = &*at.clone() {
             heads.push(h.clone());
             at = match self.force(rest) {
-                Err(Error { kind: Kind::Unknown, typed: Some(rest), .. }) => {
+                Err(Error(e)) if e.kind == Kind::Unknown && e.typed.is_some() => {
+                    let rest = e.typed.unwrap();
                     let rest = self.decided_type(&rest);
                     let mut types = vec![];
                     for h in &heads {
@@ -1701,7 +1702,7 @@ impl Engine {
             if e.kind != Kind::Unknown || e.typed.as_ref().is_some_and(is_dynamic) {
                 continue;
             }
-            let Some(t) = e.term else { continue };
+            let Some(t) = e.term.clone() else { continue };
             // (What a probed function needs of its parameters each call
             // shows with its own values; 1 / x with x a symbol divides
             // nothing.)
@@ -1760,7 +1761,7 @@ impl Engine {
     // its item type and its own.
     pub(super) fn typed_cons(&mut self, v: &V) -> Result<Option<(V, V)>> {
         let held = match self.force(v) {
-            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => self.decided_type(&e.typed.unwrap()),
+            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => self.decided_type(&e.0.typed.unwrap()),
             _ => return Ok(None),
         };
         if var_id(&held).is_some() {
@@ -1803,7 +1804,7 @@ impl Engine {
         };
         match self.force(v) {
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => {
-                let held = self.decided_type(&e.typed.unwrap());
+                let held = self.decided_type(&e.0.typed.unwrap());
                 Ok(self.allowed_types(&held).is_none() && !is_open(&held) && !self.overlaps(&held, &takes)?)
             }
             _ => Ok(false),
@@ -1818,7 +1819,7 @@ impl Engine {
             return Ok(None);
         }
         let held = match self.force(v) {
-            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => self.decided_type(&e.typed.unwrap()),
+            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => self.decided_type(&e.0.typed.unwrap()),
             _ => return Ok(None),
         };
         // (A Dynamic is checked where it is first used, by the run: given a
@@ -2147,7 +2148,7 @@ impl Engine {
         if e.kind != Kind::Unknown && !e.run && e.fault != Fault::Unknown {
             return Ok(());
         }
-        let term = e.term.unwrap_or_else(fresh_term);
+        let term = e.0.term.unwrap_or_else(fresh_term);
         // (Counted within steps of its own: the length may have spent the check's.)
         let left = self.budget.replace(UNFORCED_STEPS);
         let items = self.finite_length(v);
@@ -2203,7 +2204,7 @@ impl Engine {
             return Ok(None);
         }
         let Err(e) = self.force(v) else { return Ok(None) };
-        let Some(held) = e.typed.map(|t| self.decided_type(&t)) else { return Ok(None) };
+        let Some(held) = e.0.typed.map(|t| self.decided_type(&t)) else { return Ok(None) };
         let (held, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
         Ok(Some(unfit(&held, &wanted)))
     }
@@ -2226,14 +2227,14 @@ impl Engine {
                     // context takes.)
                     Ok(t) if matches!(&*t, Value::Type(u) if u.description.is_some()) && matches!(self.force(a).as_deref(), Ok(Value::Pending(_))) => Ok(Some(self.fresh_var())),
                     Ok(t) => Ok(Some(t)),
-                    Err(e) if e.kind == Kind::Unknown => Ok(e.typed),
+                    Err(e) if e.kind == Kind::Unknown => Ok(e.0.typed),
                     // (What a call that makes a part must be shown is the
                     // call's, where the program reads it.)
                     Err(e) if e.fault == Fault::Unshown => Ok(None),
                     Err(e) => self.decided_failure(e),
                 }
             }
-            Err(e) if e.kind == Kind::Unknown => Ok(e.typed.map(|t| self.decided_type(&t))),
+            Err(e) if e.kind == Kind::Unknown => Ok(e.0.typed.map(|t| self.decided_type(&t))),
             Err(e) => Err(e),
         }
     }
@@ -2409,7 +2410,7 @@ impl Engine {
     // A type's part, one only the run knows as the type it is known by.
     fn part_known(&mut self, t: &V) -> Result<V> {
         match self.force(t) {
-            Err(Error { kind: Kind::Unknown, typed: Some(t), .. }) => Ok(self.decided_type(&t)),
+            Err(Error(e)) if e.kind == Kind::Unknown && e.typed.is_some() => Ok(self.decided_type(&e.typed.unwrap())),
             r => r,
         }
     }

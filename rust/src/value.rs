@@ -28,7 +28,9 @@ impl std::hash::Hasher for FxHasher {
         self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
     }
     fn finish(&self) -> u64 {
-        self.0
+        // (A table reads the low bits, which an address's product has as
+        // zeros: the high ones, which every bit of it moved, go there.)
+        self.0.rotate_left(26)
     }
 }
 pub type FastMap<K, T> = HashMap<K, T, std::hash::BuildHasherDefault<FxHasher>>;
@@ -59,15 +61,32 @@ fn bit(name: &str) -> u64 {
     1 << ((first * 7 + last * 3 + b.len()) % 64)
 }
 impl Vars {
+    fn of(entries: Vec<(Rc<str>, V)>) -> Vars {
+        let bits = entries.iter().fold(0, |bits, (n, _)| bits | bit(n));
+        let twice = |i: usize| entries[..i].iter().any(|(n, _)| *n == entries[i].0);
+        if entries.len() <= 8 && !(1..entries.len()).any(twice) {
+            return Vars { entries, index: None, bits };
+        }
+        let mut vars = Vars::default();
+        for (n, v) in entries {
+            if !vars.contains_key(&n) {
+                vars.insert(n, v);
+            }
+        }
+        vars
+    }
     #[inline]
     pub fn get(&self, name: &str) -> Option<&V> {
         self.get_at(name, bit(name))
     }
-    #[inline]
+    #[inline(always)]
     fn get_at(&self, name: &str, bit: u64) -> Option<&V> {
         if self.bits & bit == 0 {
             return None;
         }
+        self.sought(name)
+    }
+    fn sought(&self, name: &str) -> Option<&V> {
         match &self.index {
             Some(index) => index.get(name).map(|&i| &self.entries[i].1),
             None => self.entries.iter().find(|(k, _)| same_name(k, name)).map(|(_, v)| v),
@@ -141,8 +160,9 @@ pub fn bound(names: &[Rc<str>], values: Vec<V>, parent: &Env) -> Env {
     let vars = Vars { entries: names.iter().cloned().zip(values).collect(), index: None, bits };
     crate::collect::made(Scope { parent: Some(parent.clone()), vars: RefCell::new(vars), version: false, trial: false, parameters: true, place: 0 })
 }
-pub fn parameters(parent: &Env) -> Env {
-    crate::collect::made(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::default()), version: false, trial: false, parameters: true, place: 0 })
+// A function's parameters, bound (a name bound twice, to one value, once).
+pub fn parameters(parent: &Env, entries: Vec<(Rc<str>, V)>) -> Env {
+    crate::collect::made(Scope { parent: Some(parent.clone()), vars: RefCell::new(Vars::of(entries)), version: false, trial: false, parameters: true, place: 0 })
 }
 
 impl Scope {
@@ -233,7 +253,7 @@ pub struct ClauseFn {
 // not depend on the arguments.
 pub struct Shape {
     pub self_named: bool,
-    pub fixed_order: Option<Vec<usize>>,
+    pub fixed_order: Option<Rc<[usize]>>,
     // Each clause's place among them, most specific first (see clause_places).
     pub places: Vec<usize>,
     // Each clause's overloads differing only in result type, itself among
@@ -243,6 +263,17 @@ pub struct Shape {
     pub tree: std::cell::OnceCell<Option<Rc<crate::sk::Tree>>>,
 }
 
+// A C function a library binds (see ffi.rs): its symbol, address, parameter and
+// result types, and whether its library is closed. A call declared IO T is an
+// action (action), each run calling C.
+pub struct Foreign {
+    pub symbol: Rc<str>,
+    pub address: usize,
+    pub parameters: Rc<[String]>,
+    pub result: Rc<str>,
+    pub owner: Rc<std::cell::Cell<bool>>,
+    pub action: bool,
+}
 #[derive(Clone)]
 pub enum NativeKind {
     // An intrinsic, by name (intrinsics.add, print, ...).
@@ -252,10 +283,7 @@ pub enum NativeKind {
     // A function under a function type's contract (f : Int -> Int): its
     // argument made a from, its result a to.
     Contract { target: V, from: V, to: V },
-    // A C function a library binds (see ffi.rs): its symbol, address,
-    // parameter and result types, and whether its library is closed.
-    // A call declared IO T is an action (action), each run calling C.
-    Foreign { symbol: Rc<str>, address: usize, parameters: Rc<[String]>, result: Rc<str>, owner: Rc<std::cell::Cell<bool>>, action: bool },
+    Foreign(Rc<Foreign>),
     // A method of a p5 object the page holds (see p5.rs): its target as the
     // page reads it, its name, and whether it yields p5's answer (call).
     Host { target: Rc<str>, method: Rc<str>, call: bool },
@@ -295,7 +323,7 @@ pub enum Thunk {
     As(V, V),
     // A tree applied to arguments, the last first (--sk), and whether they are
     // reduced as far as they go before a call.
-    Tree(Part, Vec<Part>, bool),
+    Tree(Part, Box<Vec<Part>>, bool),
     // A tree's value, read as that of the expression it is made from.
     Read(V, E, Env),
     // A cons's tail, checked to be a list when it is read.
@@ -391,7 +419,7 @@ pub enum Value {
 pub struct Entries {
     pairs: Vec<(V, V)>,
     // (Filled when a key is sought: see Engine::map_position.)
-    pub places: RefCell<Places>,
+    pub places: Box<RefCell<Places>>,
 }
 // Where the first `count` pairs' keys are, by hash: a key whose place another
 // has (an equal hash) is at the next free one. `others` have no hash.
@@ -403,7 +431,7 @@ pub struct Places {
 }
 impl From<Vec<(V, V)>> for Entries {
     fn from(pairs: Vec<(V, V)>) -> Entries {
-        Entries { pairs, places: RefCell::default() }
+        Entries { pairs, places: Default::default() }
     }
 }
 impl std::ops::Deref for Entries {
@@ -413,6 +441,10 @@ impl std::ops::Deref for Entries {
     }
 }
 impl Entries {
+    // These pairs, of the same keys.
+    pub fn with(&self, pairs: Vec<(V, V)>) -> Entries {
+        Entries { pairs, places: self.places.clone() }
+    }
     // A pair whose key none here equals.
     pub fn push(&mut self, pair: (V, V)) {
         self.pairs.push(pair);
@@ -492,4 +524,17 @@ pub fn unit() -> V {
 // Whether an expression is a literal, which costs nothing to hold at once.
 pub fn literal(e: &Expr) -> bool {
     matches!(e, Expr::Int(_) | Expr::Float(_) | Expr::Numeric(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Char(_) | Expr::Lambda { .. } | Expr::PatternLambda { .. })
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    // Every step moves or makes these: what few values need goes behind a
+    // pointer (see docs/implementation-notes.md, Memory).
+    #[test]
+    fn values_stay_small() {
+        use std::mem::size_of;
+        assert!(size_of::<super::Value>() <= 80);
+        assert!(size_of::<super::Thunk>() <= 32);
+        assert!(size_of::<crate::error::Error>() <= 8);
+    }
 }

@@ -2,7 +2,7 @@
 use apn::parser::parse;
 
 fn message(source: &str) -> String {
-    parse(source).err().map_or(String::new(), |e| e.message)
+    parse(source).err().map_or(String::new(), |e| e.0.message)
 }
 fn findings(source: &str) -> Vec<String> {
     apn::style::findings(source).into_iter().map(|f| format!("{} {}", f.message, f.hint.unwrap_or_default())).collect()

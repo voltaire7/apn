@@ -259,7 +259,7 @@ impl Page {
                 } else if wanted {
                     match crate::engine::from_json(&body, "fromJson") {
                         Ok(v) => self.engine.apply_value(&success, v)?,
-                        Err(e) => failed(&mut self.engine, -1.0, e.message)?,
+                        Err(e) => failed(&mut self.engine, -1.0, e.0.message)?,
                     }
                 } else {
                     self.engine.apply_value(&success, string(&body))?

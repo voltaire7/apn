@@ -70,7 +70,8 @@ Tests: `semantics`, `tail-call`, `do`, `io`, `monad`, `eager-binding`.
   `direct` and `whole_pair` do.
 - **Fast paths and the check.** A static run spends the same steps on the same
   code whatever is made faster: what the budget covers is what a program is
-  told, so a shortcut that skips steps (`direct`) is the run's alone.
+  told, so a shortcut that skips steps (`direct`) is the run's alone. Work that
+  grows with a value's size takes a step for each part (`cell`, `tick`).
 - **Fixity.** A file sees the prelude's fixities and its own. A chain with an
   operator from elsewhere is marked `reassociate` and grouped where it runs.
 - **Trees** (`apn --sk`, `sk.rs`) run a function as its tree of `S` and `K`,
@@ -100,6 +101,11 @@ Tests: `semantics`, `tail-call`, `do`, `io`, `monad`, `eager-binding`.
 
 - A native that reads a list to its end lets go of its argument first
   (`foldl`): a cell read is then freed at once, not held by the call.
+- A converted value passed on converts nothing again: a record's field and a
+  map's entry (`field_as`) already of the type stay as they are, a list's cells
+  are marked (`converted`). Else a loop's state gains a layer each turn.
+- `Value`, `Thunk` and `Error` are kept small (80, 32 and 8 bytes): every step
+  moves or makes them. What few values need goes behind a pointer.
 - Small blocks come from `alloc.rs`'s lists, one set a thread, and are kept for
   reuse until the program ends.
 

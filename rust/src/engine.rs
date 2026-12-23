@@ -92,10 +92,10 @@ pub struct Engine {
     // replays (compile.rs).
     pub sources: Vec<String>,
     // Each function's tree, by its code (held, so its address stays its own).
-    translations: HashMap<(usize, String), (E, Option<Rc<crate::sk::Tree>>)>,
+    translations: FastMap<(usize, String), (E, Option<Rc<crate::sk::Tree>>)>,
     pub stdout: String,
     // What native actions yield, as types (see yields).
-    io_types: HashMap<usize, (std::rc::Weak<Value>, V)>,
+    io_types: FastMap<usize, (std::rc::Weak<Value>, V)>,
     // (Swept of the actions gone once it has doubled.)
     io_types_kept: usize,
     // Whether a conversion is implicit (a pattern's, a slot's): exact only.
@@ -110,14 +110,14 @@ pub struct Engine {
     depth: usize,
     // Expansions made once per expression (a do-block's, an update's), each
     // held with its expression, which a freed one's address may come to name.
-    do_blocks: HashMap<*const Expr, (std::rc::Weak<Expr>, E)>,
+    do_blocks: FastMap<*const Expr, (std::rc::Weak<Expr>, E)>,
     // Steps left before a run stops (the corpus runner's bound), if any.
     pub budget: Option<u64>,
     // The prelude's names, the scope a module runs in (never its importer's).
     prelude: Env,
     // Modules imported so far, by file or folder, and those being imported.
-    modules: HashMap<String, V>,
-    importing: HashSet<String>,
+    modules: FastMap<String, V>,
+    importing: FastSet<String>,
     // The folder of the file running (imports and loads resolve from it).
     pub source_dir: std::path::PathBuf,
     // The running program's folder: imports search up to it.
@@ -130,62 +130,62 @@ pub struct Engine {
     converting: usize,
     // The prelude's definition of each native it models (see MODELED), by
     // the native's name: what typeOf describes the native as.
-    modeled: HashMap<Rc<str>, V>,
+    modeled: FastMap<Rc<str>, V>,
     // Whether the call running is one written where a type goes (see union).
     type_operands: bool,
     // What each function's clauses extend (see extends), by the function.
-    extensions: HashMap<usize, (std::rc::Weak<Value>, V)>,
+    extensions: FastMap<usize, (std::rc::Weak<Value>, V)>,
     // The pairs of functions being compared (a function naming itself).
     comparing: Vec<(usize, usize)>,
     // Clause functions a program defines for the methods (see METHODS), by
     // method, newest last: tried newest first.
-    instances: HashMap<&'static str, Vec<V>>,
+    instances: FastMap<&'static str, Vec<V>>,
     // The code a record was written as ([x = 1] keeps x = 1), by the
     // record, which ++ reads: [x = 1] ++ [x + 1] is the code [x = 1, x + 1].
     record_code: crate::collect::Records,
     record_code_kept: usize,
     // The values that failed since an action or a statement last ran.
-    failed: HashMap<usize, (V, Error)>,
+    failed: FastMap<usize, (V, Error)>,
     // The heads of types inferred, by the code, with what its names held.
-    heads: HashMap<usize, (E, Vec<(Rc<str>, Option<V>)>, Option<Rc<str>>)>,
+    heads: FastMap<usize, (E, Vec<(Rc<str>, Option<V>)>, Option<Rc<str>>)>,
     // The natives' signatures, parsed, by their text.
-    pub signatures: HashMap<&'static str, Option<E>>,
+    pub signatures: FastMap<&'static str, Option<E>>,
     // The type a value was made as by ascription, which typeOf gives
     // (([1,2] : Vect 2 Int) is a Vect 2 Int), by the value.
-    declared: HashMap<usize, (std::rc::Weak<Value>, V)>,
+    declared: FastMap<usize, (std::rc::Weak<Value>, V)>,
     declared_kept: usize,
     // The fields of a record bound to their value (x = Float) rather than
     // declared with a type, a slot (x : Float), by the record's address.
-    bound_fields: HashMap<usize, (std::rc::Weak<Value>, Rc<Vec<Rc<str>>>)>,
+    bound_fields: FastMap<usize, (std::rc::Weak<Value>, Rc<Vec<Rc<str>>>)>,
     bound_fields_kept: usize,
     // The places of a match's alternatives (see clause_places), by their code.
     // (Each entry holds what its key's addresses name, which so stay theirs.)
-    match_places: HashMap<Vec<usize>, (Vec<E>, Vec<V>, Vec<usize>)>,
+    match_places: FastMap<Vec<usize>, (Vec<E>, Vec<V>, Vec<usize>)>,
     // The list cells a String's type named: a list of Chars that is a
     // String, shown and typed as one (String = List Char).
-    strings: HashMap<usize, std::rc::Weak<Value>>,
+    strings: FastMap<usize, std::rc::Weak<Value>>,
     // The item types of empty lists made from lists that had items
     // (tail ["a"] holds Strings, none of them).
-    empty_items: HashMap<usize, (std::rc::Weak<Value>, V)>,
+    empty_items: FastMap<usize, (std::rc::Weak<Value>, V)>,
     // The Char types type variables read off text (see text_char).
     // Text's Chars as type variables read them, each with the name its text had.
     text_chars: Vec<(std::rc::Weak<Value>, Option<V>)>,
     // The names code's x <- m items bind before it runs (see code_item).
     running: Vec<std::rc::Weak<Value>>,
     // The literals a list or record was written as (see literal).
-    literals: HashMap<usize, (std::rc::Weak<Value>, E)>,
+    literals: FastMap<usize, (std::rc::Weak<Value>, E)>,
     // Each union of list types given its arguments, made once (Pairs Int).
-    shape_cache: HashMap<String, V>,
+    shape_cache: FastMap<String, V>,
     // The unions of list types unfolding makes, by their members.
-    unions_made: HashMap<Vec<usize>, V>,
+    unions_made: FastMap<Vec<usize>, V>,
     // The cells a List T conversion made, with T: a tail already converted
     // to the type is kept as it is, so a list made by recursion converts once.
-    converted: HashMap<usize, (std::rc::Weak<Value>, V)>,
+    converted: FastMap<usize, (std::rc::Weak<Value>, V)>,
     // A type a capitalized definition gives, as written (Pairs 2 Int, Point):
     // the name, its arguments and the type it makes, by the named copy.
-    as_written: HashMap<usize, (std::rc::Weak<Value>, Rc<str>, Vec<V>, V)>,
+    as_written: FastMap<usize, (std::rc::Weak<Value>, Rc<str>, Vec<V>, V)>,
     converted_kept: usize,
-    describing: HashSet<Rc<str>>,
+    describing: FastSet<Rc<str>>,
     // The standard natives a module sees beside the prelude.
     standard: Env,
     // The input readStdin reads, all of it, once read (or given: the corpus);
@@ -233,7 +233,7 @@ impl Engine {
         }
         globals.set("intrinsics", Rc::new(Value::Record(intrinsics)));
         let prelude_scope = scope(Some(&globals), false);
-        let mut engine = Engine { checked, sk: false, exact: false, sources: vec![], translations: HashMap::new(), io_types: HashMap::new(), io_types_kept: 64, implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: HashMap::new(), depth: 0, do_blocks: HashMap::new(), budget: None, prelude: prelude_scope.clone(), modules: HashMap::new(), importing: HashSet::new(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: HashMap::new(), comparing: vec![], type_operands: false, extensions: HashMap::new(), instances: HashMap::new(), record_code: HashMap::new(), record_code_kept: 64, failed: HashMap::new(), heads: HashMap::new(), signatures: HashMap::new(), declared: HashMap::new(), declared_kept: 64, bound_fields: HashMap::new(), bound_fields_kept: 64, match_places: HashMap::new(), strings: HashMap::new(), empty_items: HashMap::new(), text_chars: vec![], running: vec![], literals: HashMap::new(), shape_cache: HashMap::new(), unions_made: HashMap::new(), converted: HashMap::new(), converted_kept: 64, as_written: HashMap::new(), describing: HashSet::new(), standard: prelude_scope.clone(), stdin: None, stdin_read: 0, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
+        let mut engine = Engine { checked, sk: false, exact: false, sources: vec![], translations: Default::default(), io_types: Default::default(), io_types_kept: 64, implicit: false, checking: None, stdout: String::new(), echo: false, program: prelude_scope.clone(), fixities: Default::default(), depth: 0, do_blocks: Default::default(), budget: None, prelude: prelude_scope.clone(), modules: Default::default(), importing: Default::default(), source_dir: std::path::PathBuf::from("."), program_dir: std::path::PathBuf::from("."), attachments: FastMap::default(), converting: 0, modeled: Default::default(), comparing: vec![], type_operands: false, extensions: Default::default(), instances: Default::default(), record_code: Default::default(), record_code_kept: 64, failed: Default::default(), heads: Default::default(), signatures: Default::default(), declared: Default::default(), declared_kept: 64, bound_fields: Default::default(), bound_fields_kept: 64, match_places: Default::default(), strings: Default::default(), empty_items: Default::default(), text_chars: vec![], running: vec![], literals: Default::default(), shape_cache: Default::default(), unions_made: Default::default(), converted: Default::default(), converted_kept: 64, as_written: Default::default(), describing: Default::default(), standard: prelude_scope.clone(), stdin: None, stdin_read: 0, args: vec![], run_follows: true, files: Default::default(), file: false, ran_action: false, interactive: None };
         // (A native of no arguments is an action: repl.)
         for (name, _) in NATIVES.iter().filter(|(_, arity)| *arity == 0) {
             let v = match engine.call_native(name, vec![nil()])? {
@@ -638,7 +638,7 @@ impl Engine {
             if fails_directly(&body) {
                 continue;
             }
-            let here = parameters(&at);
+            let here = parameters(&at, vec![]);
             let mut lengths = vec![];
             for p in &params {
                 // (A name a parameter before it bound stays what it is, as one
@@ -763,7 +763,7 @@ impl Engine {
     // of the check.
     fn makes(&mut self, family: &Rc<Family>, v: &V) -> Result<()> {
         let x = match self.force(v) {
-            Err(e) if e.kind == Kind::Unknown => match e.typed {
+            Err(e) if e.kind == Kind::Unknown => match e.0.typed {
                 Some(t) => self.decided_type(&t),
                 None => return Ok(()),
             },
@@ -1089,19 +1089,19 @@ impl Engine {
                 Some(unfit(&given, &wanted))
             }
             (Value::Type(u), Value::Str(..) | Value::Bool(_) | Value::Char(_)) if u.family.is_none() && u.arguments.is_empty() && numbers::numeric_type_name(&u.name) => match self.ascribe(&t, x.clone()) {
-                Err(e) if e.kind == Kind::Runtime => Some(runtime(e.message).of(e.fault)),
+                Err(e) if e.kind == Kind::Runtime => Some(runtime(e.message.clone()).of(e.fault)),
                 Err(e) => return Err(e),
                 Ok(_) => None,
             },
             // (A list of a counted length, Vect 2 a given [3], says so.)
             (Value::Type(u), Value::Nil | Value::Cons(..)) if u.counts.is_some() => match self.ascribe(&t, x.clone()).and_then(|y| self.elements(&y)) {
-                Err(e) if e.fault == Fault::Length => Some(misvalued(e.message)),
+                Err(e) if e.fault == Fault::Length => Some(misvalued(e.0.message)),
                 Err(e) if e.kind == Kind::Runtime => None,
                 Err(e) => return Err(e),
                 Ok(_) => None,
             },
             (Value::Type(_), Value::Num(..)) => match self.ascribe(&t, x.clone()) {
-                Err(e) if e.kind == Kind::Runtime => Some(runtime(e.message).of(e.fault)),
+                Err(e) if e.kind == Kind::Runtime => Some(runtime(e.message.clone()).of(e.fault)),
                 Err(e) => return Err(e),
                 Ok(_) => None,
             },
@@ -1607,7 +1607,7 @@ impl Engine {
     // A bound C function as APN calls it: a function of its parameters, or,
     // taking none, a value computed at each read (see reference).
     pub fn foreign(&mut self, symbol: Rc<str>, address: usize, parameters: Vec<String>, result: String, owner: Rc<std::cell::Cell<bool>>, action: bool) -> V {
-        let kind = NativeKind::Foreign { symbol: symbol.clone(), address, parameters: parameters.clone().into(), result: result.as_str().into(), owner: owner.clone(), action };
+        let kind = NativeKind::Foreign(Rc::new(Foreign { symbol: symbol.clone(), address, parameters: parameters.clone().into(), result: result.as_str().into(), owner: owner.clone(), action }));
         Rc::new(Value::Native(Native { kind, arity: parameters.len() }, vec![]))
     }
     // The prelude's scope, where the standard names are bound.
@@ -2860,7 +2860,7 @@ impl Engine {
                     return err(format!("no clause of '{}' matches the given arguments", cf.name));
                 }
             }
-            let child = parameters(&cf.env);
+            let child = parameters(&cf.env, vec![]);
             for (n, v) in binds {
                 child.set(&n, v);
             }
@@ -2889,11 +2889,7 @@ impl Engine {
     }
     // The order a function's clauses are tried in for these arguments:
     // literals first, a constructor's rank by the value, then as written.
-    fn clause_sequence(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Vec<usize>> {
-        if cf.clauses.len() == 1 {
-            self.shape(cf)?;
-            return Ok(vec![0]);
-        }
+    fn clause_sequence(&mut self, cf: &Rc<ClauseFn>, args: &[V]) -> Result<Rc<[usize]>> {
         let shape = self.shape(cf)?;
         Ok(match &shape.fixed_order {
             Some(o) => o.clone(),
@@ -2904,9 +2900,9 @@ impl Engine {
                     Err(e) if e.kind == Kind::Unknown && self.checking.is_some() => {
                         let mut order: Vec<usize> = (0..cf.clauses.len()).collect();
                         order.sort_by_key(|n| places[*n]);
-                        order
+                        order.into()
                     }
-                    other => other?,
+                    other => other?.into(),
                 }
             }
         })
@@ -2917,8 +2913,8 @@ impl Engine {
             let self_named = names.iter().flatten().any(|n| *n == cf.name);
             let places = if cf.clauses.len() > 1 { self.clause_places(&cf.clauses, &cf.env)? } else { vec![0] };
             // (Only a constructor pattern's rank depends on the value: clauses
-            // without one rank the same for every call, once.)
-            let dynamic = cf.clauses.iter().any(|c| c.params.iter().any(|p| matches!(p, Pattern::Constr { .. })));
+            // without one, or one clause, rank the same for every call, once.)
+            let dynamic = cf.clauses.len() > 1 && cf.clauses.iter().any(|c| c.params.iter().any(|p| matches!(p, Pattern::Constr { .. })));
             let fixed_order = (!dynamic).then(|| {
                 let mut scored: Vec<(i32, usize, usize)> = cf.clauses.iter().enumerate().map(|(n, c)| {
                     (c.params.iter().filter(|p| matches!(p, Pattern::Int(_) | Pattern::Float(_) | Pattern::Bool(_) | Pattern::Str(_) | Pattern::Char(_))).count() as i32, places[n], n)
@@ -2945,7 +2941,7 @@ impl Engine {
         let self_named = shape.self_named;
         // (A parameter named as the function is equal to it: x x = 1.)
         let own = if self_named { cf.env.vars.borrow().get(&cf.name).cloned() } else { None };
-        for n in order {
+        for &n in order.iter() {
             let c = &cf.clauses[n];
             let mut binds = match &own {
                 Some(f) => vec![(cf.name.clone(), f.clone())],
@@ -2973,14 +2969,7 @@ impl Engine {
             }
             // (A name bound twice is one value, which consistent checked: the
             // definition's own name stays itself, x x = x.)
-            let child = parameters(&cf.env);
-            let mut set: Vec<Rc<str>> = vec![];
-            for (n, v) in binds {
-                if !set.contains(&n) {
-                    child.put(n.clone(), v);
-                    set.push(n);
-                }
-            }
+            let child = parameters(&cf.env, binds);
             if let Some(g) = &c.guard {
                 let t = self.eval(g, &child)?;
                 if !self.truthy(&t)? {
@@ -3640,7 +3629,7 @@ impl Engine {
             Thunk::Pending(e, env) => return Some((e.clone(), env.clone())),
             _ => return None,
         };
-        let here = parameters(&self.prelude);
+        let here = parameters(&self.prelude, vec![]);
         let name: Rc<str> = format!("<{}>", show::kind_name(&x)).into();
         here.set(&name, x.clone());
         Some((self.field_code(&name, &x).ok()?, here))
@@ -4469,7 +4458,8 @@ impl Engine {
             // (A C function of no arguments is called where it is read, again
             // at each read: c.tick + c.tick calls it twice; one declared IO T
             // is an action there, calling C each time it runs.)
-            if let Value::Native(Native { kind: NativeKind::Foreign { symbol, address, result, owner, action, .. }, arity: 0 }, _) = &*v {
+            if let Value::Native(Native { kind: NativeKind::Foreign(foreign), arity: 0 }, _) = &*v {
+                let Foreign { symbol, address, result, owner, action, .. } = &**foreign;
                 let (symbol, address, result, owner) = (symbol.clone(), *address, result.clone(), owner.clone());
                 if *action {
                     return Ok(Rc::new(Value::Io(Rc::new(move |e: &mut Engine| Ok(IoStep::Done(crate::ffi::invoke(e, &symbol, address, &[], &result, &owner, &[])?))))));
@@ -4619,7 +4609,7 @@ impl Engine {
                     Ok(x) => x,
                     Err(error) => break Err(error),
                 },
-                Thunk::Tree(head, args, _) => match self.tree_step(head, args) {
+                Thunk::Tree(head, args, _) => match self.tree_step(head, *args) {
                     Ok(x) => x,
                     Err(error) => break Err(error),
                 },
@@ -4932,7 +4922,7 @@ impl Engine {
                 Some(x) => Thunk::Done(x),
                 None => {
                     if !matches!(&head, Part::Tree(t, _) if matches!(&**t, Tree::Run(_))) {
-                        for x in &mut args {
+                        for x in args.iter_mut() {
                             if let Part::Value(v) = x {
                                 *x = Part::Value(self.settled(Part::Value(v.clone()), left));
                             }
@@ -5155,8 +5145,13 @@ impl Engine {
                 }
                 Expr::Ternary { cond, then, els } => {
                     let truthy = self.lookup("truthy", &env)?;
-                    let c = self.argument(cond, &env)?;
-                    let t = self.apply_value(&truthy, c).and_then(|t| self.force(&t));
+                    let t = if self.own_native(&truthy).is_some_and(|name| &*name == "intrinsics.truthy") {
+                        let c = self.operand(cond, &env)?;
+                        self.truthy(&c).map(boolean)
+                    } else {
+                        let c = self.argument(cond, &env)?;
+                        self.apply_value(&truthy, c).and_then(|t| self.force(&t))
+                    };
                     // (A static run that cannot decide a condition cannot
                     // establish the types that follow from it.)
                     let t = match t {
@@ -5825,7 +5820,7 @@ impl Engine {
             }
         }
         // (Given, as parameters are: code joined before it rebinds none.)
-        let here = parameters(&self.prelude);
+        let here = parameters(&self.prelude, vec![]);
         fields.iter().for_each(|(k, x)| here.set(k, x.clone()));
         let mut items = vec![];
         for (k, x) in fields {
@@ -5935,31 +5930,30 @@ impl Engine {
     }
 
     // An operator that reads both its operands first, meaning what the prelude
-    // has it mean: they are computed here, with no thunks between, and plain
+    // has it mean (see whole): they are computed here, with no thunks between, and plain
     // whole numbers combined; any others are given to it as they are.
     fn direct(&mut self, op: &str, l: &E, r: &E, env: &Env) -> Result<Option<V>> {
-        if self.checking.is_some() || self.sk {
-            return Ok(None);
-        }
-        let Some(f) = env.get(op).and_then(|f| already(&f)) else { return Ok(None) };
-        let Value::Native(Native { kind: NativeKind::Named(name), .. }, applied) = &*f else { return Ok(None) };
-        if !applied.is_empty() || whole(name).is_none() {
-            return Ok(None);
-        }
-        if !self.attachments.is_empty() && self.attachments.contains_key(&FnKey::Native(name.clone())) {
-            return Ok(None);
-        }
-        let exact = std::mem::replace(&mut self.exact, false);
-        let operands = self.operand(l, env).and_then(|a| Ok((a, self.operand(r, env)?)));
-        self.exact = exact;
-        let (a, b) = operands?;
-        if let Some(v) = self.whole_pair(name, &a, &b) {
+        let Some(f) = env.get(op) else { return Ok(None) };
+        let Some(name) = self.own_native(&f).filter(|name| whole(name).is_some()) else { return Ok(None) };
+        let (a, b) = (self.operand(l, env)?, self.operand(r, env)?);
+        if let Some(v) = self.whole_pair(&name, &a, &b) {
             return Ok(Some(v));
         }
         match self.apply2(&f, a, b)? {
             Step::Val(v) => Ok(Some(v)),
             Step::Tail(e, env) => self.eval(&e, &env).map(Some),
         }
+    }
+    // The native a function is, given nothing yet, where the run may compute it
+    // as it likes: with no clauses joined to it, and no check to follow it.
+    fn own_native(&self, f: &V) -> Option<Rc<str>> {
+        if self.checking.is_some() || self.sk {
+            return None;
+        }
+        let f = already(f)?;
+        let Value::Native(Native { kind: NativeKind::Named(name), .. }, applied) = &*f else { return None };
+        let joined = !self.attachments.is_empty() && self.attachments.contains_key(&FnKey::Native(name.clone()));
+        (applied.is_empty() && !joined).then(|| name.clone())
     }
     // What a native operator makes of two whole numbers already computed (not
     // where clauses joined to it, or a value marked Dynamic, may have a say).
@@ -5971,15 +5965,16 @@ impl Engine {
         }
         combine(x.to_i64()?, y.to_i64()?)
     }
+    // An argument a native reads first, computed as its thunk would be.
     fn operand(&mut self, e: &E, env: &Env) -> Result<V> {
-        let v = match &**e {
-            Expr::Var(n) => match env.get(n) {
-                Some(v) => v,
-                None => self.eval(e, env)?,
-            },
-            _ => self.eval(e, env)?,
-        };
-        self.force(&v)
+        if let Some(v) = literal_value(e) {
+            return Ok(v);
+        }
+        let exact = std::mem::replace(&mut self.exact, false);
+        let named = if let Expr::Var(n) = &**e { env.get(n) } else { None };
+        let r = named.map_or_else(|| self.eval(e, env), Ok).and_then(|v| self.force(&v));
+        self.exact = exact;
+        r
     }
     fn call2(&mut self, op: &str, l: &E, r: &E, env: &Env) -> Result<Step> {
         let f = self.lookup(op, env)?;
@@ -6138,6 +6133,10 @@ impl Engine {
                         if let Some(e) = self.typed_argument(name, &args)? {
                             return self.typed_call(name, &args, e);
                         }
+                        // (Its numbers are computed now.)
+                        if let Some(v) = args.get(1).and_then(|b| self.whole_pair(name, &args[0], b)) {
+                            return Ok(Step::Val(v));
+                        }
                         match self.call_native(name, args.clone()).map_err(|e| self.stopped_by_symbol(name, &args, e)) {
                             Err(e) if e.kind == Kind::Unknown && !spent(&e) => self.typed_call(name, &args, e),
                             // (A native refusing values the check knows, of
@@ -6168,7 +6167,8 @@ impl Engine {
                         Ok(self.action(move |e| Ok(IoStep::Done(crate::p5::ask(e, &target, &method, &args, call)?))))
                     }
                     NativeKind::Tree(t, here) => Ok(Step::Val(tree_applied(t, here, args))),
-                    NativeKind::Foreign { symbol, address, parameters, result, owner, action } => {
+                    NativeKind::Foreign(foreign) => {
+                        let Foreign { symbol, address, parameters, result, owner, action } = &**foreign;
                         let (symbol, address, parameters, result, owner) = (symbol.clone(), *address, parameters.clone(), result.clone(), owner.clone());
                         if *action {
                             return Ok(self.action(move |e| Ok(IoStep::Done(crate::ffi::invoke(e, &symbol, address, &parameters, &result, &owner, &args)?))));
@@ -6185,7 +6185,7 @@ impl Engine {
                         if let Value::Type(v) = &*self.force(&from)? {
                             if typed::is_variable(v) && v.arguments.is_empty() {
                                 let t = match self.force(&input) {
-                                    Err(e) if e.kind == Kind::Unknown => e.typed,
+                                    Err(e) if e.kind == Kind::Unknown => e.0.typed,
                                     r => {
                                         let x = r?;
                                         let decides = !matches!(&*x, Value::Nil | Value::Cons(..) | Value::Range(..) | Value::Closure { .. } | Value::Clauses(..) | Value::Native(..) | Value::Io(_) | Value::Pending(_));
@@ -6396,8 +6396,7 @@ impl Engine {
                         return Ok(Step::Val(tree_applied(&tree, &written, applied.iter().cloned().chain([arg]).collect())));
                     }
                 }
-                let child = parameters(env);
-                child.put(params[*at].clone(), arg.clone());
+                let child = parameters(env, vec![(params[*at].clone(), arg.clone())]);
                 if at + 1 == params.len() {
                     return Ok(Step::Tail(body.clone(), child));
                 }
@@ -8406,7 +8405,7 @@ impl Engine {
                 }
             },
             Err(e) if e.kind == Kind::Unknown => {
-                let Some(t) = e.typed.map(|t| self.decided_type(&t)) else { return Ok(Some((None, 0))) };
+                let Some(t) = e.0.typed.map(|t| self.decided_type(&t)) else { return Ok(Some((None, 0))) };
                 if takes_any(&t) || !matches!(&*t, Value::Type(u) if !u.name.starts_with('?')) {
                     return Ok(Some((None, 0)));
                 }
@@ -8533,7 +8532,7 @@ impl Engine {
         if self.checking.is_some() {
             return typed::symbol_number(&f.name);
         }
-        Error { name: Some(f.name.clone()), ..runtime(format!("{} is a symbol, with no value to compute with", f.name)) }
+        runtime(format!("{} is a symbol, with no value to compute with", f.name)).named(f.name.clone())
     }
     // The failure of a native given a symbol where it takes a number, every
     // number it takes being known: the symbol's (sin x).
@@ -9631,8 +9630,9 @@ impl Engine {
                     })
                 };
                 let (open_key, open_value) = (open(self, types.first())?, open(self, types.get(1))?);
-                let mut out = Entries::default();
+                let mut made = vec![];
                 for (k, item) in pairs {
+                    self.tick()?;
                     // (Keys are compared: a function has no equality.)
                     let key = self.force(&k)?;
                     if Engine::callable(&key) && !matches!(&*key, Value::Type(_)) {
@@ -9646,10 +9646,20 @@ impl Engine {
                             None => return Ok(None),
                         }
                     };
-                    let item = if open_value { item } else {
-                        let (t, held) = (types[1].clone(), item.clone());
-                        deferred(move |e| e.ascribe(&t, held.clone()))
-                    };
+                    let item = if open_value { item } else { self.field_as(types[1].clone(), &item)? };
+                    made.push((k, item));
+                }
+                // (A map with nothing to convert is itself, and one whose keys
+                // stay keeps where they are: a loop passing a map on, or
+                // changing an entry, makes no other anew.)
+                if let Value::Map(given) = &*x {
+                    if given.iter().zip(&made).all(|((k, _), (j, _))| Rc::ptr_eq(k, j)) {
+                        let same = given.iter().zip(&made).all(|((_, a), (_, b))| Rc::ptr_eq(a, b));
+                        return Ok(Some(if same { x.clone() } else { Rc::new(Value::Map(given.with(made))) }));
+                    }
+                }
+                let mut out = Entries::default();
+                for (k, item) in made {
                     match self.map_position(&out, &k)? {
                         Some(n) => out.set(n, (out[n].0.clone(), item)),
                         None => out.push((k, item)),
@@ -9723,6 +9733,7 @@ impl Engine {
             Value::Type(u) if u.family.is_none() && &*u.name == "HashMap" && u.arguments.len() == 2 => {
                 if let Value::Map(pairs) = &*x {
                     for (_, f) in pairs.iter() {
+                        self.tick()?;
                         self.settle(&u.arguments[1], f, depth + 1, met)?;
                     }
                 }
@@ -9762,7 +9773,7 @@ impl Engine {
                 c.typing = was;
             }
             match t {
-                Err(Error { kind: Kind::Unknown, typed: Some(t), .. }) if typing => Ok(e.decided_type(&t)),
+                Err(Error(f)) if typing && f.kind == Kind::Unknown && f.typed.is_some() => Ok(e.decided_type(&f.typed.unwrap())),
                 r => r,
             }
         })
@@ -9985,6 +9996,11 @@ impl Engine {
     }
     // A field as a member of a type, once it is read.
     fn field_as(&mut self, t: V, f: &V) -> Result<V> {
+        if let (Some(t), Some(x)) = (already(&t), already(f)) {
+            if plainly(&t, &x) {
+                return Ok(f.clone());
+            }
+        }
         let (x, held) = self.held_as(f);
         if let Some(held) = held {
             if self.already(&held, &t)? {
@@ -10729,6 +10745,11 @@ impl Engine {
     // A typed pattern's value: v as a member of t, or, for a type the
     // program declares, what its to instance makes of v ((b : Box Int) takes 3).
     fn pattern_member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
+        if let (Some(t), Some(x)) = (already(t), already(v)) {
+            if plainly(&t, &x) {
+                return Ok(Some(x));
+            }
+        }
         if let Some(r) = self.typed_member(t, v)? {
             return Ok(r);
         }
@@ -11232,7 +11253,7 @@ impl Engine {
     fn refused(&mut self, e: Error, given: &[V]) -> Error {
         let action = given.iter().any(|v| match self.force(v) {
             Ok(x) => matches!(&*x, Value::Io(_)) || matches!(&*x, Value::Pending(p) if matches!(&**p, Pending::Return(_) | Pending::Bind(..))),
-            Err(e) => e.typed.is_some_and(|t| matches!(&*t, Value::Type(u) if &*u.name == "IO" && u.family.is_none())),
+            Err(e) => e.0.typed.is_some_and(|t| matches!(&*t, Value::Type(u) if &*u.name == "IO" && u.family.is_none())),
         });
         if action { e.hint("bind its result first: `x <- action`") } else { e }
     }
@@ -12030,7 +12051,7 @@ impl Engine {
                             } else {
                                 (show::render(self, &large, false)?, show::render(self, &small, false)?)
                             };
-                            e.message = incomparable(&x, &y).message;
+                            e.message = incomparable(&x, &y).0.message;
                             return Err(e);
                         }
                         other => other?,
@@ -12965,7 +12986,7 @@ impl Engine {
                     if !self.matches_or_choose(&c.params[0], &value, &env, &mut binds)? || !self.consistent(&binds)? {
                         continue;
                     }
-                    let child = parameters(&env);
+                    let child = parameters(&env, vec![]);
                     for (n, v) in binds {
                         child.set(&n, v);
                     }
@@ -14411,7 +14432,7 @@ pub static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 struct Checking {
     // What the run wrote in each cell, beside the cell (held, so its address
     // stays its own).
-    cells: HashMap<usize, (V, V)>,
+    cells: FastMap<usize, (V, V)>,
     // Probing a function the run did not call: a cell it did not write
     // holds what it will when the function runs, not known now.
     probing: bool,
@@ -14421,7 +14442,7 @@ struct Checking {
     // The functions given a function's type and not yet run for it, each by
     // its code with what it takes (see probe_contract); and the code of all.
     contracts: Vec<(usize, V, V)>,
-    contracted: HashSet<usize>,
+    contracted: FastSet<usize>,
     // The values that crossed a Dynamic boundary, by address.
     dynamic: FastMap<usize, std::rc::Weak<Value>>,
     // A choice the run cannot decide (a condition or a pattern on what it
@@ -14438,7 +14459,7 @@ struct Checking {
     trail: Vec<(usize, Option<V>)>,
     // A variable that is one of several types, the call it reaches deciding
     // which (v * 100 for an open v: a number or a list).
-    allowed: HashMap<usize, Vec<V>>,
+    allowed: FastMap<usize, Vec<V>>,
     // Matching the parameters of a function of one clause, whose typed
     // patterns choose nothing: they decide what a variable is.
     constraining: bool,
@@ -14480,22 +14501,22 @@ struct Checking {
     statements: usize,
     // The bindings nothing read that this path has checked apart, by their
     // code (typed::check_unforced).
-    unforced: HashSet<usize>,
+    unforced: FastSet<usize>,
     // The values computed since the path's first choice, and their code where
     // they do not hold it.
     chosen: Vec<Computed>,
     // The scopes of the inputs run before this one, and what the check
     // computed of their values: the run after it computes them itself.
-    earlier: HashSet<*const Scope>,
+    earlier: FastSet<*const Scope>,
     held: Vec<Computed>,
     // The operands compared whose types are shown to agree (typed::one_type),
     // by their code.
     agreeing: FastSet<(usize, usize)>,
     // The actions run, by where they are.
-    ran: HashSet<usize>,
+    ran: FastSet<usize>,
     // The unions values were ascribed (x : Int | String = 1), by the value,
     // whose own type tells less.
-    unions: HashMap<usize, (std::rc::Weak<Value>, V)>,
+    unions: FastMap<usize, (std::rc::Weak<Value>, V)>,
     // How much of the input this path has read (see input).
     stdin_read: usize,
     // Whether a function given to a native is being applied to learn the
@@ -14506,7 +14527,7 @@ struct Checking {
     outer: Vec<Option<u64>>,
     // The values marked Dynamic the static run did not compute, by their
     // terms, each with its computation, for the names [..] reads of it.
-    skipped: HashMap<usize, V>,
+    skipped: FastMap<usize, V>,
 }
 // (A failed deferred value fails again where it is read.)
 fn failed_thunk(error: &Error) -> Thunk {
@@ -14539,7 +14560,7 @@ fn already(v: &V) -> Option<V> {
             Thunk::Done(x) => already_done(x),
             _ => None,
         },
-        Value::Native(Native { kind: NativeKind::Foreign { .. }, arity: 0 }, _) => None,
+        Value::Native(Native { kind: NativeKind::Foreign(_), arity: 0 }, _) => None,
         _ => Some(v.clone()),
     }
 }
@@ -14551,7 +14572,7 @@ fn already_done(v: &V) -> Option<V> {
                 Thunk::Done(x) => x.clone(),
                 _ => return None,
             },
-            Value::Native(Native { kind: NativeKind::Foreign { .. }, arity: 0 }, _) => return None,
+            Value::Native(Native { kind: NativeKind::Foreign(_), arity: 0 }, _) => return None,
             _ => return Some(v),
         };
         v = next;
@@ -14745,7 +14766,7 @@ fn unknown_constructor(p: &Pattern, bound: &[Rc<str>], env: &Env, e: &mut Engine
     match p {
         Pattern::Constr { tag, args, typed, head: false } => {
             if !known_name(tag, bound, env) {
-                let e = Error { name: Some(tag.clone()), ..mistyped(format!("unknown constructor '{tag}' in a pattern")) };
+                let e = mistyped(format!("unknown constructor '{tag}' in a pattern")).named(tag.clone());
                 return Some(e.hint(near(tag, env, upper).unwrap_or_else(|| format!("declare a type with `{tag}` first"))));
             }
             // (A name is written with the arguments it takes everywhere.)
@@ -15132,7 +15153,7 @@ fn handlers(then: V, els: V) -> V {
 }
 // A tree applied to arguments, the last first, when it is read.
 fn tree(head: Part, args: Vec<Part>) -> V {
-    Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tree(head, args, false)), None))
+    Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Tree(head, Box::new(args), false)), None))
 }
 fn tree_applied(t: &Rc<crate::sk::Tree>, here: &Env, args: Vec<V>) -> V {
     tree(Part::Tree(t.clone(), here.clone()), args.into_iter().rev().map(Part::Value).collect())

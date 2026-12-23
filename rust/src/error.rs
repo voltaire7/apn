@@ -44,8 +44,12 @@ pub enum Fault {
     Spent,
 }
 
+// (Behind one pointer: every step of a run gives a Result, which is moved for
+// what a value takes, not for what a failure says.)
 #[derive(Clone)]
-pub struct Error {
+pub struct Error(pub Box<Failure>);
+#[derive(Clone)]
+pub struct Failure {
     pub fault: Fault,
     pub kind: Kind,
     pub message: String,
@@ -67,6 +71,17 @@ pub struct Error {
     pub name: Option<std::rc::Rc<str>>,
 }
 
+impl std::ops::Deref for Error {
+    type Target = Failure;
+    fn deref(&self) -> &Failure {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Error {
+    fn deref_mut(&mut self) -> &mut Failure {
+        &mut self.0
+    }
+}
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", self)
@@ -77,7 +92,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     pub fn new(kind: Kind, message: impl Into<String>, pos: Option<usize>) -> Error {
-        Error { fault: Fault::Other, kind, message: message.into(), pos, hint: None, len: None, src: None, typed: None, term: None, run: false, name: None }
+        Error(Box::new(Failure { fault: Fault::Other, kind, message: message.into(), pos, hint: None, len: None, src: None, typed: None, term: None, run: false, name: None }))
     }
     pub fn hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(hint.into());
@@ -88,6 +103,11 @@ impl Error {
     // it to the run; any other it reaches is an error before the run.
     pub fn of_run(mut self) -> Error {
         self.run = true;
+        self
+    }
+    // Stopped by a name with no rule.
+    pub fn named(mut self, name: std::rc::Rc<str>) -> Error {
+        self.name = Some(name);
         self
     }
     pub fn of(mut self, fault: Fault) -> Error {
@@ -157,7 +177,7 @@ pub fn unfit(given: &str, wanted: &str) -> Error {
 // A name nothing binds.
 pub fn unbound(name: &str) -> Error {
     let what = if name.chars().any(|c| c.is_alphanumeric() || c == '_') { "variable" } else { "operator" };
-    Error { name: Some(name.into()), ..mistyped(format!("unbound {what} '{name}'")) }
+    mistyped(format!("unbound {what} '{name}'")).named(name.into())
 }
 
 pub fn edit_distance(a: &str, b: &str) -> usize {

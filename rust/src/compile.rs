@@ -39,7 +39,7 @@ fn source_of(e: &mut Engine, v: &V, depth: usize) -> std::result::Result<String,
         return Err(Unfit::Other("a value nested too deeply to write".into()));
     }
     let x = e.force(v).map_err(|err| Unfit::Other(format!("a value that does not compute ({})", err.message)))?;
-    let render = |e: &mut Engine, x: &V| crate::show::render(e, x, false).map_err(|err| Unfit::Other(err.message));
+    let render = |e: &mut Engine, x: &V| crate::show::render(e, x, false).map_err(|err| Unfit::Other(err.0.message));
     Ok(match &*x {
         Value::Num(_, t) => {
             let text = render(e, &x)?;
@@ -52,7 +52,7 @@ fn source_of(e: &mut Engine, v: &V, depth: usize) -> std::result::Result<String,
         Value::Type(_) => format!("({})", render(e, &x)?),
         Value::Nil => "[]".into(),
         Value::Cons(..) => {
-            let items = e.elements(&x).map_err(|err| Unfit::Other(if err.fault == crate::error::Fault::Spent { "an endless or unfinished list".into() } else { err.message }))?;
+            let items = e.elements(&x).map_err(|err| Unfit::Other(if err.fault == crate::error::Fault::Spent { "an endless or unfinished list".into() } else { err.0.message }))?;
             let mut out = vec![];
             for item in items {
                 out.push(source_of(e, &item, depth + 1)?);

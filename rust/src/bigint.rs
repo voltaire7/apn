@@ -482,7 +482,7 @@ pub struct BigInt(Repr);
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Repr {
     Small(i64),
-    Large(Big),
+    Large(Box<Big>),
 }
 use Repr::{Large, Small};
 
@@ -490,13 +490,13 @@ impl BigInt {
     fn big(&self) -> Big {
         match &self.0 {
             Small(n) => Big::from_i64(*n),
-            Large(b) => b.clone(),
+            Large(b) => (**b).clone(),
         }
     }
     fn of(b: Big) -> BigInt {
         match b.to_i64() {
             Some(n) => BigInt(Small(n)),
-            None => BigInt(Large(b)),
+            None => BigInt(Large(Box::new(b))),
         }
     }
     pub fn zero() -> BigInt {
