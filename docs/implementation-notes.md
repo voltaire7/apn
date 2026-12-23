@@ -429,11 +429,14 @@ Behavior: `docs/templates-and-types.md`, `docs/zero-initialization.md`.
   is computed or only names another value (`y`, `s.name`) becomes that value and
   loses the scope it was written in; a record held only by another record's
   kept code (`record_code`, for `++` and `toAST`) loses its own code, and is
-  then the code of its fields' values. A static run, which reads how values
-  were written, keeps all of it. `collect.rs`'s test runs such loops.
-- Known limit: a list's items are code, each keeping the scope it was written
-  in, so a loop whose state is a list written from the last
-  (`go (n - 1) [a + 1,b]`) keeps every state; a record or a constructor does not.
+  then the code of its fields' values. So does a list's item, computed or naming
+  another value (`b`, `s 1`), that only another item's code holds: it is then
+  the code of its value (`value_code`); a binding keeps its scope. All of this
+  is settled in a pass of its own, before any reference is counted: a value
+  given a holder once counted would be freed while in use. A static run,
+  which reads how values were written, keeps all of it. `collect.rs`'s test runs
+  such loops. A value never computed keeps its scope, as laziness has it: a loop
+  that passes on an accumulator nothing reads holds every turn's.
 
 ## Eager binding, tail calls, and loading
 

@@ -362,6 +362,18 @@ pub fn thunk(e: &E, env: &Env) -> V {
 pub fn call_thunk(e: &E, env: &Env) -> V {
     Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone())), Some(Written::new(e, env, false, true))))
 }
+// The value a literal writes, whatever its scope.
+pub fn literal_value(e: &E) -> Option<V> {
+    Some(match &**e {
+        Expr::Int(v) => num(Numeric::Int(v.clone())),
+        Expr::Float(v) => num(Numeric::Float(*v)),
+        Expr::Numeric(n) => num(n.clone()),
+        Expr::Bool(b) => boolean(*b),
+        Expr::Str(s) => Rc::new(Value::Str(s.clone(), 0)),
+        Expr::Char(c) => Rc::new(Value::Char(*c)),
+        _ => return None,
+    })
+}
 // A list's item: written code.
 pub fn item(e: &E, env: &Env) -> V {
     Rc::new(Value::Thunk(RefCell::new(Thunk::Pending(e.clone(), env.clone())), Some(Written::new(e, env, true, false))))

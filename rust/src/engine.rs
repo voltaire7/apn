@@ -3523,12 +3523,12 @@ impl Engine {
     }
 
     // How an item was written, through the names it was passed by.
-    pub fn written(&self, v: &V) -> Option<(E, Env)> {
+    pub fn written(&mut self, v: &V) -> Option<(E, Env)> {
         let mut v = v.clone();
         for _ in 0..64 {
             let Value::Thunk(cell, Some(w)) = &*v else { return None };
             if w.item.get() || !matches!(&*w.expr, Expr::Var(_)) {
-                return if w.item.get() { self.how_written(&v) } else { None };
+                return if w.item.get() { self.how_written(&v).or_else(|| self.value_code(cell)) } else { None };
             }
             let next = match &*cell.borrow() {
                 Thunk::Done(x) => Some(x.clone()),
@@ -3544,6 +3544,25 @@ impl Engine {
             v = next;
         }
         None
+    }
+    // An item whose scope a collection forgot is the code of its value.
+    fn value_code(&mut self, cell: &std::cell::RefCell<Thunk>) -> Option<(E, Env)> {
+        let x = match &*cell.borrow() {
+            Thunk::Done(x) => x.clone(),
+            Thunk::Pending(e, env) => return Some((e.clone(), env.clone())),
+            _ => return None,
+        };
+        let here = parameters(&self.prelude);
+        let name: Rc<str> = format!("<{}>", show::kind_name(&x)).into();
+        here.set(&name, x.clone());
+        Some((self.field_code(&name, &x).ok()?, here))
+    }
+    // A value in code: a literal, or the name it has there.
+    fn field_code(&mut self, name: &Rc<str>, x: &V) -> Result<E> {
+        match &**x {
+            Value::Num(..) | Value::Bool(_) | Value::Str(..) | Value::Char(_) => self.value_expr(x),
+            _ => Ok(var(name)),
+        }
     }
     fn written_list(&mut self, code: &V) -> Result<Option<Vec<(E, Env)>>> {
         let mut out = vec![];
@@ -4692,12 +4711,7 @@ impl Engine {
                 crate::collect::collect(self.checking.is_none(), selects, &mut self.record_code);
             }
             let step = match &*e {
-                Expr::Int(v) => return Ok(num(Numeric::Int(v.clone()))),
-                Expr::Float(v) => return Ok(num(Numeric::Float(*v))),
-                Expr::Numeric(n) => return Ok(num(n.clone())),
-                Expr::Bool(b) => return Ok(boolean(*b)),
-                Expr::Str(s) => return Ok(Rc::new(Value::Str(s.clone(), 0))),
-                Expr::Char(c) => return Ok(Rc::new(Value::Char(*c))),
+                Expr::Int(_) | Expr::Float(_) | Expr::Numeric(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Char(_) => return Ok(literal_value(&e).unwrap()),
                 Expr::Placeholder => {
                     return Err(runtime("_ stands for nothing here: it is data as a definition's body, any as a type's argument, any value in a pattern").hint("code still to write is fail \"todo\""))
                 }
@@ -5406,10 +5420,7 @@ impl Engine {
         fields.iter().for_each(|(k, x)| here.set(k, x.clone()));
         let mut items = vec![];
         for (k, x) in fields {
-            let body = match &**x {
-                Value::Num(..) | Value::Bool(_) | Value::Str(..) | Value::Char(_) => self.value_expr(x)?,
-                _ => var(k),
-            };
+            let body = self.field_code(k, x)?;
             let item = rc(Expr::StmDef { name: k.clone(), clauses: vec![Clause { params: vec![], body, guard: None }], declared: false });
             let pair = list_of(vec![string(k), x.clone()]);
             items.push(Rc::new(Value::Thunk(std::cell::RefCell::new(Thunk::Done(pair)), Some(Written::new(&item, &here, true, false)))));
