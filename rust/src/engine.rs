@@ -891,16 +891,6 @@ impl Engine {
                     None => self.mismatch_reason(&args[0], v, env)?,
                 }
             }
-            // (A function type, written as a lambda, given a plain value.)
-            Pattern::Schema { type_, .. } if matches!(&**type_, Expr::Lambda { .. } | Expr::PatternLambda { .. }) => {
-                let x = self.force(v)?;
-                if matches!(&*x, Value::Num(..) | Value::Str(..) | Value::Bool(_) | Value::Char(_)) {
-                    let given = self.checker_type(&x)?;
-                    Some(unfit(&given, &crate::printer::source(type_)))
-                } else {
-                    None
-                }
-            }
             // ((List _) xs: the type the head makes of its arguments.)
             Pattern::Constr { tag, args, typed: true, .. } if args.len() > 1 => {
                 let Some(mut t) = env.get(tag) else { return Ok(None) };
@@ -1067,6 +1057,7 @@ impl Engine {
         if let Some((_, _, made)) = self.written_type(&t) {
             t = self.force(&made)?;
         }
+        t = self.function_read(&t)?;
         if let Some(reason) = self.typed_refusal(&t, v)? {
             return Ok(Some(reason));
         }
@@ -1121,6 +1112,7 @@ impl Engine {
                 }
                 None
             }
+            (Value::Type(_), _) if self.checking.is_some() => self.apart(&t, &x)?,
             _ => None,
         })
     }
@@ -6367,7 +6359,15 @@ impl Engine {
         // (What applying a value only the run knows gives, a field of a
         // record or a function parameter's result, is of a type of its own,
         // not the applied value's.)
-        let f = match self.force(f) {
+        let f = self.force(f);
+        if let (Err(e), true) = (&f, self.checking.is_some()) {
+            if e.kind == Kind::Unknown {
+                if let Some(refused) = self.untakable(e, &arg)? {
+                    return Err(refused);
+                }
+            }
+        }
+        let f = match f {
             // (A Bool given its handlers is a choice between them, taken each
             // way as a condition is: not x is truthy x [True = False, ...].)
             Err(e) if e.kind == Kind::Unknown && self.checking.is_some() && e.typed.as_ref().is_some_and(|t| self.is_bool_type(t)) => match self.decide_truth(&e) {
@@ -7559,18 +7559,21 @@ impl Engine {
                 // (A lowercase name the type leaves unbound captures the value's type.)
                 // (On a record, the names of a list pattern take its fields:
                 // ([x] : [t]) given [x = 1] reads x.)
-                let shaped = match (&*self.force(v)?, &**value) {
-                    (Value::Record(fields), Pattern::List(ps)) if ps.iter().all(|p| matches!(p, Pattern::Var(_))) => {
-                        let mut items = vec![];
-                        for p in ps {
-                            let Pattern::Var(n) = p else { unreachable!() };
-                            match fields.iter().rev().find(|(k, _)| k == n) {
-                                Some((_, f)) => items.push(f.clone()),
-                                None => return Ok(false),
+                let shaped = match &**value {
+                    Pattern::List(ps) if ps.iter().all(|p| matches!(p, Pattern::Var(_))) => match &*self.force(v)? {
+                        Value::Record(fields) => {
+                            let mut items = vec![];
+                            for p in ps {
+                                let Pattern::Var(n) = p else { unreachable!() };
+                                match fields.iter().rev().find(|(k, _)| k == n) {
+                                    Some((_, f)) => items.push(f.clone()),
+                                    None => return Ok(false),
+                                }
                             }
+                            Some(list_of(items))
                         }
-                        Some(list_of(items))
-                    }
+                        _ => None,
+                    },
                     _ => None,
                 };
                 if let Some(ok) = self.capture(type_, shaped.as_ref().unwrap_or(v), env, binds)? {
@@ -10097,6 +10100,14 @@ impl Engine {
         }
         t
     }
+    // A type as it is: a function read as one, Int -> Int, is that type.
+    fn function_read(&mut self, t: &V) -> Result<V> {
+        let t = self.force(t)?;
+        Ok(match &*t {
+            Value::Closure { .. } | Value::Clauses(..) => self.function_type(&t)?.unwrap_or(t),
+            _ => t,
+        })
+    }
     fn function_type_now(&mut self, f: &V) -> Result<Option<V>> {
         let f = self.force(f)?;
         let (from, body, env) = match &*f {
@@ -10554,8 +10565,17 @@ impl Engine {
         let tf = self.force(t)?;
         let x = match self.ascribe_value(&tf, v.clone()) {
             // (A value the run knows of parts it does not, a HashMap of an
-            // unknown key: of the type ascribed, not of its part's.)
-            Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && !spent(&e) && self.force(&v).is_ok() && !self.refines(&tf)? => self.made_unknown(&tf, &v),
+            // unknown key: of the type ascribed, not of its part's, unless
+            // what is known of its own is apart from it, [n] no Bool.)
+            Err(e) if e.kind == Kind::Unknown && !spent(&e) && self.force(&v).is_ok() => {
+                if let Some(refused) = self.apart(&tf, &v)? {
+                    return Err(refused);
+                }
+                if e.typed.is_none() || self.refines(&tf)? {
+                    return Err(e);
+                }
+                self.made_unknown(&tf, &v)
+            }
             x => x?,
         };
         if let (Some(c), Value::Type(u)) = (&mut self.checking, &*tf) {

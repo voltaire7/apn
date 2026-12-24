@@ -1105,12 +1105,9 @@ impl Engine {
             let held = Rc::new(Value::Native(Native { kind: NativeKind::Contract { target, from, to }, arity: 1 }, vec![]));
             return self.apply_value(&held, arg.clone());
         }
-        // (A number or a Char takes nothing, a String and a list an index.)
+        // (A String and a list take an index.)
         let mut result = None;
         if let Some(t) = met.typed.as_ref().map(|t| self.decided_type(t)) {
-            if self.allowed_types(&t).is_none() && self.takes_nothing(&t)? {
-                return Err(unfit(&show::render(self, &t, false)?, "a -> b"));
-            }
             if self.argument_type(arg)?.is_some_and(|a| is_named(&self.decided_type(&a), "Int")) {
                 result = self.item_type(&t)?;
             }
@@ -1494,13 +1491,25 @@ impl Engine {
         }
         self.held(t, term)
     }
-    // Whether values of a type are no functions: a number's or a Char's.
-    fn takes_nothing(&mut self, t: &V) -> Result<bool> {
-        let Value::Type(u) = &**t else { return Ok(false) };
-        if u.family.is_some() || !u.choices.is_empty() || !u.arguments.is_empty() {
-            return Ok(false);
+    // A value only the run knows applied to what one of its type never takes:
+    // a function, a type and what is indexed (a list, a record, a map) take
+    // an argument, any other value only a record of handlers.
+    pub(super) fn untakable(&mut self, met: &Error, arg: &V) -> Result<Option<Error>> {
+        let Some(t) = met.typed.as_ref().map(|t| self.decided_type(t)) else { return Ok(None) };
+        if !matches!(&*t, Value::Type(u) if u.choices.is_empty() && u.family.as_ref().is_none_or(|f| f.base.is_none())) {
+            return Ok(None);
         }
-        Ok(&*u.name == "Char" || numbers::numeric_type_name(&u.name))
+        if self.allowed_types(&t).is_some() || self.kind_of(&t)?.is_none_or(|k| matches!(&*k, "function" | "type" | "list" | "record" | "map")) {
+            return Ok(None);
+        }
+        let given = match self.argument_type(arg)? {
+            Some(a) => self.kind_of(&a)?,
+            None => None,
+        };
+        if given.is_none_or(|k| k == "record") {
+            return Ok(None);
+        }
+        Ok(Some(unfit(&show::render(self, &t, false)?, "a -> b")))
     }
     // A value only the run knows, of a type: one of a record type is a record
     // of its fields ((q : Quote) has Quote's).
@@ -1822,6 +1831,7 @@ impl Engine {
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => self.decided_type(&e.0.typed.unwrap()),
             _ => return Ok(None),
         };
+        let t = &self.function_read(t)?;
         // (A Dynamic is checked where it is first used, by the run: given a
         // type, it is a value of that type.)
         if is_dynamic(&held) {
@@ -2209,6 +2219,17 @@ impl Engine {
         Ok(Some(unfit(&held, &wanted)))
     }
 
+
+    // Why a type refuses a value the run knows, of parts it may not: the
+    // value's own type, as far as it is known, is apart from it.
+    pub(super) fn apart(&mut self, t: &V, v: &V) -> Result<Option<Error>> {
+        let Some(held) = self.argument_type(v)? else { return Ok(None) };
+        if self.overlaps(&held, t)? {
+            return Ok(None);
+        }
+        let (held, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
+        Ok(Some(unfit(&held, &wanted)))
+    }
 
     // An argument's type: a value's own (within a few steps: an endless list
     // has none to find), or the type of a value only the run knows.
