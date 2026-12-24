@@ -5,7 +5,7 @@
 // have no solution, found by eliminating the variables one at a time
 // (Fourier-Motzkin) over exact rationals. It proves, or says it cannot: a
 // limit reached (too many constraints, a number too large) is "cannot".
-use super::typed::Term;
+use super::typed::{Range, Term};
 use std::rc::Rc;
 
 // A rational, its denominator positive.
@@ -108,6 +108,11 @@ fn number(text: &str) -> Option<Q> {
     Q::new(if negative { -n } else { n }, scale)
 }
 
+// The whole numbers a number written is between.
+pub(super) fn around(text: &str) -> Range {
+    number(text).map_or((None, None), |q| (Some(q.0.div_euclid(q.1)), Some(-(-q.0).div_euclid(q.1))))
+}
+
 // A term as a linear sum: what the arithmetic natives make of their parts,
 // any other term a variable of its own.
 fn linear(t: &Rc<Term>) -> Option<Lin> {
@@ -125,6 +130,10 @@ fn linear(t: &Rc<Term>) -> Option<Lin> {
                     _ => Some(Lin::var(t.clone())),
                 }
             }
+            ("intrinsics.div", [a, b]) => match (linear(a)?, linear(b)?) {
+                (x, y) if y.parts.is_empty() && y.constant.0 != 0 => x.scaled(Q::new(y.constant.1, y.constant.0)?),
+                _ => Some(Lin::var(t.clone())),
+            },
             _ => Some(Lin::var(t.clone())),
         },
         Term::Atom(_) => Some(Lin::var(t.clone())),
@@ -205,13 +214,14 @@ pub(super) enum Goal {
     Is(Rc<Term>, bool),
 }
 
-// Whether the facts show the goal.
-pub(super) fn proves(facts: &[(Rc<Term>, bool)], goal: &Goal) -> bool {
+// Whether the facts show the goal. ranges: what a whole number is between,
+// None for one that may not be whole.
+pub(super) fn proves(facts: &[(Rc<Term>, bool)], goal: &Goal, ranges: &dyn Fn(&Rc<Term>) -> Option<Range>) -> bool {
     // (Equal: neither more nor less.)
     if let Goal::Is(t, truth) = goal {
         if let Term::Call(op, args) = &**t {
             if matches!((&**op, truth), ("intrinsics.eq", true) | ("intrinsics.ne", false)) {
-                return ["intrinsics.gt", "intrinsics.lt"].iter().all(|op| proves(facts, &Goal::Is(super::typed::call_term(op, args.clone()), false)));
+                return ["intrinsics.gt", "intrinsics.lt"].iter().all(|op| proves(facts, &Goal::Is(super::typed::call_term(op, args.clone()), false), ranges));
             }
         }
     }
@@ -255,42 +265,49 @@ pub(super) fn proves(facts: &[(Rc<Term>, bool)], goal: &Goal) -> bool {
         },
     };
     all.extend(negation);
-    infeasible(all)
+    infeasible(all, ranges)
 }
 
-// Whether constraints have no solution: lengths are not negative, and a
-// strict one over lengths alone holds by one at least; then each variable is
-// eliminated, and a constraint on constants alone that fails shows none.
-fn infeasible(mut all: Vec<Constraint>) -> bool {
-    let mut lengths: Vec<Rc<Term>> = vec![];
-    for c in &all {
+// Whether constraints have no solution: a whole number is in its range (a
+// length not negative), and a strict one over whole numbers alone holds by
+// one at least; then each variable is eliminated, and a constraint on
+// constants alone that fails shows none.
+fn infeasible(mut all: Vec<Constraint>, ranges: &dyn Fn(&Rc<Term>) -> Option<Range>) -> bool {
+    let mut terms: Vec<(Rc<Term>, Option<Range>)> = vec![];
+    let meet = |c: &Constraint, terms: &mut Vec<(Rc<Term>, Option<Range>)>| {
         for (t, _) in &c.lin.parts {
-            if is_length(t) && !lengths.iter().any(|u| **u == **t) {
-                lengths.push(t.clone());
+            if !terms.iter().any(|(u, _)| **u == **t) {
+                terms.push((t.clone(), ranges(t)));
             }
         }
+    };
+    for c in &all {
+        meet(c, &mut terms);
     }
-    // (Each length not negative, and what the natives that make lists say
-    // of theirs, which name more lengths, a few rounds deep.)
+    // (Each number's range, and what the natives that make lists say of
+    // their lengths, which name more lengths, a few rounds deep.)
     let mut at = 0;
-    while at < lengths.len() && lengths.len() < 64 {
-        let t = lengths[at].clone();
+    while at < terms.len() && terms.len() < 64 {
+        let (t, range) = terms[at].clone();
         at += 1;
-        all.push(Constraint { lin: Lin::var(t.clone()), strict: false });
+        let (low, high) = range.unwrap_or((None, None));
+        if let Some(l) = low.and_then(|n| Lin::var(t.clone()).plus(&Lin::constant(Q::int(n.checked_neg()?)))) {
+            all.push(Constraint { lin: l, strict: false });
+        }
+        if let Some(l) = high.and_then(|n| Lin::var(t.clone()).scaled(Q::int(-1))?.plus(&Lin::constant(Q::int(n)))) {
+            all.push(Constraint { lin: l, strict: false });
+        }
         let Term::Call(_, of) = &*t else { continue };
-        let Some(made) = of.first() else { continue };
+        let Some(made) = of.first().filter(|_| is_length(&t)) else { continue };
         for c in measures(made).unwrap_or_default() {
-            for (u, _) in &c.lin.parts {
-                if is_length(u) && !lengths.iter().any(|w| **w == **u) {
-                    lengths.push(u.clone());
-                }
-            }
+            meet(&c, &mut terms);
             all.push(c);
         }
     }
+    let whole = |t: &Term| terms.iter().any(|(u, r)| **u == *t && r.is_some());
     let mut tightened = vec![];
     for c in all {
-        let integral = c.lin.parts.iter().all(|(t, q)| is_length(t) && q.1 == 1) && c.lin.constant.1 == 1;
+        let integral = c.lin.parts.iter().all(|(t, q)| whole(t) && q.1 == 1) && c.lin.constant.1 == 1;
         if c.strict && integral {
             let Some(l) = c.lin.plus(&Lin::constant(Q::int(-1))) else { return false };
             tightened.push(Constraint { lin: l, strict: false });

@@ -67,12 +67,12 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], Option<&str>)] = &[
     ("intrinsics.truthy", &["a -> Bool"], None),
     ("intrinsics.eq", &["a -> a -> Bool"], Some(ONE_TYPE)),
     ("intrinsics.ne", &["a -> a -> Bool"], Some(ONE_TYPE)),
-    ("intrinsics.negate", &["Int -> Int", "Number -> Number", "List Int -> List Int", "List Number -> List Number"], None),
-    ("intrinsics.add", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '+' cannot combine {0} and {1}")),
-    ("intrinsics.sub", &["Int -> Int -> Int", "Char -> Int -> Char", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '-' cannot combine {0} and {1}")),
-    ("intrinsics.mul", &["List a -> (a -> b) -> List b", "(a -> b) -> List a -> List b", "Int -> (Int -> b) -> List b", "(Int -> b) -> Int -> List b", "Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '*' cannot combine {0} and {1}")),
+    ("intrinsics.negate", &["Int -> Int", "Integer -> Integer", "Number -> Number", "List Int -> List Int", "List Number -> List Number"], None),
+    ("intrinsics.add", &["Int -> Int -> Int", "Char -> Int -> Char", "Integer -> Integer -> Integer", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '+' cannot combine {0} and {1}")),
+    ("intrinsics.sub", &["Int -> Int -> Int", "Char -> Int -> Char", "Integer -> Integer -> Integer", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '-' cannot combine {0} and {1}")),
+    ("intrinsics.mul", &["List a -> (a -> b) -> List b", "(a -> b) -> List a -> List b", "Int -> (Int -> b) -> List b", "(Int -> b) -> Int -> List b", "Int -> Int -> Int", "Integer -> Integer -> Integer", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '*' cannot combine {0} and {1}")),
     ("intrinsics.div", &["Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '/' cannot combine {0} and {1}")),
-    ("intrinsics.mod", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '%' cannot combine {0} and {1}")),
+    ("intrinsics.mod", &["Int -> Int -> Int", "Number -> Number -> Integer", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '%' cannot combine {0} and {1}")),
     ("intrinsics.pow", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '^' cannot combine {0} and {1}")),
     ("intrinsics.lt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], Some("cannot compare {0} and {1}")),
     ("intrinsics.gt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], Some("cannot compare {0} and {1}")),
@@ -98,10 +98,10 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], Option<&str>)] = &[
     ("inexact", &["Number -> Number"], None),
     ("numerator", &["Number -> Number"], None),
     ("denominator", &["Number -> Number"], None),
-    ("floor", &["Number -> Number"], None),
-    ("ceiling", &["Number -> Number"], None),
-    ("truncate", &["Number -> Number"], None),
-    ("round", &["Number -> Number"], None),
+    ("floor", &["Number -> Integer"], None),
+    ("ceiling", &["Number -> Integer"], None),
+    ("truncate", &["Number -> Integer"], None),
+    ("round", &["Number -> Integer"], None),
     ("sqrt", &["Number -> Number"], None),
     ("abs", &["Number -> Number"], None),
     ("realPart", &["Number -> Number"], None),
@@ -343,6 +343,29 @@ fn own_type(t: &V) -> bool {
     matches!(&**t, Value::Type(u) if u.family.is_none() && u.arguments.is_empty() && u.choices.is_empty() && u.refine.is_none()
         && (matches!(&*u.name, "Bool" | "Char" | "String") || numbers::numeric_type_name(&u.name) && !numbers::NUMERIC_CLASSES.contains(&&*u.name)))
 }
+// The least and the greatest value of a type of whole numbers, where it has
+// them (None: no type of whole numbers).
+pub(super) type Range = (Option<i128>, Option<i128>);
+fn whole_range(t: &V) -> Option<Range> {
+    let Value::Type(u) = &**t else { return None };
+    if u.family.is_some() || !u.arguments.is_empty() || !u.choices.is_empty() || u.refine.is_some() {
+        return None;
+    }
+    match &*u.name {
+        "Int" | "Integer" => Some((None, None)),
+        "UInt" => Some((Some(0), None)),
+        "Char" => Some((Some(0), Some(char::MAX as i128))),
+        n => {
+            let (signed, bits) = n.strip_prefix("UInt").map(|b| (false, b)).or_else(|| n.strip_prefix("Int").map(|b| (true, b)))?;
+            let bits: u32 = bits.parse().ok()?;
+            Some(if signed { (Some(i128::MIN >> (128 - bits)), Some(i128::MAX >> (128 - bits))) } else { (Some(0), 1i128.checked_shl(bits).filter(|_| bits < 127).map(|n| n - 1)) })
+        }
+    }
+}
+fn unshown_in(name: &str) -> Error {
+    let name = if name.is_empty() { "the refinement" } else { name };
+    unshown(format!("cannot show the value is in {name}")).hint("test it first (x > 0 ? f x : ...), or mark it Dynamic")
+}
 fn of_term(t: V, term: Rc<Term>) -> V {
     deferred(move |_| {
         let mut e = Error::new(Kind::Unknown, "not known before the run", None);
@@ -391,6 +414,35 @@ fn fresh_term() -> Rc<Term> {
     Rc::new(Term::Atom(ATOMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
 }
 
+// Which value a term is, the same on every path of the check: its parts as
+// written, each unknown the path made by when it did.
+pub(super) fn site_of(t: &Rc<Term>) -> usize {
+    use std::hash::{Hash, Hasher};
+    fn parts(t: &Term, depth: usize, h: &mut std::hash::DefaultHasher) {
+        match t {
+            Term::Atom(n) => {
+                let start = PATH_ATOM.load(std::sync::atomic::Ordering::Relaxed);
+                (*n < start, if *n < start { *n } else { n - start }).hash(h)
+            }
+            Term::Known(x) => x.hash(h),
+            Term::Call(op, args) => {
+                op.hash(h);
+                for a in args.iter().filter(|_| depth > 0) {
+                    parts(a, depth - 1, h);
+                }
+            }
+        }
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    parts(t, 6, &mut h);
+    h.finish() as usize
+}
+// The first unknown a path makes.
+static PATH_ATOM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(super) fn start_path() {
+    PATH_ATOM.store(ATOMS.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+}
+
 // A symbol as a number: its term is its name's call, given nothing.
 pub(super) fn symbol_number(name: &str) -> Error {
     let mut e = unknown_of(type_value("Number", vec![]));
@@ -415,6 +467,9 @@ const TOWER: &[&str] = &["intrinsics.add", "intrinsics.sub", "intrinsics.mul", "
 // Natives whose value, given an argument of a type, is that argument: a
 // Bool's truth is the Bool.
 const SAME: &[(&str, usize, &str)] = &[("intrinsics.truthy", 0, "Bool")];
+
+// Natives whose value, given whole numbers, is one, and Ints an Int.
+const CLOSED: &[&str] = &["abs", "min", "max"];
 
 // A native's signature as typeOf shows it: its first case.
 pub(crate) fn shown_signature(name: &str) -> Option<&'static str> {
@@ -1029,7 +1084,20 @@ impl Engine {
             }
         }
         let io = results[0].0;
-        let all: Vec<V> = results.into_iter().map(|(_, t)| t).collect();
+        let mut all: Vec<V> = results.into_iter().map(|(_, t)| t).collect();
+        if CLOSED.contains(&name) {
+            for t in ["Int", "Integer"].map(type_named) {
+                let mut closed = true;
+                for a in types.iter().flatten() {
+                    let a = self.decided_type(a);
+                    closed = closed && var_id(&a).is_none() && self.within(&a, &t)?;
+                }
+                if closed {
+                    all = vec![t];
+                    break;
+                }
+            }
+        }
         // (Several results an open variable leaves to choose between are one
         // of them, which the call decides: each kept, an Int not lost in a
         // Number, as the value may be the Int.)
@@ -1064,7 +1132,15 @@ impl Engine {
     // run knows as written, else a new one.
     fn argument_term(&mut self, a: &V) -> Rc<Term> {
         match self.force(a) {
-            Err(e) if e.kind == Kind::Unknown => e.0.term.unwrap_or_else(fresh_term),
+            Err(e) if e.kind == Kind::Unknown => {
+                let term = e.0.term.unwrap_or_else(fresh_term);
+                if let Some(range) = e.0.typed.map(|t| self.decided_type(&t)).and_then(|t| whole_range(&t)) {
+                    if let Some(c) = &mut self.checking {
+                        c.whole.insert(Rc::as_ptr(&term) as usize, (term.clone(), range));
+                    }
+                }
+                term
+            }
             Ok(x) if matches!(&*x, Value::Num(..) | Value::Str(..) | Value::Char(_) | Value::Bool(_)) => match show::render(self, &x, false) {
                 Ok(text) => known_term(text),
                 Err(_) => fresh_term(),
@@ -1498,8 +1574,12 @@ impl Engine {
     // probe leaves to the calls.
     pub(super) fn of_parameter(&mut self, t: V) -> V {
         let term = fresh_term();
+        let open = var_id(&t).is_some() || self.has_variable(&t);
         if let Some(c) = &mut self.checking {
             c.parameters.push(term.clone());
+            if open {
+                c.open.push(term.clone());
+            }
         }
         self.held(t, term)
     }
@@ -1590,7 +1670,7 @@ impl Engine {
         if family.def.variants.is_empty() || family.def.variants.iter().any(|v| v.result.is_some()) {
             return None;
         }
-        let k = self.decide(family.def.variants.len())?;
+        let k = self.decide(family.def.variants.len(), site_of(&term))?;
         let v = self.variant_of(&family, k, &ty.arguments, &term);
         if let Some(c) = &mut self.checking {
             c.constructed.push((term, v.clone()));
@@ -1614,7 +1694,7 @@ impl Engine {
     // (see force). Whether it is one from here on.
     fn as_member(&mut self, v: &V) -> bool {
         let Some((members, term)) = self.members_of(v) else { return false };
-        let Some(k) = self.decide(members.len()) else { return false };
+        let Some(k) = self.decide(members.len(), site_of(&term)) else { return false };
         let one = self.held(members[k].clone(), term.clone());
         if let Some(c) = &mut self.checking {
             c.members.push((term, one));
@@ -1642,7 +1722,21 @@ impl Engine {
         Ok(match (name, args) {
             ("isType", [t, v]) if held(self, v).is_some() => {
                 let t = self.force(t)?;
-                self.typed_member(&t, v)?.map(|taken| boolean(taken.is_some()))
+                if let Some(taken) = self.typed_member(&t, v)? {
+                    return Ok(Some(boolean(taken.is_some())));
+                }
+                // (One its value decides is of the type where the path takes
+                // it to be.)
+                let Err(e) = self.force(v) else { return Ok(None) };
+                let (Some(term), Value::Type(_)) = (e.term.clone(), &*t) else { return Ok(None) };
+                let mut asked = unknown_of(type_named("Bool"));
+                asked.term = Some(call_term("isType", vec![known_term(show::render(self, &t, false)?), term.clone()]));
+                self.decide_truth(&asked, None).map(|truth| {
+                    if let (true, Some(c)) = (truth, &mut self.checking) {
+                        c.members.push((term.clone(), of_term(t.clone(), term)));
+                    }
+                    boolean(truth)
+                })
             }
             ("typeOf", [v]) => {
                 self.as_member(v);
@@ -1685,17 +1779,171 @@ impl Engine {
         }
     }
     fn mentions_parameter(&self, t: &Term) -> bool {
-        let Some(c) = &self.checking else { return false };
+        self.checking.as_ref().is_some_and(|c| c.probing && Engine::mentions(t, &c.parameters))
+    }
+    // Whether a value is made of a parameter no type is written for, whose
+    // calls show what it must be: that of one written (f : Int -> UInt) is
+    // any its type holds.
+    fn mentions_open(&self, t: &Term) -> bool {
+        self.checking.as_ref().is_some_and(|c| c.probing && Engine::mentions(t, &c.open))
+    }
+    fn mentions(t: &Term, of: &[Rc<Term>]) -> bool {
         fn walk(t: &Term, ps: &[Rc<Term>]) -> bool {
             ps.iter().any(|p| **p == *t) || matches!(t, Term::Call(_, args) if args.iter().any(|a| walk(a, ps)))
         }
-        c.probing && walk(t, &c.parameters)
+        walk(t, of)
+    }
+    // What a whole number's term is between; None for a term of a number that
+    // may not be whole.
+    fn range_of(&self, t: &Rc<Term>) -> Option<Range> {
+        self.is_whole(t).then(|| self.bounds_of(t))
+    }
+    fn is_whole(&self, t: &Rc<Term>) -> bool {
+        let Some(c) = &self.checking else { return false };
+        let made = match &**t {
+            Term::Known(text) => text.parse::<i128>().is_ok(),
+            Term::Atom(_) => false,
+            Term::Call(op, args) => match (&**op, args.as_slice()) {
+                ("length" | "round" | "floor" | "ceiling" | "truncate" | "intrinsics.mod" | "remainder" | "modulo", _) => true,
+                ("abs" | "min" | "max" | "intrinsics.add" | "intrinsics.sub" | "intrinsics.mul" | "intrinsics.negate", args) => args.iter().all(|a| self.is_whole(a)),
+                // (n / 2 is whole where n % 2 == 0.)
+                ("intrinsics.div", [a, b]) => {
+                    let zero = known_term("0".into());
+                    ["intrinsics.mod", "remainder", "modulo"].iter().any(|m| self.holds(&call_term("intrinsics.eq", vec![call_term(m, vec![a.clone(), b.clone()]), zero.clone()]), true))
+                        || matches!(&**b, Term::Known(k) if k == "2") && self.holds(&call_term("isEven", vec![a.clone()]), true)
+                }
+                _ => false,
+            },
+        };
+        made || c.whole.contains_key(&(Rc::as_ptr(t) as usize)) || self.holds(&call_term("isInteger", vec![t.clone()]), true)
+    }
+    // Whole numbers a number's term is between, by its type and what makes it.
+    fn bounds_of(&self, t: &Rc<Term>) -> Range {
+        let typed = self.checking.as_ref().and_then(|c| c.whole.get(&(Rc::as_ptr(t) as usize))).map_or((None, None), |(_, r)| *r);
+        let made: Range = match &**t {
+            Term::Known(text) => super::solve::around(text),
+            Term::Atom(_) => (None, None),
+            Term::Call(op, args) => match (&**op, args.as_slice()) {
+                ("length", _) => (Some(0), None),
+                ("round" | "floor" | "ceiling" | "truncate", [a]) => self.bounds_of(a),
+                ("abs", _) => (Some(0), None),
+                ("max", [a, b]) => {
+                    let (a, b) = (self.bounds_of(a), self.bounds_of(b));
+                    (a.0.max(b.0), a.1.zip(b.1).map(|(x, y)| x.max(y)))
+                }
+                ("min", [a, b]) => {
+                    let (a, b) = (self.bounds_of(a), self.bounds_of(b));
+                    (a.0.zip(b.0).map(|(x, y)| x.min(y)), a.1.into_iter().chain(b.1).min())
+                }
+                // (A remainder is of the sign of the number divided, a modulo
+                // of the divisor's.)
+                ("intrinsics.mod" | "remainder" | "modulo", [a, b]) => match self.bounds_of(b) {
+                    (Some(k), Some(top)) if k > 0 => {
+                        let below = &**op != "modulo" && self.bounds_of(a).0.is_none_or(|n| n < 0);
+                        (Some(if below { 1 - top } else { 0 }), Some(top - 1))
+                    }
+                    _ => (None, None),
+                },
+                _ => (None, None),
+            },
+        };
+        (typed.0.max(made.0), typed.1.into_iter().chain(made.1).min())
+    }
+    // Whether a type takes a value only the run knows where the value decides
+    // it, a number's conversion or a refinement's condition: as the path
+    // shows, else each way in turn. (None: its type decides.)
+    pub(super) fn taken_by_value(&mut self, t: &V, v: &V) -> Result<Option<Option<V>>> {
+        let t = self.force(t)?;
+        let Err(e) = self.force(v) else { return Ok(None) };
+        let (Some(term), Value::Type(_), Kind::Unknown) = (e.term.clone(), &*t, e.kind) else { return Ok(None) };
+        let Some(held) = e.0.typed.map(|t| self.decided_type(&t)) else { return Ok(None) };
+        let base = self.base_type(&t)?;
+        let number = type_named("Number");
+        let numbers = var_id(&held).is_none() && self.within(&held, &number)? && self.within(&base, &number)?;
+        if !numbers && Rc::ptr_eq(&base, &t) {
+            return Ok(None);
+        }
+        let made = match self.typed_member(&base, v)? {
+            Some(Some(x)) => x,
+            Some(None) => return Ok(Some(None)),
+            None if numbers => {
+                if !self.number_shown(&base, v) {
+                    let mut asked = unknown_of(type_named("Bool"));
+                    asked.term = Some(call_term("$takes", vec![known_term(show::render(self, &base, false)?), term]));
+                    match self.decide_truth(&asked, None) {
+                        Some(true) => {}
+                        Some(false) => return Ok(Some(None)),
+                        None => return Ok(None),
+                    }
+                }
+                self.made_unknown(&base, v)
+            }
+            None => return Ok(None),
+        };
+        if Rc::ptr_eq(&base, &t) {
+            return Ok(Some(Some(made)));
+        }
+        let made = of_term(t, self.argument_term(&made));
+        Ok(Some(self.in_refinement(&made, true).then_some(made)))
+    }
+    // Whether the path takes the condition of a value's refinement to hold,
+    // the value one only the run knows: assumed, of a value given as one of
+    // it, or chosen, each way in turn.
+    pub(super) fn in_refinement(&mut self, v: &V, choose: bool) -> bool {
+        let Err(e) = self.force(v) else { return true };
+        let (Some(mut t), Some(term), Kind::Unknown) = (e.typed.clone(), e.term.clone(), e.kind) else { return true };
+        loop {
+            t = self.decided_type(&t);
+            let (cond, base) = match &*t {
+                Value::Type(u) => match (&u.refine, u.choices.as_slice(), u.family.as_ref().and_then(|f| f.base.clone())) {
+                    (Some(cond), [base], _) => (cond.clone(), base.clone()),
+                    (_, _, Some(base)) => {
+                        t = base;
+                        continue;
+                    }
+                    _ => return true,
+                },
+                _ => return true,
+            };
+            let holds = self.apply_value(&cond, of_term(base.clone(), term.clone())).and_then(|ok| self.truthy(&ok));
+            match holds {
+                Ok(false) => return false,
+                Err(e) if e.kind == Kind::Unknown => {
+                    if !choose {
+                        self.learn(&e, true);
+                    } else if self.decide_truth(&e, None) == Some(false) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+            t = base;
+        }
+    }
+    // Whether each value of one number type is one of another, or converts
+    // to it whatever its value is: every Integer to an Int, no Number.
+    fn numbers_fit(&mut self, a: &V, b: &V) -> Result<bool> {
+        if self.within(a, b)? {
+            return Ok(true);
+        }
+        Ok(match whole_range(b) {
+            Some(b) => whole_range(a).is_some_and(|a| b.0.is_none_or(|n| a.0.is_some_and(|m| m >= n)) && b.1.is_none_or(|n| a.1.is_some_and(|m| m <= n))),
+            None => !matches!(&**b, Value::Type(u) if matches!(&*u.name, "Exact" | "Inexact")),
+        })
+    }
+    // Whether the path shows a number only the run knows to be of a type of
+    // whole numbers.
+    fn number_shown(&mut self, t: &V, v: &V) -> bool {
+        let term = self.argument_term(v);
+        let (Some(wanted), Some(range)) = (whole_range(t), self.range_of(&term)) else { return false };
+        [(wanted.0, "intrinsics.ge", range.0.zip(wanted.0).is_some_and(|(m, n)| m >= n)), (wanted.1, "intrinsics.le", range.1.zip(wanted.1).is_some_and(|(m, n)| m <= n))].iter()
+            .all(|(bound, op, ranged)| bound.is_none_or(|n| *ranged || self.shown(&call_term(op, vec![term.clone(), known_term(n.to_string())])) == Some(true)))
     }
 
     // A condition only the run knows, as this path takes it: as its facts
     // show it, else each way in turn, the way taken learned (None: no way
     // left to take).
-    pub(super) fn decide_truth(&mut self, met: &Error) -> Option<bool> {
+    pub(super) fn decide_truth(&mut self, met: &Error, code: Option<usize>) -> Option<bool> {
         if super::spent(met) {
             return None;
         }
@@ -1704,12 +1952,12 @@ impl Engine {
                 return Some(truth);
             }
         }
-        let k = self.decide(2)?;
+        let k = self.decide(2, code.or_else(|| met.term.as_ref().map(site_of)).unwrap_or(0))?;
         self.learn(met, k == 0);
         Some(k == 0)
     }
     // Whether a list only the run knows is empty, as this path takes it.
-    pub(super) fn decide_empty(&mut self, met: &Error) -> Option<bool> {
+    pub(super) fn decide_empty(&mut self, met: &Error, code: usize) -> Option<bool> {
         if super::spent(met) {
             return None;
         }
@@ -1718,7 +1966,7 @@ impl Engine {
                 return Some(empty);
             }
         }
-        let k = self.decide(2)?;
+        let k = self.decide(2, code)?;
         self.learn_empty(met, k == 0);
         Some(k == 0)
     }
@@ -1729,7 +1977,7 @@ impl Engine {
             return Some(*b);
         }
         for truth in [true, false] {
-            if super::solve::proves(&facts, &super::solve::Goal::Is(t.clone(), truth)) {
+            if self.proves(&facts, &super::solve::Goal::Is(t.clone(), truth)) {
                 return Some(truth);
             }
         }
@@ -1748,23 +1996,30 @@ impl Engine {
             c.facts.push((call_term("null", vec![t.clone()]), empty));
         }
     }
+    fn proves(&self, facts: &[(Rc<Term>, bool)], goal: &super::solve::Goal) -> bool {
+        super::solve::proves(facts, goal, &|t| self.range_of(t))
+    }
     fn holds(&self, term: &Term, truth: bool) -> bool {
         self.checking.as_ref().is_some_and(|c| c.facts.iter().any(|(t, b)| **t == *term && *b == truth))
     }
 
     // Whether a refinement's condition holds of a value only the run knows:
-    // as the path's facts show it; a probed function's parameter's, as its
-    // calls show; else what nothing shows is the error.
+    // as the path's facts show it; one no type is written for, a probed
+    // function's parameter's, as its calls show; else what nothing shows is
+    // the error.
     pub(super) fn refinement_shown(&mut self, met: &Error, name: &str) -> Result<bool> {
         let Some(t) = met.term.clone() else { return Err(met.clone()) };
-        if let Some(truth) = self.shown(&t) {
-            return Ok(truth);
+        match self.shown(&t) {
+            Some(truth) => Ok(truth),
+            None if self.mentions_open(&t) => Ok(true),
+            None => Err(unshown_in(name)),
         }
-        if self.mentions_parameter(&t) {
-            return Ok(true);
-        }
-        let name = if name.is_empty() { "the refinement" } else { name };
-        Err(unshown(format!("cannot show the value is in {name}")).hint("test it first (x > 0 ? f x : ...), or mark it Dynamic"))
+    }
+    // Why a value a refinement's condition does not hold of on this path is
+    // not in it, where only the run knows it and no call shows it.
+    pub(super) fn refused_by_condition(&mut self, v: &V, name: &str) -> Option<Error> {
+        let Err(e) = self.force(v) else { return None };
+        e.term.as_ref().filter(|t| e.kind == Kind::Unknown && !self.mentions_open(t)).map(|_| unshown_in(name))
     }
 
     // What a native needs of an argument only the run knows (head a list
@@ -1787,7 +2042,7 @@ impl Engine {
             let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
             match *need {
                 "nonempty" => {
-                    if !self.holds(&call_term("null", vec![t.clone()]), false) && !super::solve::proves(&facts, &super::solve::Goal::NotEmpty(t)) {
+                    if !self.holds(&call_term("null", vec![t.clone()]), false) && !self.proves(&facts, &super::solve::Goal::NotEmpty(t)) {
                         return Err(unshown(format!("cannot show the list given to {name} is not empty"))
                             .hint(format!("take it apart (x :: rest), test it first (null xs ? ... : {name} xs), or mark it Dynamic")));
                     }
@@ -1800,7 +2055,7 @@ impl Engine {
                         Some(ty) => self.within(&ty, &inexact_type)?,
                         None => false,
                     };
-                    if !inexact && !super::solve::proves(&facts, &super::solve::Goal::NotZero(t)) {
+                    if !inexact && !self.proves(&facts, &super::solve::Goal::NotZero(t)) {
                         return Err(unshown("cannot show the divisor is not zero")
                             .hint("test it first (d == 0 ? ... : x / d), or mark it Dynamic"));
                     }
@@ -1973,6 +2228,10 @@ impl Engine {
         if self.within(&a, &b)? || !every && self.within(&b, &a)? {
             return Ok(true);
         }
+        let number = type_named("Number");
+        if every && self.within(&a, &number)? && self.within(&b, &number)? {
+            return self.numbers_fit(&a, &b);
+        }
         // (One type given parts, Option Int and Option String, by its parts.)
         if let (Value::Type(x), Value::Type(y)) = (&*a, &*b) {
             if x.name == y.name && x.counts.is_none() && x.arguments.len() == y.arguments.len() && !x.arguments.is_empty() {
@@ -2129,7 +2388,12 @@ impl Engine {
     // What a type makes of a value, known only by its type and what it is of.
     pub(super) fn made_unknown(&mut self, t: &V, v: &V) -> V {
         let to = show::render(self, t, false).map_or_else(|_| fresh_term(), known_term);
-        let term = call_term("$to", vec![to, self.argument_term(v)]);
+        let given = self.argument_term(v);
+        // (A whole number converted to a type of them is the number it was.)
+        if whole_range(t).is_some() && self.range_of(&given).is_some() {
+            return of_term(t.clone(), given);
+        }
+        let term = call_term("$to", vec![to, given]);
         of_term(t.clone(), term)
     }
     // An ascription of a value only the run knows: the value, of a type
@@ -2195,7 +2459,7 @@ impl Engine {
         let length = call_term("length", vec![term.clone()]);
         let goal = call_term("intrinsics.eq", vec![length, known_term(wanted.to_string())]);
         let facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
-        let shown = self.holds(&goal, true) || super::solve::proves(&facts, &super::solve::Goal::Is(goal, true));
+        let shown = self.holds(&goal, true) || self.proves(&facts, &super::solve::Goal::Is(goal, true));
         if !shown && !self.mentions_parameter(&term) {
             return Err(unshown(format!("cannot show the list has {wanted} items"))
                 .hint(format!("test its length first (length xs == {wanted} ? ... : ...), or mark it Dynamic")));
@@ -2262,7 +2526,7 @@ impl Engine {
         let mut facts = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
         // (A length is not negative, or its type is none.)
         facts.push((call_term("intrinsics.ge", vec![term.clone(), known_term("0".into())]), true));
-        let shown = items % step == 0 && (self.holds(&goal, true) || super::solve::proves(&facts, &super::solve::Goal::Is(goal, true)));
+        let shown = items % step == 0 && (self.holds(&goal, true) || self.proves(&facts, &super::solve::Goal::Is(goal, true)));
         if shown {
             return Ok(());
         }
@@ -2320,8 +2584,17 @@ impl Engine {
         if !apart {
             return Ok(None);
         }
+        // (What its value alone decides, a number's conversion, the path may
+        // show, or a parameter's calls.)
+        let valued = taken.is_none() && self.reaches(&held, t, false)?;
+        if valued && (self.number_shown(t, v) || e.0.term.as_ref().is_some_and(|t| self.mentions_open(t))) {
+            return Ok(None);
+        }
+        let number = valued && whole_range(t).is_some();
+        let hint = if whole_range(&held).is_some() { "test it first (x >= 0 ? f x : ...), or mark it Dynamic" } else { "round it (round x), divide with quotient, test it first (isInteger x ? f x : ...), or mark it Dynamic" };
         let (held, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
-        Ok(Some(unfit(&held, &wanted)))
+        let refused = unfit(&held, &wanted);
+        Ok(Some(if number { refused.hint(hint) } else { refused }))
     }
 
     // Why a type refuses a value the run knows, of parts it may not: the

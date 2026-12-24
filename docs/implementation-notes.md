@@ -206,13 +206,18 @@ Behavior: [static typing](gradual-and-dependent-types.md). Tests:
   go, the statement run once per path (`explore`). A type error on any path is
   the program's. A failure of a value (a length, a range) is only when every
   path meets one. What a path computed after its first choice is forgotten
-  before the next.
+  before the next. A choice is known by its place in the code, or the value it is
+  of (`site_of`), the same on every path; the next path takes the way tried
+  least, so each way is taken before their combinations, which stop at `PATHS`.
+  `CHOICES` bounds how often a path repeats one choice (a loop's).
   A union's value is one member on a path (`as_member`), which `force` gives
   wherever the value is read; it is chosen only where members differ, as each
   choice multiplies the paths.
 - **Facts.** A path keeps what its choices taught it, and `engine/solve.rs`
   proves conditions from that. It answers "shown" or "not shown", never "false".
-  A fact is assumed only after the code that establishes it.
+  A fact is assumed only after the code that establishes it. What a number is
+  between comes from its type and the natives that made it (`bounds_of`), whether
+  it is whole from `is_whole`.
 - **Code that did not run** is run on unknown parameters: each function not
   called (`probe_uncalled`), each value nothing read (`check_unforced`), each
   function given a function's type (`probe_contract`). Recursion on unknown

@@ -25,7 +25,7 @@ draw (p : Sketch) = {
         x = -viewWidth / 2 + viewWidth * column * size / p.width : Float
         p.fill (color (escape x y))
         p.rect (column * size) (row * size) size size
-    }) [0..(p.width / size : Int)]
+    }) [0..(ceiling (p.width / size) : Int)]
     set row (row + 1)
     when (row * size >= p.height) p.noLoop
 }

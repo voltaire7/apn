@@ -58,6 +58,20 @@ Positive = t` (with `Positive = (n : Int) | n > 0` and `t` the clock) is an erro
 that says to test it first, `t > 0 ? (t : Positive) : 1` checks, and `t > 5 ? f
 t : 0` does for `f (n : Positive)`, `t > 5` showing `t > 0`.
 
+A type of numbers is one more refinement ([`UInt8`](intrinsics.md) is the `UInt`s
+up to 255), so a number whose type does not fit it whole is shown to:
+
+- a whole number: what `round`, `floor`, `ceiling` and `truncate` give (an
+  `Integer`, `2` or `2.0`), `x` after `isInteger x` or `isType Int x`, `n / 2`
+  after `n % 2 == 0`; `f : Int -> Int` with `f n = n / 2` is an error, for `1/2`
+  is no `Int` (`quotient n 2` is);
+- one in range: `x >= 0 ? x : 0`, `abs x` or `length xs` as a `UInt`,
+  `min 255 (max 0 n)` or `n % 256` of a `UInt` as a `UInt8`.
+
+A parameter with a type written may be any value of it, so this is checked where
+the function is written; one with none is what its uses need, shown at each
+call: `half x = x / 2 : Int` takes 4, and an `Int` shown even.
+
 A `Vect` given a list only the run knows takes it where its length is shown:
 `xs : Vect 3 Int` for an `xs` counted from input is an error that says to test
 its length first, and `length xs == 3 ? (xs : Vect 3 Int) : [1,2,3]` checks.
@@ -500,7 +514,9 @@ runs the code with that:
   record type has its fields, one of `IO a` is an action yielding an `a`;
 - a value of a declared type is each of its constructors in turn, with fields
   of the types they declare (`m ~ [Some x -> x ++ "a"; None -> ""]` is an error
-  for `(m : Option Int)`), and a condition goes each way;
+  for `(m : Option Int)`), and a condition goes each way. Each way of each
+  choice is checked, however many a function has; how they combine is, as far as
+  the check's steps go;
 - a value of a union is each of its members in turn, where what it meets takes
   only some: `f : (Int | Bool) -> Int` with `f x = x` is an error, for the
   `Bool`. What handles that member first leaves the others: a clause before
