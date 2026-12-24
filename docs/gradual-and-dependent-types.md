@@ -501,6 +501,10 @@ runs the code with that:
 - a value of a declared type is each of its constructors in turn, with fields
   of the types they declare (`m ~ [Some x -> x ++ "a"; None -> ""]` is an error
   for `(m : Option Int)`), and a condition goes each way;
+- a value of a union is each of its members in turn, where what it meets takes
+  only some: `f : (Int | Bool) -> Int` with `f x = x` is an error, for the
+  `Bool`. What handles that member first leaves the others: a clause before
+  (`f (b : Bool) = 0`), a match, `isType Bool x ? 0 : x`, `typeOf x == Bool`;
 - a function given to `map`, a fold or `>>=` is applied to a value of the type
   it is given there, a fold's accumulator growing from its seed (`foldl (acc ->
   x -> x :: acc) [] xs` is a list of `xs`'s items);

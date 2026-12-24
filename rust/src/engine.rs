@@ -613,13 +613,19 @@ impl Engine {
         // (Each clause, and the type its result is of where it is known: a
         // constructor's own body, its last clause, gives the constructor's,
         // a rule before it any value, sine 0 = 0.)
-        let mut probes: Vec<(Vec<Pattern>, E, Env, Option<Rc<Family>>)> = vec![];
+        // (With the clauses before it that have no guard.)
+        type Earlier = Rc<Vec<Option<Vec<Pattern>>>>;
+        let mut probes: Vec<(Vec<Pattern>, E, Env, Option<Rc<Family>>, Earlier, usize)> = vec![];
         let mut seen = HashSet::new();
         for v in &names {
             let (v, makes) = match &**v {
                 Value::Native(Native { kind: NativeKind::Constructor { logic: Some(l), family, .. }, .. }, applied) if applied.is_empty() => (l, family.clone()),
                 _ => (v, None),
             };
+            let before: Earlier = Rc::new(match &**v {
+                Value::Clauses(cf, _) => cf.clauses.iter().map(|c| c.guard.is_none().then(|| c.params.clone())).collect(),
+                _ => vec![],
+            });
             let (key, clauses, at) = match &**v {
                 Value::Clauses(cf, applied) if applied.is_empty() => (Rc::as_ptr(cf) as usize, cf.clauses.iter().map(|c| (c.params.clone(), c.body.clone())).collect::<Vec<_>>(), cf.env.clone()),
                 Value::Closure { params, at: 0, body, env, .. } => (Rc::as_ptr(body) as usize, vec![(params.iter().map(|p| Pattern::Var(p.clone())).collect(), body.clone())], env.clone()),
@@ -631,10 +637,10 @@ impl Engine {
             }
             let last = clauses.len() - 1;
             for (n, (params, body)) in clauses.into_iter().enumerate() {
-                probes.push((params, body, at.clone(), makes.clone().filter(|_| n == last)));
+                probes.push((params, body, at.clone(), makes.clone().filter(|_| n == last), before.clone(), n));
             }
         }
-        for (params, body, at, makes) in probes {
+        for (params, body, at, makes, before, n) in probes {
             if fails_directly(&body) {
                 continue;
             }
@@ -661,6 +667,9 @@ impl Engine {
             self.probe(&mut |e: &mut Engine| {
                 if let Some(c) = &mut e.checking {
                     c.facts.extend(lengths.iter().map(|t| (t.clone(), true)));
+                }
+                if e.taken_before(&before[..n.min(before.len())], &params, &at, &here) {
+                    return Ok(());
                 }
                 let v = e.eval(&body, &here)?;
                 if let Some(f) = &makes {
@@ -806,6 +815,18 @@ impl Engine {
             },
             _ => false,
         }
+    }
+    // Whether a clause before a probed one takes its parameters on this path,
+    // where one is of a union: after f (b : Bool) = 0, the x of f x is no Bool.
+    fn taken_before(&mut self, before: &[Option<Vec<Pattern>>], params: &[Pattern], at: &Env, here: &Env) -> bool {
+        let Some(given) = params.iter().map(|p| self.taken(p, here)).collect::<Option<Vec<V>>>() else { return false };
+        if before.is_empty() || !given.iter().any(|v| self.of_union(v)) {
+            return false;
+        }
+        before.iter().flatten().any(|clause| {
+            let mut binds = vec![];
+            clause.iter().zip(&given).all(|(p, v)| matches!(self.matches_or_choose(p, v, at, &mut binds), Ok(true)))
+        })
     }
     // The one value a clause's pattern takes: a literal, or its name's here.
     fn taken(&self, p: &Pattern, here: &Env) -> Option<V> {
@@ -1361,7 +1382,7 @@ impl Engine {
         let mut paths: Vec<(Result<()>, bool, bool)> = vec![];
         let mut complete = false;
         let known = self.checking.as_ref().map(|c| c.facts.clone()).unwrap_or_default();
-        let made = self.checking.as_ref().map(|c| c.constructed.clone()).unwrap_or_default();
+        let made = self.checking.as_ref().map(|c| (c.constructed.clone(), c.members.clone())).unwrap_or_default();
         let read = self.checking.as_ref().map_or(0, |c| c.stdin_read);
         for _ in 0..PATHS {
             if let Some(c) = &mut self.checking {
@@ -1369,7 +1390,7 @@ impl Engine {
                 c.path.clear();
                 c.unknown = false;
                 c.facts = known.clone();
-                c.constructed = made.clone();
+                (c.constructed, c.members) = made.clone();
                 c.entered = Default::default();
                 c.unforced.clear();
                 c.stdin_read = read;
@@ -1409,7 +1430,7 @@ impl Engine {
             c.plan.clear();
             c.unknown = unknown;
             c.facts = known;
-            c.constructed = made;
+            (c.constructed, c.members) = made;
         }
         r
     }
@@ -4428,7 +4449,14 @@ impl Engine {
         }
     }
     fn forced(&mut self, v: &V) -> Result<V> {
-        let mut v = self.reference(v)?;
+        let mut v = match self.reference(v) {
+            // (A union's value is the member this path takes it as.)
+            Err(e) if e.kind == Kind::Unknown => match self.checking.as_ref().and_then(|c| c.members.iter().find(|(t, _)| e.term.as_ref() == Some(t))) {
+                Some((_, one)) => return self.reference(&one.clone()),
+                None => return Err(e),
+            },
+            r => r?,
+        };
         while let Value::Mutable(cell) = &*v {
             let inner = self.cell_value(cell);
             v = self.reference(&inner)?;
@@ -7356,10 +7384,15 @@ impl Engine {
                 let x = self.force(v)?;
                 Ok(matches!(&*x, Value::Num(n, _) if numbers::equal(n, &Numeric::Float(*k))))
             }
-            Pattern::Bool(b) => {
-                let x = self.force(v)?;
-                Ok(matches!(&*x, Value::Bool(y) if y == b))
-            }
+            Pattern::Bool(b) => match self.force(v) {
+                // (One only the run knows is True or False, the same to each
+                // pattern of a path.)
+                Err(e) if e.kind == Kind::Unknown && e.typed.as_ref().is_some_and(|t| self.is_bool_type(t)) => match self.decide_truth(&e) {
+                    Some(truth) => Ok(truth == *b),
+                    None => Err(e),
+                },
+                x => Ok(matches!(&*x?, Value::Bool(y) if y == b)),
+            },
             Pattern::Char(c) => {
                 let x = self.force(v)?;
                 Ok(matches!(&*x, Value::Char(y) if y == c))
@@ -10780,6 +10813,12 @@ impl Engine {
         if let Some(r) = self.typed_member(t, v)? {
             return Ok(r);
         }
+        // (The one clause's: what it may not take is no other's.)
+        if self.checking.as_ref().is_some_and(|c| c.constraining) {
+            if let Some(refused) = self.typed_refusal(t, v)? {
+                return Err(refused);
+            }
+        }
         if let Value::Type(u) = &*self.force(t)? {
             if u.counts.is_some() {
                 u.arguments.iter().take(1).try_for_each(|n| self.of_a_type(n))?;
@@ -10812,15 +10851,21 @@ impl Engine {
             // makes, map (x -> "s") [1] no List Int.)
             if let Value::Thunk(_, Some(w)) = &**v {
                 if w.call {
+                    // (A union's is one of its members'.)
                     let wanted = self.force(&ty.arguments[0])?;
-                    if let Value::Type(u) = &*wanted {
-                        let concrete = !u.read && !typed::is_variable(u) && !matches!(&*u.name, "_" | "$any" | "Dynamic") && u.arguments.is_empty();
-                        if concrete {
-                            if let Some(item) = w.env().and_then(|env| crate::describe::expr_item_type(self, &w.expr, &env)) {
-                                let numeric = numbers::numeric_type_name(&item) && numbers::numeric_type_name(&u.name);
-                                if item != u.name && !numeric {
-                                    return Ok(false);
-                                }
+                    let members = match &*wanted {
+                        Value::Type(u) if !u.choices.is_empty() => u.choices.iter().map(|c| self.force(c)).collect::<Result<_>>()?,
+                        _ => vec![wanted],
+                    };
+                    let named = |m: &V| match &**m {
+                        Value::Type(u) if !u.read && !typed::is_variable(u) && !matches!(&*u.name, "_" | "$any" | "Dynamic") && u.arguments.is_empty() && u.choices.is_empty() => Some(u.name.clone()),
+                        _ => None,
+                    };
+                    if let Some(names) = members.iter().map(named).collect::<Option<Vec<Rc<str>>>>() {
+                        if let Some(item) = w.env().and_then(|env| crate::describe::expr_item_type(self, &w.expr, &env)) {
+                            let numeric = |n: &str| numbers::numeric_type_name(&item) && numbers::numeric_type_name(n);
+                            if !names.iter().any(|n| item == *n || numeric(n)) {
+                                return Ok(false);
                             }
                         }
                     }
@@ -14497,6 +14542,8 @@ struct Checking {
     typing: bool,
     // The constructor this path takes each value of a declared type as.
     constructed: Vec<(Rc<typed::Term>, V)>,
+    // The member this path takes each value of a union as.
+    members: Vec<(Rc<typed::Term>, V)>,
     // The types of the applications of values only the run knows, by term.
     applied: Vec<(Rc<typed::Term>, V)>,
     // The terms of the parameters of the function probed: what it needs of

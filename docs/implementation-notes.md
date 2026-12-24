@@ -207,6 +207,9 @@ Behavior: [static typing](gradual-and-dependent-types.md). Tests:
   the program's. A failure of a value (a length, a range) is only when every
   path meets one. What a path computed after its first choice is forgotten
   before the next.
+  A union's value is one member on a path (`as_member`), which `force` gives
+  wherever the value is read; it is chosen only where members differ, as each
+  choice multiplies the paths.
 - **Facts.** A path keeps what its choices taught it, and `engine/solve.rs`
   proves conditions from that. It answers "shown" or "not shown", never "false".
   A fact is assumed only after the code that establishes it.

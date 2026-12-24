@@ -334,6 +334,15 @@ pub(super) fn unknown_of(t: V) -> Error {
     e.term = Some(fresh_term());
     e
 }
+// Whether a type is one of several written, Int | Bool.
+fn is_union(t: &V) -> bool {
+    matches!(&**t, Value::Type(u) if !u.choices.is_empty() && u.refine.is_none())
+}
+// Whether a type is that of each of its values: a Bool, a String, an Int.
+fn own_type(t: &V) -> bool {
+    matches!(&**t, Value::Type(u) if u.family.is_none() && u.arguments.is_empty() && u.choices.is_empty() && u.refine.is_none()
+        && (matches!(&*u.name, "Bool" | "Char" | "String") || numbers::numeric_type_name(&u.name) && !numbers::NUMERIC_CLASSES.contains(&&*u.name)))
+}
 fn of_term(t: V, term: Rc<Term>) -> V {
     deferred(move |_| {
         let mut e = Error::new(Kind::Unknown, "not known before the run", None);
@@ -495,7 +504,7 @@ impl Engine {
                     }
                     let Some(q) = c.params.get(1) else { return Ok(true) };
                     let refused = self.typed_apart(q, v, &cf.env)? || match self.parameter_type(q, &cf.env)? {
-                        Some((_, taken)) => !self.reaches(held, &taken)?,
+                        Some((_, taken)) => !self.reaches(held, &taken, false)?,
                         None => false,
                     };
                     if !refused {
@@ -703,6 +712,9 @@ impl Engine {
     // gives a result, the call's is their union, and one no case takes is
     // the error.
     pub(super) fn typed_call(&mut self, name: &str, args: &[V], met: Error) -> Result<Step> {
+        if let Some(v) = self.told_by_type(name, args)? {
+            return Ok(Step::Val(v));
+        }
         // (A call that fails, a budget spent midway too, decides no variable:
         // what it tried is undone.)
         let mark = self.var_mark();
@@ -1585,6 +1597,60 @@ impl Engine {
         }
         Some(v)
     }
+    // A value only the run knows of a union: its members, and its term.
+    fn members_of(&mut self, v: &V) -> Option<(Vec<V>, Rc<Term>)> {
+        let Err(e) = self.force(v) else { return None };
+        let (Some(t), Some(term), Kind::Unknown) = (&e.typed, &e.term, e.kind) else { return None };
+        let t = self.decided_type(t);
+        match &*t {
+            Value::Type(u) if is_union(&t) => Some((u.choices.clone(), term.clone())),
+            _ => None,
+        }
+    }
+    pub(super) fn of_union(&mut self, v: &V) -> bool {
+        self.members_of(v).is_some()
+    }
+    // Such a value on this path: one of its members, wherever it is read
+    // (see force). Whether it is one from here on.
+    fn as_member(&mut self, v: &V) -> bool {
+        let Some((members, term)) = self.members_of(v) else { return false };
+        let Some(k) = self.decide(members.len()) else { return false };
+        let one = self.held(members[k].clone(), term.clone());
+        if let Some(c) = &mut self.checking {
+            c.members.push((term, one));
+        }
+        true
+    }
+    // Such a value met by what takes some of its members and not others.
+    fn member_met(&mut self, v: &V, takes: &mut dyn FnMut(&mut Engine, &V) -> Result<bool>) -> Result<bool> {
+        let Some((members, _)) = self.members_of(v) else { return Ok(false) };
+        let mut taken = 0;
+        for m in &members {
+            taken += takes(self, &of_type(m.clone()))? as usize;
+        }
+        Ok(taken > 0 && taken < members.len() && self.as_member(v))
+    }
+    // What the natives that read a value's type give for one only the run
+    // knows, where its type tells: isType, of a type that takes all its
+    // values or none; typeOf, of a type that is its values' own (Bool, not
+    // Number nor List a, which hold values of others).
+    fn told_by_type(&mut self, name: &str, args: &[V]) -> Result<Option<V>> {
+        let held = |e: &mut Engine, v: &V| match e.force(v) {
+            Err(x) if x.kind == Kind::Unknown => x.0.typed.map(|t| e.decided_type(&t)).filter(|t| !is_dynamic(t)),
+            _ => None,
+        };
+        Ok(match (name, args) {
+            ("isType", [t, v]) if held(self, v).is_some() => {
+                let t = self.force(t)?;
+                self.typed_member(&t, v)?.map(|taken| boolean(taken.is_some()))
+            }
+            ("typeOf", [v]) => {
+                self.as_member(v);
+                held(self, v).filter(own_type)
+            }
+            _ => None,
+        })
+    }
     // The nth constructor of a type applied to fields only the run knows,
     // each a part of the value the term is of.
     fn variant_of(&mut self, family: &Rc<Family>, n: usize, arguments: &[V], term: &Rc<Term>) -> V {
@@ -1811,10 +1877,11 @@ impl Engine {
             }
             _ => return Ok(false),
         };
+        self.member_met(v, &mut |e, m| Ok(!e.typed_apart(p, m, env)?))?;
         match self.force(v) {
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => {
                 let held = self.decided_type(&e.0.typed.unwrap());
-                Ok(self.allowed_types(&held).is_none() && !is_open(&held) && !self.reaches(&held, &takes)?)
+                Ok(self.allowed_types(&held).is_none() && !is_open(&held) && !self.reaches(&held, &takes, false)?)
             }
             _ => Ok(false),
         }
@@ -1863,10 +1930,13 @@ impl Engine {
         if self.within(&held, t)? {
             return Ok(Some(Some(v.clone())));
         }
+        if self.member_met(v, &mut |e, m| Ok(!matches!(e.typed_member(t, m)?, Some(None))))? {
+            return self.typed_member(t, v);
+        }
         // (A type refuses by type alone what shares no value with it and no
         // conversion reaches: numbers convert among themselves by value, a
         // program's to instance converts to its type.)
-        if self.reaches(&held, t)? || self.declares_conversion(t, &held, v)? {
+        if self.reaches(&held, t, false)? || self.declares_conversion(t, &held, v)? {
             return Ok(None);
         }
         Ok(Some(None))
@@ -1874,13 +1944,14 @@ impl Engine {
 
     // Whether two types may share a value, one's converting to the other's.
     fn overlaps(&mut self, a: &V, b: &V) -> Result<bool> {
-        Ok(self.reaches(a, b)? || self.reaches(b, a)?)
+        Ok(self.reaches(a, b, false)? || self.reaches(b, a, false)?)
     }
     // Whether a value of a type may be one of another, or convert to it
     // (numbers): within one kind of value, as far as their parts go; across
     // kinds, where the language makes one the other's (a list of Chars is a
-    // String, a list of pairs a HashMap, a positional list a record).
-    fn reaches(&mut self, a: &V, b: &V) -> Result<bool> {
+    // String, a list of pairs a HashMap, a positional list a record). every:
+    // whether each member of a union it is of may, not one.
+    fn reaches(&mut self, a: &V, b: &V, every: bool) -> Result<bool> {
         let (a, b) = (self.decided_type(a), self.decided_type(b));
         if [&a, &b].iter().any(|t| var_id(t).is_some() || is_dynamic(t) || is_named(t, "_")) {
             return Ok(true);
@@ -1888,24 +1959,25 @@ impl Engine {
         for (t, held) in [(&a, true), (&b, false)] {
             if let Value::Type(u) = &**t {
                 if !u.choices.is_empty() && u.refine.is_none() {
+                    let all = held && every;
                     for c in u.choices.clone() {
-                        if if held { self.reaches(&c, &b)? } else { self.reaches(&a, &c)? } {
-                            return Ok(true);
+                        if all != if held { self.reaches(&c, &b, every)? } else { self.reaches(&a, &c, every)? } {
+                            return Ok(!all);
                         }
                     }
-                    return Ok(false);
+                    return Ok(all);
                 }
             }
         }
         let (a, b) = (self.base_type(&a)?, self.base_type(&b)?);
-        if self.within(&a, &b)? || self.within(&b, &a)? {
+        if self.within(&a, &b)? || !every && self.within(&b, &a)? {
             return Ok(true);
         }
         // (One type given parts, Option Int and Option String, by its parts.)
         if let (Value::Type(x), Value::Type(y)) = (&*a, &*b) {
             if x.name == y.name && x.counts.is_none() && x.arguments.len() == y.arguments.len() && !x.arguments.is_empty() {
                 for (p, q) in x.arguments.clone().iter().zip(y.arguments.clone()) {
-                    if self.is_type_value(p)? && self.is_type_value(&q)? && !self.reaches(p, &q)? {
+                    if self.is_type_value(p)? && self.is_type_value(&q)? && !self.reaches(p, &q, every)? {
                         return Ok(false);
                     }
                 }
@@ -1917,7 +1989,7 @@ impl Engine {
         if let (Some(x), Some(y)) = (self.each_type(&a)?, self.each_type(&b)?) {
             if x.len() == y.len() {
                 for (p, q) in x.iter().zip(&y) {
-                    if !self.reaches(p, q)? {
+                    if !self.reaches(p, q, every)? {
                         return Ok(false);
                     }
                 }
@@ -1931,7 +2003,7 @@ impl Engine {
             if let (Value::Type(m), Some(pair)) = (&**map, self.item_type(list)?) {
                 if &*m.name == "HashMap" && m.family.is_none() && m.arguments.len() == 2 {
                     let parts = list_of(m.arguments.clone());
-                    return if held { self.reaches(&pair, &parts) } else { self.reaches(&parts, &pair) };
+                    return if held { self.reaches(&pair, &parts, every) } else { self.reaches(&parts, &pair, every) };
                 }
             }
         }
@@ -1942,13 +2014,13 @@ impl Engine {
                 (Value::Record(fields), Value::Cons(..)) => Some(list_of(fields.iter().map(|(_, f)| f.clone()).collect())),
                 _ => self.pairs_type(&a)?,
             };
-            return given.map_or(Ok(true), |g| self.reaches(&g, &b));
+            return given.map_or(Ok(true), |g| self.reaches(&g, &b, every));
         }
         Ok(match (ka.as_str(), kb.as_str()) {
             ("list", "list") => match (self.item_type(&a)?, self.item_type(&b)?) {
                 // (A String is made of Chars as they are, of no numbers.)
                 (Some(x), Some(y)) if is_named(&b, "String") && self.within(&x, &type_named("Number"))? => self.within(&x, &y)? || self.within(&y, &x)?,
-                (Some(x), Some(y)) => self.reaches(&x, &y)?,
+                (Some(x), Some(y)) => self.reaches(&x, &y, every)?,
                 _ => true,
             },
             ("list", "map") | ("map", "list") | ("list", "record") => true,
@@ -2081,17 +2153,21 @@ impl Engine {
         }
         match self.typed_member(t, v)? {
             Some(Some(x)) => Ok(Some(x)),
-            Some(None) => match self.typed_refusal(t, v)? {
-                Some(refused) => Err(refused),
-                None => Ok(None),
-            },
-            // (One its type may convert, (round x : Int): a value of the type
-            // ascribed, whether this one converts being its value's to show.
-            // A refinement's condition is its own to show.)
-            None => match self.force(v) {
-                Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && !self.refines(t)? => Ok(Some(self.made_unknown(t, v))),
-                _ => Ok(None),
-            },
+            taken => {
+                if let Some(refused) = self.typed_refusal(t, v)? {
+                    return Err(refused);
+                }
+                if taken.is_some() || self.checking.is_none() {
+                    return Ok(None);
+                }
+                // (One its type may convert, (round x : Int): a value of the type
+                // ascribed, whether this one converts being its value's to show.
+                // A refinement's condition is its own to show.)
+                match self.force(v) {
+                    Err(e) if e.kind == Kind::Unknown && e.typed.is_some() && !self.refines(t)? => Ok(Some(self.made_unknown(t, v))),
+                    _ => Ok(None),
+                }
+            }
         }
     }
 
@@ -2104,7 +2180,7 @@ impl Engine {
         let Err(e) = self.force(v) else { return Ok(None) };
         let (Some(held), Some(term)) = (e.typed.clone().map(|h| self.decided_type(&h)), e.term.clone()) else { return Ok(None) };
         let Some(items) = self.item_type(&held)? else { return Ok(None) };
-        if !self.reaches(&items, item)? {
+        if !self.reaches(&items, item, false)? {
             let (shown, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
             return Err(unfit(&shown, &wanted));
         }
@@ -2228,21 +2304,31 @@ impl Engine {
 
     // Why a type refuses a value only the run knows: its type is apart.
     pub(super) fn typed_refusal(&mut self, t: &V, v: &V) -> Result<Option<Error>> {
-        if !matches!(&**t, Value::Type(_)) || !matches!(self.typed_member(t, v)?, Some(None)) {
+        if !matches!(&**t, Value::Type(_)) {
             return Ok(None);
         }
+        let taken = self.typed_member(t, v)?;
         let Err(e) = self.force(v) else { return Ok(None) };
         let Some(held) = e.0.typed.map(|t| self.decided_type(&t)) else { return Ok(None) };
+        // (One whose parts are of a union, List (Int | Bool), where some of
+        // its members are not the type's: List Int.)
+        let apart = match taken {
+            Some(None) => true,
+            Some(Some(_)) => false,
+            None => var_id(&held).is_none() && !is_union(&held) && !self.refines(t)? && !self.reaches(&held, t, true)? && !self.declares_conversion(t, &held, v)?,
+        };
+        if !apart {
+            return Ok(None);
+        }
         let (held, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
         Ok(Some(unfit(&held, &wanted)))
     }
-
 
     // Why a type refuses a value the run knows, of parts it may not: the
     // value's own type, as far as it is known, is apart from it.
     pub(super) fn apart(&mut self, t: &V, v: &V) -> Result<Option<Error>> {
         let Some(held) = self.argument_type(v)? else { return Ok(None) };
-        if self.reaches(&held, t)? {
+        if self.reaches(&held, t, false)? {
             return Ok(None);
         }
         let (held, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
