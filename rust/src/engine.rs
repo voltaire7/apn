@@ -5388,7 +5388,7 @@ impl Engine {
                     return self.pattern_binding(pattern, value, *eager, &mut child, update.as_ref());
                 }
                 Expr::SetItem { rec, index, value } => {
-                    let (r, k) = (self.eval(rec, &env)?, self.eval(index, &env)?);
+                    let (r, k) = (self.eval(rec, &env)?, self.argument(index, &env)?);
                     let v = thunk(value, &env);
                     return self.assign(&r, &k, v);
                 }
@@ -6845,7 +6845,14 @@ impl Engine {
     }
     pub fn with(&mut self, collection: &V, key: &V, value: V) -> Result<V> {
         let c = self.force(collection)?;
-        let k = self.force(key)?;
+        let k = match self.force(key) {
+            // (Changed where only the run knows, it is of the collection's
+            // type still, not of the key's.)
+            Err(e) if e.kind == Kind::Unknown && !spent(&e) => {
+                return Err(if matches!(&*c, Value::Map(_)) || self.is_list(&c)? { typed::unknown_of(self.type_of(&c)?) } else { untyped(e) });
+            }
+            k => k?,
+        };
         if let Value::Map(pairs) = &*c {
             let at = self.map_position(pairs, &k)?;
             let mut out = pairs.clone();

@@ -39,7 +39,7 @@ function-display.jsonl 1-18
 function-left-iteration.jsonl 1-11
 function-types.jsonl 1-17
 gradual-types.jsonl 1-14
-hash-map.jsonl 1-24
+hash-map.jsonl 1-27
 html.jsonl 1-12
 http.jsonl 1-27
 implicit-slot-type.jsonl 1-11
