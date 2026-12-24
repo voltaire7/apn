@@ -495,7 +495,7 @@ impl Engine {
                     }
                     let Some(q) = c.params.get(1) else { return Ok(true) };
                     let refused = self.typed_apart(q, v, &cf.env)? || match self.parameter_type(q, &cf.env)? {
-                        Some((_, taken)) => !self.overlaps(held, &taken)?,
+                        Some((_, taken)) => !self.reaches(held, &taken)?,
                         None => false,
                     };
                     if !refused {
@@ -1814,7 +1814,7 @@ impl Engine {
         match self.force(v) {
             Err(e) if e.kind == Kind::Unknown && e.typed.is_some() => {
                 let held = self.decided_type(&e.0.typed.unwrap());
-                Ok(self.allowed_types(&held).is_none() && !is_open(&held) && !self.overlaps(&held, &takes)?)
+                Ok(self.allowed_types(&held).is_none() && !is_open(&held) && !self.reaches(&held, &takes)?)
             }
             _ => Ok(false),
         }
@@ -1866,26 +1866,30 @@ impl Engine {
         // (A type refuses by type alone what shares no value with it and no
         // conversion reaches: numbers convert among themselves by value, a
         // program's to instance converts to its type.)
-        if self.overlaps(&held, t)? || self.declares_conversion(t, &held, v)? {
+        if self.reaches(&held, t)? || self.declares_conversion(t, &held, v)? {
             return Ok(None);
         }
         Ok(Some(None))
     }
 
-    // Whether two types may share a value, or one's convert to the other's
+    // Whether two types may share a value, one's converting to the other's.
+    fn overlaps(&mut self, a: &V, b: &V) -> Result<bool> {
+        Ok(self.reaches(a, b)? || self.reaches(b, a)?)
+    }
+    // Whether a value of a type may be one of another, or convert to it
     // (numbers): within one kind of value, as far as their parts go; across
     // kinds, where the language makes one the other's (a list of Chars is a
     // String, a list of pairs a HashMap, a positional list a record).
-    fn overlaps(&mut self, a: &V, b: &V) -> Result<bool> {
+    fn reaches(&mut self, a: &V, b: &V) -> Result<bool> {
         let (a, b) = (self.decided_type(a), self.decided_type(b));
         if [&a, &b].iter().any(|t| var_id(t).is_some() || is_dynamic(t) || is_named(t, "_")) {
             return Ok(true);
         }
-        for (x, y) in [(&a, &b), (&b, &a)] {
-            if let Value::Type(u) = &**x {
+        for (t, held) in [(&a, true), (&b, false)] {
+            if let Value::Type(u) = &**t {
                 if !u.choices.is_empty() && u.refine.is_none() {
                     for c in u.choices.clone() {
-                        if self.overlaps(&c, y)? {
+                        if if held { self.reaches(&c, &b)? } else { self.reaches(&a, &c)? } {
                             return Ok(true);
                         }
                     }
@@ -1901,7 +1905,7 @@ impl Engine {
         if let (Value::Type(x), Value::Type(y)) = (&*a, &*b) {
             if x.name == y.name && x.counts.is_none() && x.arguments.len() == y.arguments.len() && !x.arguments.is_empty() {
                 for (p, q) in x.arguments.clone().iter().zip(y.arguments.clone()) {
-                    if self.is_type_value(p)? && self.is_type_value(&q)? && !self.overlaps(p, &q)? {
+                    if self.is_type_value(p)? && self.is_type_value(&q)? && !self.reaches(p, &q)? {
                         return Ok(false);
                     }
                 }
@@ -1913,7 +1917,7 @@ impl Engine {
         if let (Some(x), Some(y)) = (self.each_type(&a)?, self.each_type(&b)?) {
             if x.len() == y.len() {
                 for (p, q) in x.iter().zip(&y) {
-                    if !self.overlaps(p, q)? {
+                    if !self.reaches(p, q)? {
                         return Ok(false);
                     }
                 }
@@ -1923,19 +1927,31 @@ impl Engine {
         let (ka, kb) = (self.kind_of(&a)?, self.kind_of(&b)?);
         let (Some(ka), Some(kb)) = (ka, kb) else { return Ok(true) };
         // (A list of pairs is a HashMap of their parts.)
-        for (list, map) in [(&a, &b), (&b, &a)] {
+        for (list, map, held) in [(&a, &b, true), (&b, &a, false)] {
             if let (Value::Type(m), Some(pair)) = (&**map, self.item_type(list)?) {
-                if &*m.name == "HashMap" && m.family.is_none() && m.arguments.len() == 2 && matches!(&*self.force(&pair)?, Value::Cons(..)) {
-                    return self.overlaps(&pair, &list_of(m.arguments.clone()));
+                if &*m.name == "HashMap" && m.family.is_none() && m.arguments.len() == 2 {
+                    let parts = list_of(m.arguments.clone());
+                    return if held { self.reaches(&pair, &parts) } else { self.reaches(&parts, &pair) };
                 }
             }
         }
+        // (A record is its fields in order to a type written item by item,
+        // the list of its pairs to any other list's.)
+        if let ("record", "list") = (ka.as_str(), kb.as_str()) {
+            let given = match (&*a, &*b) {
+                (Value::Record(fields), Value::Cons(..)) => Some(list_of(fields.iter().map(|(_, f)| f.clone()).collect())),
+                _ => self.pairs_type(&a)?,
+            };
+            return given.map_or(Ok(true), |g| self.reaches(&g, &b));
+        }
         Ok(match (ka.as_str(), kb.as_str()) {
             ("list", "list") => match (self.item_type(&a)?, self.item_type(&b)?) {
-                (Some(x), Some(y)) => self.overlaps(&x, &y)?,
+                // (A String is made of Chars as they are, of no numbers.)
+                (Some(x), Some(y)) if is_named(&b, "String") && self.within(&x, &type_named("Number"))? => self.within(&x, &y)? || self.within(&y, &x)?,
+                (Some(x), Some(y)) => self.reaches(&x, &y)?,
                 _ => true,
             },
-            ("list", "map") | ("map", "list") | ("list", "record") | ("record", "list") => true,
+            ("list", "map") | ("map", "list") | ("list", "record") => true,
             (x, y) => x == y,
         })
     }
@@ -2026,6 +2042,8 @@ impl Engine {
         }
         Ok(match &*t {
             Value::Record(_) => Some("record".into()),
+            // (One of several types, [String, Int].)
+            Value::Cons(..) => Some("list".into()),
             Value::Type(u) if &*u.name == "->" || u.description.is_some() => Some("function".into()),
             Value::Type(u) => match (KINDS.iter().find(|(n, _)| **n == *u.name), &u.family) {
                 (Some((_, k)), _) => Some(k.to_string()),
@@ -2086,7 +2104,7 @@ impl Engine {
         let Err(e) = self.force(v) else { return Ok(None) };
         let (Some(held), Some(term)) = (e.typed.clone().map(|h| self.decided_type(&h)), e.term.clone()) else { return Ok(None) };
         let Some(items) = self.item_type(&held)? else { return Ok(None) };
-        if !self.overlaps(&items, item)? {
+        if !self.reaches(&items, item)? {
             let (shown, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
             return Err(unfit(&shown, &wanted));
         }
@@ -2224,7 +2242,7 @@ impl Engine {
     // value's own type, as far as it is known, is apart from it.
     pub(super) fn apart(&mut self, t: &V, v: &V) -> Result<Option<Error>> {
         let Some(held) = self.argument_type(v)? else { return Ok(None) };
-        if self.overlaps(&held, t)? {
+        if self.reaches(&held, t)? {
             return Ok(None);
         }
         let (held, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);

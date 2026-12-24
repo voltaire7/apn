@@ -289,8 +289,15 @@ fn free_lowercase_expr(e: &E, found: &mut Vec<Rc<str>>) {
             found.push(n.clone());
         }
     }
+    // (What a type is read from, m of m.Shape, is a record, no type.)
+    let read = match &**e {
+        Expr::RecordAccess { rec, .. } if matches!(&**rec, Expr::Var(_)) => Some(rec.clone()),
+        _ => None,
+    };
     for c in children(e) {
-        free_lowercase_expr(&c, found);
+        if !read.as_ref().is_some_and(|r| Rc::ptr_eq(r, &c)) {
+            free_lowercase_expr(&c, found);
+        }
     }
     match &**e {
         Expr::PatternLambda { params, .. } => params.iter().for_each(|p| free_lowercase_pattern(p, found)),
