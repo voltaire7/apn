@@ -24,6 +24,9 @@ impl Q {
         if d == 0 {
             return None;
         }
+        if d == 1 {
+            return Some(Q(n, 1));
+        }
         let g = gcd(n, d);
         let s = if d < 0 { -1 } else { 1 };
         Some(Q(s * n / g, s * d / g))
@@ -242,13 +245,6 @@ pub(super) fn proves(facts: &[(Rc<Term>, bool)], goal: &Goal, ranges: &dyn Fn(&R
             }
         }
     }
-    let mut all = vec![];
-    for (t, truth) in facts {
-        match constraints(t, *truth) {
-            Some(c) => all.extend(c),
-            None => return false,
-        }
-    }
     let negation = match goal {
         Goal::NotEmpty(x) => {
             let Some(l) = Lin::var(length_of(x)).scaled(Q::int(-1)) else { return false };
@@ -264,8 +260,43 @@ pub(super) fn proves(facts: &[(Rc<Term>, bool)], goal: &Goal, ranges: &dyn Fn(&R
             _ => return false,
         },
     };
-    all.extend(negation);
+    let mut others = vec![];
+    for (t, truth) in facts {
+        match constraints(t, *truth) {
+            Some(c) => others.push(measured(c)),
+            None => return false,
+        }
+    }
+    // (Only the facts that share a term with the goal, or with one that does,
+    // bear on it.)
+    let mut all = measured(negation);
+    let mut at = 0;
+    while at < all.len() {
+        let terms: Vec<Rc<Term>> = all[at].lin.parts.iter().map(|(t, _)| t.clone()).collect();
+        at += 1;
+        let (shared, rest) = others.into_iter().partition(|c| c.iter().any(|c| c.lin.parts.iter().any(|(t, _)| terms.contains(t))));
+        others = rest;
+        all.extend(shared.into_iter().flatten());
+    }
     infeasible(all, ranges)
+}
+
+// Constraints, and what the natives that make lists say of the lengths they
+// name, which name more lengths, a few rounds deep.
+fn measured(mut all: Vec<Constraint>) -> Vec<Constraint> {
+    let mut seen: Vec<Rc<Term>> = vec![];
+    let mut at = 0;
+    while at < all.len() && seen.len() < 64 {
+        let lengths: Vec<Rc<Term>> = all[at].lin.parts.iter().map(|(t, _)| t).filter(|t| is_length(t) && !seen.contains(t)).cloned().collect();
+        at += 1;
+        for t in lengths {
+            if let Term::Call(_, of) = &*t {
+                all.extend(of.first().and_then(measures).unwrap_or_default());
+            }
+            seen.push(t);
+        }
+    }
+    all
 }
 
 // Whether constraints have no solution: a whole number is in its range (a
@@ -274,34 +305,18 @@ pub(super) fn proves(facts: &[(Rc<Term>, bool)], goal: &Goal, ranges: &dyn Fn(&R
 // constants alone that fails shows none.
 fn infeasible(mut all: Vec<Constraint>, ranges: &dyn Fn(&Rc<Term>) -> Option<Range>) -> bool {
     let mut terms: Vec<(Rc<Term>, Option<Range>)> = vec![];
-    let meet = |c: &Constraint, terms: &mut Vec<(Rc<Term>, Option<Range>)>| {
-        for (t, _) in &c.lin.parts {
-            if !terms.iter().any(|(u, _)| **u == **t) {
-                terms.push((t.clone(), ranges(t)));
-            }
+    for (t, _) in all.iter().flat_map(|c| &c.lin.parts) {
+        if !terms.iter().any(|(u, _)| u == t) {
+            terms.push((t.clone(), ranges(t)));
         }
-    };
-    for c in &all {
-        meet(c, &mut terms);
     }
-    // (Each number's range, and what the natives that make lists say of
-    // their lengths, which name more lengths, a few rounds deep.)
-    let mut at = 0;
-    while at < terms.len() && terms.len() < 64 {
-        let (t, range) = terms[at].clone();
-        at += 1;
+    for (t, range) in &terms {
         let (low, high) = range.unwrap_or((None, None));
         if let Some(l) = low.and_then(|n| Lin::var(t.clone()).plus(&Lin::constant(Q::int(n.checked_neg()?)))) {
             all.push(Constraint { lin: l, strict: false });
         }
         if let Some(l) = high.and_then(|n| Lin::var(t.clone()).scaled(Q::int(-1))?.plus(&Lin::constant(Q::int(n)))) {
             all.push(Constraint { lin: l, strict: false });
-        }
-        let Term::Call(_, of) = &*t else { continue };
-        let Some(made) = of.first().filter(|_| is_length(&t)) else { continue };
-        for c in measures(made).unwrap_or_default() {
-            meet(&c, &mut terms);
-            all.push(c);
         }
     }
     let whole = |t: &Term| terms.iter().any(|(u, r)| **u == *t && r.is_some());

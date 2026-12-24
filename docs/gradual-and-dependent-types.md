@@ -63,9 +63,10 @@ up to 255), so a number whose type does not fit it whole is shown to:
 
 - a whole number: what `round`, `floor`, `ceiling` and `truncate` give (an
   `Integer`, `2` or `2.0`), `x` after `isInteger x` or `isType Int x`, `n / 2`
-  after `n % 2 == 0`; `f : Int -> Int` with `f n = n / 2` is an error, for `1/2`
-  is no `Int` (`quotient n 2` is);
-- one in range: `x >= 0 ? x : 0`, `abs x` or `length xs` as a `UInt`,
+  after `n % 2 == 0`, a whole number to a power that is not negative (`n ^ 2`,
+  `2 ^ n` for `(n : UInt)` or after `n >= 0`); `f : Int -> Int` with `f n = n / 2`
+  or `f n = 2 ^ n` is an error, for `1/2` is no `Int` (`quotient n 2` is);
+- one in range: `x >= 0 ? x : 0`, `abs x`, `x ^ 2` or `length xs` as a `UInt`,
   `min 255 (max 0 n)` or `n % 256` of a `UInt` as a `UInt8`.
 
 A parameter with a type written may be any value of it, so this is checked where
@@ -515,8 +516,11 @@ runs the code with that:
 - a value of a declared type is each of its constructors in turn, with fields
   of the types they declare (`m ~ [Some x -> x ++ "a"; None -> ""]` is an error
   for `(m : Option Int)`), and a condition goes each way. Each way of each
-  choice is checked, however many a function has; how they combine is, as far as
-  the check's steps go;
+  choice is checked, however many a function has. Of their combinations, those
+  that make values used together of types not yet seen together are looked for:
+  with `x = p ? (1 : UInt8) : 1` and `y = q ? (2 : UInt16) : 2`, `x + y` is an
+  error, for `p` and `q` both true. (That search is bounded, so a mistake that
+  takes several conditions of a very large function may wait for the call);
 - a value of a union is each of its members in turn, where what it meets takes
   only some: `f : (Int | Bool) -> Int` with `f x = x` is an error, for the
   `Bool`. What handles that member first leaves the others: a clause before

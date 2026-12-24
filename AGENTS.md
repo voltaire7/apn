@@ -55,7 +55,8 @@ Key files (`rust/src/`):
   static check (a run of the pure code that performs no effect);
   `engine/typed.rs` — what that run holds where it cannot compute a value
   (the value's type) and the natives' signatures; `engine/solve.rs` — the
-  prover the checker asks what the path's facts show;
+  prover the checker asks what the path's facts show; `engine/together.rs` —
+  which choices the check combines;
   `engine/proofs.rs` — the inductive proofs of the indices a definition claims
 - `value.rs` — runtime `Value` enum, `Env`; `collect.rs` — frees cycles of them;
   `alloc.rs` — the allocator;

@@ -71,9 +71,9 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], Option<&str>)] = &[
     ("intrinsics.add", &["Int -> Int -> Int", "Char -> Int -> Char", "Integer -> Integer -> Integer", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '+' cannot combine {0} and {1}")),
     ("intrinsics.sub", &["Int -> Int -> Int", "Char -> Int -> Char", "Integer -> Integer -> Integer", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '-' cannot combine {0} and {1}")),
     ("intrinsics.mul", &["List a -> (a -> b) -> List b", "(a -> b) -> List a -> List b", "Int -> (Int -> b) -> List b", "(Int -> b) -> Int -> List b", "Int -> Int -> Int", "Integer -> Integer -> Integer", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '*' cannot combine {0} and {1}")),
-    ("intrinsics.div", &["Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '/' cannot combine {0} and {1}")),
+    ("intrinsics.div", &["Number -> Number -> Number", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '/' cannot combine {0} and {1}")),
     ("intrinsics.mod", &["Int -> Int -> Int", "Number -> Number -> Integer", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '%' cannot combine {0} and {1}")),
-    ("intrinsics.pow", &["Int -> Int -> Int", "Number -> Number -> Number", "List Int -> Int -> List Int", "Int -> List Int -> List Int", "List Int -> List Int -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '^' cannot combine {0} and {1}")),
+    ("intrinsics.pow", &["Int -> UInt -> Int", "Integer -> UInt -> Integer", "Number -> Number -> Number", "List Int -> UInt -> List Int", "Int -> List UInt -> List Int", "List Int -> List UInt -> List Int", "List Number -> Number -> List Number", "Number -> List Number -> List Number", "List Number -> List Number -> List Number"], Some("operator '^' cannot combine {0} and {1}")),
     ("intrinsics.lt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], Some("cannot compare {0} and {1}")),
     ("intrinsics.gt", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], Some("cannot compare {0} and {1}")),
     ("intrinsics.le", &["Number -> Number -> Bool", "String -> String -> Bool", "Char -> Char -> Bool"], Some("cannot compare {0} and {1}")),
@@ -124,7 +124,7 @@ pub(crate) const SIGNATURES: &[(&str, &[&str], Option<&str>)] = &[
     ("lcm", &["Int -> Int -> Int"], None),
     ("min", &["Number -> Number -> Number"], None),
     ("max", &["Number -> Number -> Number"], None),
-    ("expt", &["Number -> Number -> Number"], None),
+    ("expt", &["Int -> UInt -> Int", "Integer -> UInt -> Integer", "Number -> Number -> Number"], None),
     ("makeRectangular", &["Number -> Number -> Number"], None),
     ("makePolar", &["Number -> Number -> Number"], None),
     ("atan2", &["Number -> Number -> Number"], None),
@@ -263,7 +263,7 @@ pub(super) enum Identity {
 }
 // A call made: its function, what is known of its arguments' types, and the
 // known ones.
-pub(super) type Made = ((usize, Vec<String>), Vec<V>);
+pub(super) type Made = ((usize, Vec<String>), Vec<V>, Vec<V>);
 // The calls a path has entered, each with the value it gives once that is
 // made, by function and by what is known of the arguments' types.
 #[derive(Default)]
@@ -273,9 +273,9 @@ pub(super) struct Calls {
 }
 #[derive(Default)]
 struct Alike {
-    // Those not known to be over, with the known values they were given, and
-    // the last one given each arguments.
-    open: Vec<(usize, Vec<V>)>,
+    // Those not known to be over, with the known values they were given and
+    // all they were, and the last one given each arguments.
+    open: Vec<(usize, Vec<V>, Vec<V>)>,
     given: HashMap<Vec<Identity>, usize>,
 }
 impl Eq for Identity {}
@@ -416,7 +416,7 @@ fn fresh_term() -> Rc<Term> {
 
 // Which value a term is, the same on every path of the check: its parts as
 // written, each unknown the path made by when it did.
-pub(super) fn site_of(t: &Rc<Term>) -> usize {
+pub(super) fn site_of(t: &Rc<Term>) -> (usize, usize) {
     use std::hash::{Hash, Hasher};
     fn parts(t: &Term, depth: usize, h: &mut std::hash::DefaultHasher) {
         match t {
@@ -435,7 +435,8 @@ pub(super) fn site_of(t: &Rc<Term>) -> usize {
     }
     let mut h = std::hash::DefaultHasher::new();
     parts(t, 6, &mut h);
-    h.finish() as usize
+    let site = h.finish() as usize;
+    (site, site)
 }
 // The first unknown a path makes.
 static PATH_ATOM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -634,7 +635,11 @@ impl Engine {
         for (expr, env) in waiting {
             let was = self.checking.as_ref().is_some_and(|c| c.unknown);
             let budget = self.budget;
+            let outer = self.checking.as_mut().map(|c| c.together.enter());
             let r = self.with_steps(UNFORCED_STEPS, |e| e.eval(&expr, &env).and_then(|v| e.force(&v)));
+            if let Some(outer) = outer {
+                self.left(outer, &expr, &env, None, r.as_ref());
+            }
             if let (Some(b), Some(after)) = (budget, self.budget) {
                 self.budget = Some(b.min(after));
             }
@@ -904,7 +909,9 @@ impl Engine {
                     // (A type that fails to be worked out, as an item nothing
                     // reads may, is no type the call is known by.)
                     let Ok(fit) = self.fits(t, p, &mut binds) else { return Err(untyped(met)) };
-                    if !fit {
+                    // (An Int the path shows not to be negative is a UInt.)
+                    let shown = |e: &mut Engine| matches!(p, Sig::Name(n, _) if &**n == "UInt") && matches!(e.within(t, &type_named("Int")), Ok(true)) && e.number_shown(&type_named("UInt"), &args[i]);
+                    if !fit && !shown(self) {
                         fits = false;
                         break;
                     }
@@ -1223,6 +1230,8 @@ impl Engine {
     // A call given values only the run knows. Made again with the same types
     // while that call is computing, it is a value of a type of its own:
     // recursion on what the run alone knows would never reach its base case.
+    // (Made while an argument of that call is computed, it is no recursion:
+    // its caller wrote it, larger a (larger b c).)
     // (What is known is of the same types then too: rev [] xs calls
     // rev [x] xs, whose accumulator is no longer empty.)
     // Made again with the same arguments after, it is the value that call
@@ -1285,9 +1294,11 @@ impl Engine {
             },
             None => (true, false),
         };
-        calls.open.retain(|(n, _)| !state(n).1);
-        let mut busy: Vec<Vec<V>> = calls.open.iter().filter(|(n, _)| state(n).0).map(|(_, shown)| shown.clone()).collect();
-        busy.extend(c.spine.iter().flatten().filter(|(k, _)| *k == key).map(|(_, shown)| shown.clone()));
+        let computing = |a: &V| matches!(&**a, Value::Thunk(cell, _) if matches!(&*cell.borrow(), Thunk::Busy));
+        calls.open.retain(|(n, ..)| !state(n).1);
+        let open = calls.open.iter().filter(|(n, ..)| state(n).0).map(|(_, shown, args)| (shown, args));
+        let given = c.spine.iter().flatten().filter(|(k, ..)| *k == key).map(|(_, shown, args)| (shown, args));
+        let busy: Vec<Vec<V>> = open.chain(given).filter(|(_, args)| !args.iter().any(computing)).map(|(shown, _)| shown.clone()).collect();
         if !busy.is_empty() && self.alike_types(&busy, &shown) {
             // (Still that function given these: what is asked of it is
             // asked of them.)
@@ -1305,10 +1316,10 @@ impl Engine {
             return Ok(Call::Plain);
         }
         if let Some(spine) = &mut c.spine {
-            spine.push((key, shown.clone()));
+            spine.push((key, shown.clone(), args.to_vec()));
         }
         values.push(None);
-        calls.open.push((values.len() - 1, shown));
+        calls.open.push((values.len() - 1, shown, args.to_vec()));
         calls.given.insert(same, values.len() - 1);
         Ok(Call::Entered(values.len() - 1))
     }
@@ -1659,8 +1670,9 @@ impl Engine {
     pub(super) fn constructed(&mut self, met: &Error) -> Option<V> {
         let term = met.term.clone()?;
         let Some(c) = &self.checking else { return None };
-        if let Some((_, v)) = c.constructed.iter().find(|(t, _)| **t == *term) {
-            return Some(v.clone());
+        if let Some((_, v, choice)) = c.constructed.iter().find(|(t, ..)| **t == *term).cloned() {
+            self.relies(choice);
+            return Some(v);
         }
         let t = self.decided_type(met.typed.as_ref()?);
         let Value::Type(ty) = &*t else { return None };
@@ -1670,10 +1682,10 @@ impl Engine {
         if family.def.variants.is_empty() || family.def.variants.iter().any(|v| v.result.is_some()) {
             return None;
         }
-        let k = self.decide(family.def.variants.len(), site_of(&term))?;
+        let k = self.decide(family.def.variants.len(), site_of(&term), Some(&term))?;
         let v = self.variant_of(&family, k, &ty.arguments, &term);
         if let Some(c) = &mut self.checking {
-            c.constructed.push((term, v.clone()));
+            c.constructed.push((term, v.clone(), c.path.len().checked_sub(1)));
         }
         Some(v)
     }
@@ -1694,10 +1706,10 @@ impl Engine {
     // (see force). Whether it is one from here on.
     fn as_member(&mut self, v: &V) -> bool {
         let Some((members, term)) = self.members_of(v) else { return false };
-        let Some(k) = self.decide(members.len(), site_of(&term)) else { return false };
+        let Some(k) = self.decide(members.len(), site_of(&term), Some(&term)) else { return false };
         let one = self.held(members[k].clone(), term.clone());
         if let Some(c) = &mut self.checking {
-            c.members.push((term, one));
+            c.members.push((term, one, c.path.len().checked_sub(1)));
         }
         true
     }
@@ -1733,7 +1745,7 @@ impl Engine {
                 asked.term = Some(call_term("isType", vec![known_term(show::render(self, &t, false)?), term.clone()]));
                 self.decide_truth(&asked, None).map(|truth| {
                     if let (true, Some(c)) = (truth, &mut self.checking) {
-                        c.members.push((term.clone(), of_term(t.clone(), term)));
+                        c.members.push((term.clone(), of_term(t.clone(), term), c.path.len().checked_sub(1)));
                     }
                     boolean(truth)
                 })
@@ -1812,10 +1824,23 @@ impl Engine {
                     ["intrinsics.mod", "remainder", "modulo"].iter().any(|m| self.holds(&call_term("intrinsics.eq", vec![call_term(m, vec![a.clone(), b.clone()]), zero.clone()]), true))
                         || matches!(&**b, Term::Known(k) if k == "2") && self.holds(&call_term("isEven", vec![a.clone()]), true)
                 }
+                // (A whole number to a power that is not negative is whole.)
+                ("intrinsics.pow" | "expt", [a, b]) => self.is_whole(a) && self.is_whole(b) && self.not_negative(b, t),
                 _ => false,
             },
         };
         made || c.whole.contains_key(&(Rc::as_ptr(t) as usize)) || self.holds(&call_term("isInteger", vec![t.clone()]), true)
+    }
+    // Whether a part of a term is shown not to be negative, by its range or by
+    // what the path knows apart from the term.
+    fn not_negative(&self, part: &Rc<Term>, of: &Rc<Term>) -> bool {
+        fn holds(t: &Term, part: &Term) -> bool {
+            t == part || matches!(t, Term::Call(_, args) if args.iter().any(|a| holds(a, part)))
+        }
+        self.bounds_of(part).0.is_some_and(|n| n >= 0) || self.checking.as_ref().is_some_and(|c| {
+            let facts: Vec<_> = c.facts.iter().filter(|(f, _)| !holds(f, of)).cloned().collect();
+            self.proves(&facts, &super::solve::Goal::Is(call_term("intrinsics.ge", vec![part.clone(), known_term("0".into())]), true))
+        })
     }
     // Whole numbers a number's term is between, by its type and what makes it.
     fn bounds_of(&self, t: &Rc<Term>) -> Range {
@@ -1844,6 +1869,18 @@ impl Engine {
                     }
                     _ => (None, None),
                 },
+                // (An even power is not negative, nor one of what is not; one
+                // of a positive number grows with either.)
+                ("intrinsics.pow" | "expt", [a, b]) => {
+                    let ((a, top), (low, high)) = (self.bounds_of(a), self.bounds_of(b));
+                    let even = matches!(&**b, Term::Known(k) if k.parse::<i128>().is_ok_and(|k| k % 2 == 0));
+                    let power = |a: i128, k: Option<i128>| u32::try_from(k?).ok().and_then(|k| a.checked_pow(k));
+                    match a {
+                        Some(a) if a > 0 && low.is_some_and(|n| n >= 0) => (power(a, low).or(Some(1)), top.and_then(|t| power(t, high))),
+                        Some(a) if a >= 0 => (Some(0), top.filter(|_| low.is_some_and(|n| n >= 0)).and_then(|t| power(t.max(1), high))),
+                        _ => (even.then_some(0), None),
+                    }
+                }
                 _ => (None, None),
             },
         };
@@ -1943,7 +1980,7 @@ impl Engine {
     // A condition only the run knows, as this path takes it: as its facts
     // show it, else each way in turn, the way taken learned (None: no way
     // left to take).
-    pub(super) fn decide_truth(&mut self, met: &Error, code: Option<usize>) -> Option<bool> {
+    pub(super) fn decide_truth(&mut self, met: &Error, code: Option<(usize, usize)>) -> Option<bool> {
         if super::spent(met) {
             return None;
         }
@@ -1952,36 +1989,47 @@ impl Engine {
                 return Some(truth);
             }
         }
-        let k = self.decide(2, code.or_else(|| met.term.as_ref().map(site_of)).unwrap_or(0))?;
+        let k = self.decide(2, code.or_else(|| met.term.as_ref().map(site_of)).unwrap_or_default(), met.term.as_ref())?;
         self.learn(met, k == 0);
         Some(k == 0)
     }
     // Whether a list only the run knows is empty, as this path takes it.
-    pub(super) fn decide_empty(&mut self, met: &Error, code: usize) -> Option<bool> {
+    pub(super) fn decide_empty(&mut self, met: &Error, code: (usize, usize)) -> Option<bool> {
         if super::spent(met) {
             return None;
         }
-        if let Some(t) = met.term.clone() {
-            if let Some(empty) = self.shown(&call_term("null", vec![t])) {
-                return Some(empty);
-            }
+        let asked = met.term.clone().map(|t| call_term("null", vec![t]));
+        if let Some(empty) = asked.as_ref().and_then(|t| self.shown(t)) {
+            return Some(empty);
         }
-        let k = self.decide(2, code)?;
+        let k = self.decide(2, code, asked.as_ref())?;
         self.learn_empty(met, k == 0);
         Some(k == 0)
     }
     // What the path's facts show of a condition: true, false, or neither.
-    fn shown(&self, t: &Rc<Term>) -> Option<bool> {
+    fn shown(&mut self, t: &Rc<Term>) -> Option<bool> {
         let facts = self.checking.as_ref()?.facts.clone();
-        if let Some((_, b)) = facts.iter().find(|(u, _)| **u == **t) {
-            return Some(*b);
+        if let Some(i) = facts.iter().position(|(u, _)| **u == **t) {
+            self.relies_on_fact(i);
+            return Some(facts[i].1);
         }
         for truth in [true, false] {
-            if self.proves(&facts, &super::solve::Goal::Is(t.clone(), truth)) {
+            let goal = super::solve::Goal::Is(t.clone(), truth);
+            if self.proves(&facts, &goal) {
+                // (By one of them, or by more together.)
+                match (0..facts.len()).find(|i| self.proves(&facts[*i..=*i], &goal)) {
+                    Some(i) => self.relies_on_fact(i),
+                    None => (0..facts.len()).for_each(|i| self.relies_on_fact(i)),
+                }
                 return Some(truth);
             }
         }
         None
+    }
+    // What is computed depends on the choice that taught the path a fact.
+    fn relies_on_fact(&mut self, i: usize) {
+        let choice = self.checking.as_ref().and_then(|c| c.path.iter().rposition(|c| c.facts <= i));
+        self.relies(choice);
     }
 
     // A fact this path learns: a condition only the run knows taken one way.
@@ -2591,7 +2639,7 @@ impl Engine {
             return Ok(None);
         }
         let number = valued && whole_range(t).is_some();
-        let hint = if whole_range(&held).is_some() { "test it first (x >= 0 ? f x : ...), or mark it Dynamic" } else { "round it (round x), divide with quotient, test it first (isInteger x ? f x : ...), or mark it Dynamic" };
+        let hint = if whole_range(&held).is_some() { "test it first (x >= 0 ? f x : ...), or mark it Dynamic" } else { "round it (round x), divide with quotient, raise to a UInt power, test it first (isInteger x ? f x : ...), or mark it Dynamic" };
         let (held, wanted) = (show::render(self, &held, false)?, show::render(self, t, false)?);
         let refused = unfit(&held, &wanted);
         Ok(Some(if number { refused.hint(hint) } else { refused }))

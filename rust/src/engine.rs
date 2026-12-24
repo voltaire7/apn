@@ -16,6 +16,7 @@ use std::rc::Rc;
 pub(crate) mod typed;
 mod proofs;
 mod solve;
+mod together;
 
 const DO_SOURCE: &str = include_str!("../../lib/std/do.apn");
 const STACK_LIMIT: usize = 20_000;
@@ -826,7 +827,7 @@ impl Engine {
         }
         before.iter().flatten().any(|clause| {
             let mut binds = vec![];
-            clause.iter().zip(&given).all(|(p, v)| matches!(self.matches_or_choose(p, v, at, &mut binds), Ok(true)))
+            clause.iter().zip(&given).all(|(p, v)| matches!(self.matches_or_choose(p as *const Pattern as usize, p, v, at, &mut binds), Ok(true)))
         })
     }
     // The one value a clause's pattern takes: a literal, or its name's here.
@@ -1178,25 +1179,56 @@ impl Engine {
     // A choice of count alternatives the static run cannot decide: the one
     // this path takes, if the run is checking and has choices left. site is
     // which choice of the program's it is, the same on every path: where it is
-    // written, or the value it is of (typed::site_of).
-    fn decide(&mut self, count: usize, site: usize) -> Option<usize> {
+    // written, and with what it is given there (code_site); or the value it is
+    // of (typed::site_of). asked: the term decided, where there is one, which
+    // other code may ask too.
+    fn decide(&mut self, count: usize, (code, site): (usize, usize), asked: Option<&Rc<typed::Term>>) -> Option<usize> {
         let c = self.checking.as_mut()?;
         // (A look decides nothing: what it meets undecided is unknown.)
-        if c.looking || c.path.iter().filter(|c| c.site == site).count() >= CHOICES {
+        let nth = c.path.iter().filter(|c| c.site == site).count();
+        if c.looking || nth >= CHOICES {
             return None;
         }
         // (Past what the path was planned to take, the way tried least.)
-        let least = || (0..count).min_by_key(|k| c.tried.get(&(site, *k)).copied().unwrap_or(0)).unwrap_or(0);
-        let chosen = c.plan.get(c.path.len()).copied().map_or_else(least, |k| k.min(count - 1));
+        let least = || (0..count).min_by_key(|k| (c.times(site, *k), c.times(code, *k))).unwrap_or(0);
+        let at = asked.map_or((site, nth), |t| (typed::site_of(t).0, 0));
+        let planned = c.plan.get(c.path.len()).or_else(|| c.together.wanted.get(&at)).copied();
+        let chosen = planned.map_or_else(least, |k| k.min(count - 1));
         *c.tried.entry((site, chosen)).or_insert(0) += 1;
-        c.path.push(Choice { site, chosen, count });
+        if code != site {
+            *c.tried.entry((code, chosen)).or_insert(0) += 1;
+        }
+        c.path.push(Choice { code, site, at, chosen, count, facts: c.facts.len() });
+        c.together.chose(at, chosen);
         Some(chosen)
+    }
+    // Which choice a pattern given a value is.
+    fn given_site(&self, p: &Pattern, v: &V) -> (usize, usize) {
+        let code = self.checking.as_ref().map(|c| c.pattern).filter(|c| *c != 0).unwrap_or(p as *const Pattern as usize);
+        match &**v {
+            Value::Thunk(_, Some(w)) => (code, code ^ code_site(&w.expr, w.env(), 2)),
+            _ => (code, code),
+        }
+    }
+    // What is computed depends on a choice made before (the path's nth).
+    fn relies(&mut self, choice: Option<usize>) {
+        if let (Some(c), Some(i)) = (&mut self.checking, choice) {
+            if let Some(Choice { at, chosen, .. }) = c.path.get(i) {
+                c.together.chose(*at, *chosen);
+            }
+        }
     }
     // A pattern's match, which on what the static run cannot know may fit
     // or not: each way is a path, the pattern's names unknown where it fits.
-    fn matches_or_choose(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
+    // (code: which pattern of the program's it is, by its clause's body, as a
+    // clause may be copied.)
+    fn matches_or_choose(&mut self, code: usize, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
         let before = binds.len();
+        let outer = self.checking.as_mut().map(|c| std::mem::replace(&mut c.pattern, code));
         let r = self.matches_or_choose_now(p, v, env, binds);
+        if let (Some(c), Some(outer)) = (&mut self.checking, outer) {
+            c.pattern = outer;
+        }
         // (A static run reads what a typed parameter is given through as its
         // type says, what the function does not read too: a String in a
         // List (List Int) is an error whether or not it is used.)
@@ -1225,11 +1257,11 @@ impl Engine {
     }
     fn matches_or_choose_now(&mut self, p: &Pattern, v: &V, env: &Env, binds: &mut Vec<(Rc<str>, V)>) -> Result<bool> {
         match self.matches(p, v, env, binds) {
-            Err(e) if e.kind == Kind::Unknown && matches!(p, Pattern::List(ps) if ps.is_empty()) => match self.decide_empty(&e, p as *const Pattern as usize) {
+            Err(e) if e.kind == Kind::Unknown && matches!(p, Pattern::List(ps) if ps.is_empty()) => match self.decide_empty(&e, self.given_site(p, v)) {
                 Some(empty) => Ok(empty),
                 None => Err(untyped(e)),
             },
-            Err(e) if e.kind == Kind::Unknown && !spent(&e) && self.value_pattern(p, env) => match self.decide(2, p as *const Pattern as usize) {
+            Err(e) if e.kind == Kind::Unknown && !spent(&e) && self.value_pattern(p, env) => match self.decide(2, self.given_site(p, v), None) {
                 Some(0) => {
                     for n in pattern_names(p) {
                         binds.push((n, deferred(|_| Err(crate::error::Error::new(Kind::Unknown, "not known before the run", None)))));
@@ -1377,18 +1409,56 @@ impl Engine {
         }
         r
     }
+    // A value computed for the code that reads it: what it is, and what it was
+    // made from. (Its code is that and what its names were given, as a
+    // choice's is: each call of a function gives a value of its own.)
+    fn left(&mut self, outer: together::Frame, e: &E, env: &Env, v: Option<&V>, made: std::result::Result<&V, &Error>) {
+        let depends = self.checking.as_ref().is_some_and(|c| c.together.depends());
+        let kind = if !depends { None } else { match made {
+            Ok(x) => Some(self.kind_met(x, 3)),
+            Err(e) if e.kind == Kind::Unknown => e.typed.clone().map(|t| self.kind_met(&t, 3)),
+            Err(_) => None,
+        }};
+        if let Some(c) = &mut self.checking {
+            let code = if depends { code_site(e, Some(env.clone()), 2) } else { 0 };
+            c.together.leave(outer, code, matches!(&**e, Expr::Var(_)), v, kind);
+        }
+    }
+    // What tells one value from another where its type is what matters: its
+    // type's name, a Bool or a constructor itself, a function's code, and as
+    // much of its parts as is computed.
+    fn kind_met(&mut self, v: &V, depth: usize) -> String {
+        let Some(x) = already(v).filter(|_| depth > 0) else { return "_".into() };
+        let mut parts = |vs: Vec<&V>| vs.iter().take(4).map(|p| self.kind_met(p, depth - 1)).collect::<Vec<_>>().join(" ");
+        match &*x {
+            Value::Bool(b) => b.to_string(),
+            Value::Nil => "[]".into(),
+            Value::Cons(h, _) => format!("[{}]", parts(vec![h])),
+            Value::Variant { tag, fields, .. } => format!("({tag} {})", parts(fields.iter().collect())),
+            Value::Record(fields) => fields.iter().map(|(k, f)| format!("{k} {},", parts(vec![f]))).collect(),
+            Value::Closure { body, .. } => format!("{:p}", Rc::as_ptr(body)),
+            Value::Clauses(cf, applied) => format!("{:p} {}", Rc::as_ptr(cf), parts(applied.iter().collect())),
+            Value::Type(_) => show::render(self, &x, false).unwrap_or_default(),
+            Value::Num(..) | Value::Str(..) | Value::Char(_) => self.type_name(&x),
+            _ => "_".into(),
+        }
+    }
     // Code a static run runs once for each way the choices it meets may go.
     // A choice is used as every type it may be: a type's failure on any path
     // is the code's; a value's (a length, a range, a call that fails) only
     // when every path reaches one, as the choice may never go that way.
     // The next path takes the way tried least of those left, so each way of
-    // each choice is taken in about as many paths as one choice has ways; how
-    // they combine is tried as far as PATHS.
+    // each choice is taken in about as many paths as one choice has ways. Then,
+    // as far as MORE and MORE_STEPS, each way of each use of one (a helper's
+    // condition, at each call of it), and in turn with those the ways that
+    // make values read together of types not yet met together (see together).
+    // Any others left are taken as far as PATHS.
     fn explore(&mut self, run: &mut dyn FnMut(&mut Engine) -> Result<()>) -> Result<()> {
         let mut plan: Vec<usize> = vec![];
         // (The ways left: a path, and its choice to take another way at.)
         let mut left: Vec<(Rc<Vec<Choice>>, usize, usize)> = vec![];
-        let tried = self.checking.as_mut().map(|c| std::mem::take(&mut c.tried)).unwrap_or_default();
+        let (tried, together) = self.checking.as_mut().map(|c| (std::mem::take(&mut c.tried), std::mem::take(&mut c.together))).unwrap_or_default();
+        let (mut more, mut from) = (0, None);
         // (Each path's result, whether it met an unknown, and whether the
         // checker decides its failure.)
         let mut paths: Vec<(Result<()>, bool, bool)> = vec![];
@@ -1423,16 +1493,30 @@ impl Engine {
                 break;
             }
             let path = Rc::new(path);
+            let wanted = self.checking.as_mut().is_some_and(|c| c.together.learn(&path));
+            let times = |c: &Choice, k: usize| self.checking.as_ref().map_or((0, 0), |s| (s.times(c.code, k), s.times(c.site, k)));
             for (j, c) in path.iter().enumerate().skip(plan.len()) {
-                left.extend((0..c.count).filter(|k| *k != c.chosen).map(|k| (path.clone(), j, k)));
+                left.extend((0..c.count).filter(|k| *k != c.chosen && (!wanted || times(c, *k).1 == 0)).map(|k| (path.clone(), j, k)));
             }
-            let times = |(path, j, k): &(Rc<Vec<Choice>>, usize, usize)| self.checking.as_ref().and_then(|c| c.tried.get(&(path[*j].site, *k)).copied()).unwrap_or(0);
-            let Some((n, least)) = left.iter().enumerate().rev().map(|(i, w)| (i, times(w))).min_by_key(|(_, t)| *t) else {
+            let next = left.iter().enumerate().rev().map(|(i, (path, j, k))| (i, times(&path[*j], *k))).min_by_key(|(_, (code, site))| (*code > 0, *site));
+            let Some((n, (code, site))) = next else {
                 complete = true;
                 break;
             };
-            if least > 0 && paths.len() >= PATHS || self.budget == Some(0) {
+            if self.budget == Some(0) {
                 break;
+            }
+            if code > 0 {
+                let from = *from.get_or_insert(self.budget);
+                let within = more < MORE && from.zip(self.budget).is_none_or(|(a, b): (u64, u64)| a.saturating_sub(b) < MORE_STEPS);
+                more += 1;
+                if within && (site > 0 || more % 2 == 0) && self.checking.as_mut().is_some_and(|c| c.together.want()) {
+                    plan.clear();
+                    continue;
+                }
+                if !(within && site == 0) && paths.len() >= PATHS {
+                    break;
+                }
             }
             let (path, j, k) = left.swap_remove(n);
             plan = path[..j].iter().map(|c| c.chosen).chain([k]).collect();
@@ -1449,7 +1533,7 @@ impl Engine {
         let (r, unknown, _) = paths.swap_remove(at);
         if let Some(c) = &mut self.checking {
             c.plan.clear();
-            c.tried = tried;
+            (c.tried, c.together) = (tried, together);
             c.unknown = unknown;
             c.facts = known;
             (c.constructed, c.members) = made;
@@ -2986,8 +3070,8 @@ impl Engine {
             let single = cf.clauses.len() == 1 && cf.fallback.is_none();
             let was = self.checking.as_mut().map(|c| std::mem::replace(&mut c.constraining, single));
             let matched = (|| -> Result<bool> {
-                for (p, a) in c.params.iter().zip(args) {
-                    if !self.matches_or_choose(p, a, &cf.env, &mut binds)? {
+                for (i, (p, a)) in c.params.iter().zip(args).enumerate() {
+                    if !self.matches_or_choose(Rc::as_ptr(&c.body) as usize + i, p, a, &cf.env, &mut binds)? {
                         return Ok(false);
                     }
                 }
@@ -4473,8 +4557,11 @@ impl Engine {
     fn forced(&mut self, v: &V) -> Result<V> {
         let mut v = match self.reference(v) {
             // (A union's value is the member this path takes it as.)
-            Err(e) if e.kind == Kind::Unknown => match self.checking.as_ref().and_then(|c| c.members.iter().find(|(t, _)| e.term.as_ref() == Some(t))) {
-                Some((_, one)) => return self.reference(&one.clone()),
+            Err(e) if e.kind == Kind::Unknown => match self.checking.as_ref().and_then(|c| c.members.iter().find(|(t, ..)| e.term.as_ref() == Some(t))).cloned() {
+                Some((_, one, choice)) => {
+                    self.relies(choice);
+                    return self.reference(&one);
+                }
                 None => return Err(e),
             },
             r => r?,
@@ -4489,10 +4576,19 @@ impl Engine {
     // A value computed (its thunks), a Mutable cell kept as the cell.
     #[inline]
     pub fn reference(&mut self, v: &V) -> Result<V> {
-        match already(v) {
+        match self.made(v) {
             Some(x) => Ok(x),
             None => self.computed(v),
         }
+    }
+    // A value already computed, which the code being checked so reads.
+    #[inline]
+    fn made(&mut self, v: &V) -> Option<V> {
+        let x = already(v)?;
+        if let Some(c) = &mut self.checking {
+            c.together.read(v);
+        }
+        Some(x)
     }
     fn computed(&mut self, v: &V) -> Result<V> {
         let mut v = v.clone();
@@ -4536,8 +4632,12 @@ impl Engine {
                 Thunk::Pending(e, env) => match {
                     let started = self.budget;
                     let exact = std::mem::replace(&mut self.exact, false);
+                    let outer = self.checking.as_mut().map(|c| c.together.enter());
                     let r = self.eval(&e, &env).map(|x| (self.reference(&x), x));
                     self.exact = exact;
+                    if let Some(outer) = outer {
+                        self.left(outer, &e, &env, Some(&v), r.as_ref().map_or_else(Err, |(x, _)| x.as_ref()));
+                    }
                     // (What a path of the check computes after a choice may
                     // come of it: the next path computes it afresh.)
                     // (And what it computes of an earlier input's values, whose
@@ -4721,7 +4821,14 @@ impl Engine {
                 None => thunk(a, env),
             },
             _ => match self.counted(a, env) {
-                Some(n) => crate::value::known(int(n), a, env),
+                Some(n) => {
+                    if self.checking.is_some() {
+                        let mut names = vec![];
+                        free_names(a, &mut names);
+                        names.iter().filter_map(|n| env.get(n)).for_each(|v| _ = self.made(&v));
+                    }
+                    crate::value::known(int(n), a, env)
+                }
                 None => call_thunk(a, env),
             },
         })
@@ -5200,7 +5307,7 @@ impl Engine {
                         // (One it cannot know is taken both ways; past the
                         // ways it takes, the conditional is not known, of no
                         // type the condition's tells.)
-                        Err(mut e) if e.kind == Kind::Unknown => match self.decide_truth(&e, Some(Rc::as_ptr(cond) as usize)) {
+                        Err(mut e) if e.kind == Kind::Unknown => match self.decide_truth(&e, Some((Rc::as_ptr(cond) as usize, code_site(cond, Some(env.clone()), 3)))) {
                             Some(truth) => boolean(truth),
                             None => {
                                 e.typed = None;
@@ -5991,9 +6098,9 @@ impl Engine {
     }
     // What a native operator makes of two whole numbers already computed (not
     // where clauses joined to it, or a value marked Dynamic, may have a say).
-    fn whole_pair(&self, name: &Rc<str>, a: &V, b: &V) -> Option<V> {
+    fn whole_pair(&mut self, name: &Rc<str>, a: &V, b: &V) -> Option<V> {
         let combine = whole(name)?;
-        let (Value::Num(Numeric::Int(x), None), Value::Num(Numeric::Int(y), None)) = (&*already(a)?, &*already(b)?) else { return None };
+        let (Value::Num(Numeric::Int(x), None), Value::Num(Numeric::Int(y), None)) = (&*self.made(a)?, &*self.made(b)?) else { return None };
         if self.checking.as_ref().is_some_and(|c| !c.dynamic.is_empty()) || (!self.attachments.is_empty() && self.attachments.contains_key(&FnKey::Native(name.clone()))) {
             return None;
         }
@@ -7411,7 +7518,7 @@ impl Engine {
             Pattern::Bool(b) => match self.force(v) {
                 // (One only the run knows is True or False, the same to each
                 // pattern of a path.)
-                Err(e) if e.kind == Kind::Unknown && e.typed.as_ref().is_some_and(|t| self.is_bool_type(t)) => match self.decide_truth(&e, Some(p as *const Pattern as usize)) {
+                Err(e) if e.kind == Kind::Unknown && e.typed.as_ref().is_some_and(|t| self.is_bool_type(t)) => match self.decide_truth(&e, Some(self.given_site(p, v))) {
                     Some(truth) => Ok(truth == *b),
                     None => Err(e),
                 },
@@ -9332,7 +9439,7 @@ impl Engine {
     // v as a member of type t (converted losslessly), or None.
     pub fn member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
         let t = self.force(t)?;
-        if let Some(x) = already(v).filter(|x| plainly(&t, x)) {
+        if let Some(x) = self.made(v).filter(|x| plainly(&t, x)) {
             return Ok(Some(x));
         }
         if let Some(x) = self.decided_call(&t, v)? {
@@ -10063,7 +10170,7 @@ impl Engine {
     }
     // A field as a member of a type, once it is read.
     fn field_as(&mut self, t: V, f: &V) -> Result<V> {
-        if let (Some(t), Some(x)) = (already(&t), already(f)) {
+        if let (Some(t), Some(x)) = (already(&t), self.made(f)) {
             if plainly(&t, &x) {
                 return Ok(f.clone());
             }
@@ -10613,7 +10720,7 @@ impl Engine {
         Err(mistyped("evaluating this type takes more steps or deeper calls than the check follows").hint("--check-budget=N gives it more steps; a type found by the run is Dynamic").of(Fault::TooDeep))
     }
     fn ascribe(&mut self, t: &V, v: V) -> Result<V> {
-        if let (Some(tf), Some(x)) = (already(t), already(&v)) {
+        if let (Some(tf), Some(x)) = (already(t), self.made(&v)) {
             if plainly(&tf, &x) {
                 return Ok(x);
             }
@@ -10832,7 +10939,7 @@ impl Engine {
     // A typed pattern's value: v as a member of t, or, for a type the
     // program declares, what its to instance makes of v ((b : Box Int) takes 3).
     fn pattern_member(&mut self, t: &V, v: &V) -> Result<Option<V>> {
-        if let (Some(t), Some(x)) = (already(t), already(v)) {
+        if let (Some(t), Some(x)) = (already(t), self.made(v)) {
             if plainly(&t, &x) {
                 return Ok(Some(x));
             }
@@ -13076,7 +13183,7 @@ impl Engine {
                 for (_, _, clause, f) in ranked {
                     let Some((c, env)) = clause else { return self.apply(&f, value) };
                     let mut binds = vec![];
-                    if !self.matches_or_choose(&c.params[0], &value, &env, &mut binds)? || !self.consistent(&binds)? {
+                    if !self.matches_or_choose(Rc::as_ptr(&c.body) as usize, &c.params[0], &value, &env, &mut binds)? || !self.consistent(&binds)? {
                         continue;
                     }
                     let child = parameters(&env, vec![]);
@@ -13969,6 +14076,24 @@ fn names_unbound(e: &E, env: &Env, out: &mut Vec<(Rc<str>, E)>) {
     }
     children(e).iter().chain(&crate::ast::clause_bodies(e)).for_each(|c| names_unbound(c, env, out));
 }
+// Which use of a condition a choice is: its code, and that of what its names
+// were given, as far as depth. So each call of a helper that asks one (when,
+// unless) asks its own, and each turn of a loop the same.
+fn code_site(e: &E, env: Option<Env>, depth: usize) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (Rc::as_ptr(e) as usize).hash(&mut h);
+    if let Some(env) = env.filter(|_| depth > 0) {
+        let mut names = vec![];
+        free_names(e, &mut names);
+        for n in names {
+            if let Some(Value::Thunk(_, Some(w))) = env.get(&n).as_deref() {
+                code_site(&w.expr, w.env(), depth - 1).hash(&mut h);
+            }
+        }
+    }
+    h.finish() as usize
+}
 // The names an expression reads.
 fn free_names(e: &E, out: &mut Vec<Rc<str>>) {
     match &**e {
@@ -14544,7 +14669,12 @@ struct Checking {
     // choices this path met (the one taken, and how many it had).
     plan: Vec<usize>,
     path: Vec<Choice>,
-    // How many paths took each way of each choice.
+    // What the paths read together, and as what (see together).
+    together: together::Together,
+    // Which pattern of the program's a value is being matched with.
+    pattern: usize,
+    // How many paths took each way of each choice, by where it is written and
+    // by what it is given there.
     tried: FastMap<(usize, usize), usize>,
     // Type variables (a parameter of a function probed, ?0 ?1 ...): the
     // type each turned out to be, once a use decides it.
@@ -14564,9 +14694,9 @@ struct Checking {
     // Whether an argument's type is being worked out.
     typing: bool,
     // The constructor this path takes each value of a declared type as.
-    constructed: Vec<(Rc<typed::Term>, V)>,
+    constructed: Vec<(Rc<typed::Term>, V, Option<usize>)>,
     // The member this path takes each value of a union as.
-    members: Vec<(Rc<typed::Term>, V)>,
+    members: Vec<(Rc<typed::Term>, V, Option<usize>)>,
     // The types of the applications of values only the run knows, by term.
     applied: Vec<(Rc<typed::Term>, V)>,
     // The terms of the parameters of the function probed: what it needs of
@@ -14630,10 +14760,21 @@ struct Checking {
     // terms, each with its computation, for the names [..] reads of it.
     skipped: FastMap<usize, V>,
 }
+impl Checking {
+    fn times(&self, site: usize, way: usize) -> usize {
+        self.tried.get(&(site, way)).copied().unwrap_or(0)
+    }
+}
 // A choice a path met: which, the way it took, and how many it had.
 #[derive(Clone, Copy)]
 struct Choice {
+    code: usize,
     site: usize,
+    // What is chosen: the term decided, or the site and how many times the
+    // path met it before.
+    at: (usize, usize),
+    // How many facts the path knew when it was made.
+    facts: usize,
     chosen: usize,
     count: usize,
 }
@@ -14756,6 +14897,10 @@ const SETTLE_STEPS: u64 = 1000;
 // statement runs once each way of each choice is taken.
 const CHOICES: usize = 16;
 const PATHS: usize = 32;
+// How many more it runs for each use of a choice and what is read together,
+// and the steps they take.
+const MORE: usize = 128;
+const MORE_STEPS: u64 = 30_000;
 
 // The definition a name is defined directly inside, and whether as a record's
 // field: code in f = { code = [1]; ... }, size in config = [size = 3].

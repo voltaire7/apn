@@ -206,10 +206,14 @@ Behavior: [static typing](gradual-and-dependent-types.md). Tests:
   go, the statement run once per path (`explore`). A type error on any path is
   the program's. A failure of a value (a length, a range) is only when every
   path meets one. What a path computed after its first choice is forgotten
-  before the next. A choice is known by its place in the code, or the value it is
-  of (`site_of`), the same on every path; the next path takes the way tried
-  least, so each way is taken before their combinations, which stop at `PATHS`.
-  `CHOICES` bounds how often a path repeats one choice (a loop's).
+  before the next. A choice is known by its place in the code and what that is
+  given (`code_site`, `given_site`), or the value it is of (`site_of`), the same
+  on every path and every run: never by an address made during the check. The
+  next path takes the way tried least, so each way is taken first; then, within
+  `MORE` and `MORE_STEPS`, each way of each use of a choice, and in turn those
+  `engine/together.rs` plans, from what each code read and what that was made
+  from. So whatever reads a value already computed says so (`made`). `CHOICES`
+  bounds how often a path repeats one choice (a loop's).
   A union's value is one member on a path (`as_member`), which `force` gives
   wherever the value is read; it is chosen only where members differ, as each
   choice multiplies the paths.
